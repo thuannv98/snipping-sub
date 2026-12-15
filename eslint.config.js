@@ -35,11 +35,6 @@ export default tseslint.config(
     },
   },
   {
-    // Pre-existing regex; A-01 does not touch lib/llm.ts.
-    files: ['lib/llm.ts'],
-    rules: { 'no-useless-escape': 'off' },
-  },
-  {
     files: ['*.config.{js,ts}', 'scripts/**', 'tests/**'],
     languageOptions: { globals: { ...globals.node } },
   },

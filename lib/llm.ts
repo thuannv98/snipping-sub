@@ -1,4 +1,4 @@
-/** Gọi LLM theo kiểu streaming, đo thời gian tới token đầu tiên và tổng thời gian. */
+/** Streaming LLM calls for the three supported API styles, with time to first token and total time. */
 
 export type ProviderId = 'gemini' | 'anthropic' | 'openai';
 
@@ -8,10 +8,10 @@ export type Preset = {
   provider: ProviderId;
   model: string;
   baseUrl: string;
-  /** Giá USD cho mỗi triệu token, lấy từ các trang tổng hợp giá tháng 12/2026. Sửa được trong trang thử. */
+  /** USD per million tokens, taken from price aggregator sites in December 2026. Editable on the bench page. */
   priceIn: number;
   priceOut: number;
-  /** Nghỉ giữa hai lượt gọi (ms). Bậc miễn phí của Gemini giới hạn số lượt mỗi phút. */
+  /** Pause between two calls (ms). The Gemini free tier limits calls per minute. */
   delayMs: number;
   note?: string;
 };
@@ -26,7 +26,7 @@ export const PRESETS: Preset[] = [
     priceIn: 0.25,
     priceOut: 1.5,
     delayMs: 4500,
-    note: 'Có bậc miễn phí. Giới hạn được báo cáo: khoảng 15 lượt/phút, 500 lượt/ngày.',
+    note: 'Has a free tier. Reported limits: about 15 calls/minute, 500 calls/day.',
   },
   {
     id: 'gemini-3.5-flash-lite',
@@ -37,7 +37,7 @@ export const PRESETS: Preset[] = [
     priceIn: 0.3,
     priceOut: 2.5,
     delayMs: 4500,
-    note: 'Có bậc miễn phí. Giới hạn được báo cáo: khoảng 15 lượt/phút, 500 lượt/ngày.',
+    note: 'Has a free tier. Reported limits: about 15 calls/minute, 500 calls/day.',
   },
   {
     id: 'claude-haiku-5-5',
@@ -51,14 +51,14 @@ export const PRESETS: Preset[] = [
   },
   {
     id: 'openai-compatible',
-    label: 'OpenAI hoặc API tương thích (tự nhập model)',
+    label: 'OpenAI or compatible API (enter the model)',
     provider: 'openai',
     model: '',
     baseUrl: 'https://api.openai.com/v1',
     priceIn: 0.1,
     priceOut: 0.5,
     delayMs: 0,
-    note: 'Nhập đúng mã model của nhà cung cấp. Dùng được với mọi API theo chuẩn chat/completions.',
+    note: "Enter the provider's exact model id. Works with any API that follows the chat/completions standard.",
   },
 ];
 
@@ -70,23 +70,23 @@ export type LlmRequest = {
   system: string;
   user: string;
   maxTokens: number;
-  /** Tham số thêm, trộn vào thân request. Ví dụ {"reasoning_effort":"low"} cho model có bước suy luận. */
+  /** Extra parameters merged into the request body, e.g. {"reasoning_effort":"low"} for reasoning models. */
   extra?: Record<string, unknown>;
   signal?: AbortSignal;
 };
 
 export type LlmResult = {
   text: string;
-  /** Thời gian tới đoạn chữ đầu tiên (ms). */
+  /** Time to the first piece of text (ms). */
   firstMs: number;
   totalMs: number;
   inTokens: number | null;
   outTokens: number | null;
-  /** Lý do model dừng, theo cách gọi của từng nhà cung cấp. Dùng để phát hiện câu bị cắt giữa chừng. */
+  /** Why the model stopped, in each provider's own terms. Used to detect output cut off midway. */
   finish: string | null;
 };
 
-/** Đọc một luồng SSE, gọi onData với phần JSON của từng dòng `data:`. */
+/** Reads an SSE stream and calls onData with the JSON payload of each `data:` line. */
 async function readSse(res: Response, onData: (json: any) => void): Promise<void> {
   const reader = res.body!.getReader();
   const decoder = new TextDecoder();
@@ -105,7 +105,7 @@ async function readSse(res: Response, onData: (json: any) => void): Promise<void
       try {
         onData(JSON.parse(payload));
       } catch {
-        // dòng không phải JSON: bỏ qua
+        // Not a JSON line: skip it.
       }
     }
   }
@@ -139,7 +139,7 @@ function buildFetch(req: LlmRequest): { url: string; init: RequestInit } {
           {
             'x-api-key': req.apiKey,
             'anthropic-version': '2023-06-01',
-            // Cho phép gọi thẳng từ trình duyệt. Chỉ hợp với việc tự dùng: key nằm ngay trên máy.
+            // Allows calling straight from the browser. Only fits personal use: the key is on the user's machine.
             'anthropic-dangerous-direct-browser-access': 'true',
           },
           {
@@ -185,7 +185,9 @@ export async function callLlm(req: LlmRequest): Promise<LlmResult> {
   const res = await fetch(url, init);
   if (!res.ok) {
     const body = await res.text().catch(() => '');
-    throw new LlmError(res.status, `HTTP ${res.status}: ${body.slice(0, 400)}`);
+    // Some providers echo the key (or part of it) in their error body. Never let it into the message.
+    const safe = req.apiKey ? body.split(req.apiKey).join('[key]') : body;
+    throw new LlmError(res.status, `HTTP ${res.status}: ${safe.slice(0, 400)}`);
   }
   let text = '';
   let firstMs = 0;
@@ -206,7 +208,7 @@ export async function callLlm(req: LlmRequest): Promise<LlmResult> {
         const u = j.usageMetadata;
         if (u) {
           inTokens = u.promptTokenCount ?? inTokens;
-          // Token suy luận (nếu có) bị tính tiền như output.
+          // Reasoning tokens (if any) are billed as output.
           outTokens = (u.candidatesTokenCount ?? 0) + (u.thoughtsTokenCount ?? 0);
         }
         break;
@@ -235,69 +237,107 @@ export async function callLlm(req: LlmRequest): Promise<LlmResult> {
   return { text: text.trim(), firstMs, totalMs: Math.round(performance.now() - t0), inTokens, outTokens, finish };
 }
 
-export const DEFAULT_SYSTEM = `Bạn dịch phụ đề phim tiếng Trung sang tiếng Việt theo thời gian thực, từng dòng một.
+/** System prompt for the bench page's line-by-line mode. Not used by the product. */
+export const DEFAULT_SYSTEM = `You translate Chinese film and drama subtitles into Vietnamese in real time, one line at a time.
 
-Mỗi lượt bạn nhận: bảng tên riêng (có thể trống), vài dòng ngay trước đó kèm bản dịch đã hiển thị, và DÒNG HIỆN TẠI.
+Each turn you receive: a name glossary (may be empty), a few lines just before with the translation already shown, and the CURRENT LINE.
 
-Quy tắc:
-- Chỉ trả về bản dịch của DÒNG HIỆN TẠI, trên một dòng. Không giải thích, không ghi chú, không ngoặc kép.
-- Phụ đề hay cắt một câu thành nhiều dòng. Nếu dòng hiện tại là phần nối tiếp của dòng trước, dịch sao cho đọc liền với bản dịch trước đó, không lặp lại phần đã dịch.
-- Dùng ngữ cảnh để chọn xưng hô tự nhiên của tiếng Việt (ông, bà, anh, cô, tôi, tao, mày...) và giữ nhất quán giữa các dòng.
-- Tên người phiên âm Hán-Việt và giữ nhất quán. Ưu tiên bảng tên riêng nếu có.
-- Dịch ý của thành ngữ, không dịch từng chữ. Lời thoại ngắn gọn, tự nhiên như người Việt nói.
-- Chữ do OCR đọc, có thể sai một hai ký tự. Hãy đoán chữ đúng theo ngữ cảnh.
-- Bỏ qua watermark và chữ không thuộc lời thoại (ví dụ tên kênh, "抖音原创"). Nếu cả dòng chỉ là những thứ đó, trả về đúng một dấu gạch ngang: -`;
+Rules:
+- Return only the Vietnamese translation of the CURRENT LINE, on one line. No explanations, no notes, no quotation marks.
+- Subtitles often split one sentence over several lines. If the current line continues the previous one, translate it so it reads on from the previous translation, without repeating what was already translated.
+- Use the context to choose natural Vietnamese forms of address (ông, bà, anh, cô, tôi, tao, mày...) and keep them consistent across lines.
+- Render personal names in their Sino-Vietnamese (Hán-Việt) reading and keep them consistent. Follow the name glossary if there is one.
+- Translate idioms by meaning, not word by word. Keep dialogue short and natural, the way Vietnamese people speak.
+- The text was read by OCR and may have one or two characters wrong. Work out the right characters from the context.
+- Ignore watermarks and text that is not dialogue (channel names, "抖音原创" and the like). If the whole line is only that, return a single hyphen: -`;
 
 export type ContextLine = { zh: string; vi: string };
 
+/** User message for the bench page's line-by-line mode. */
 export function buildUserMessage(glossary: string, context: ContextLine[], current: string): string {
   const parts: string[] = [];
-  parts.push(`BẢNG TÊN RIÊNG:\n${glossary.trim() || '(trống)'}`);
-  parts.push(
-    `CÁC DÒNG TRƯỚC:\n${context.length ? context.map((c) => `${c.zh} => ${c.vi}`).join('\n') : '(chưa có)'}`,
-  );
-  parts.push(`DÒNG HIỆN TẠI:\n${current}`);
+  parts.push(`NAME GLOSSARY:\n${glossary.trim() || '(empty)'}`);
+  parts.push(`PREVIOUS LINES:\n${context.length ? context.map((c) => `${c.zh} => ${c.vi}`).join('\n') : '(none)'}`);
+  parts.push(`CURRENT LINE:\n${current}`);
   return parts.join('\n\n');
 }
 
-/** Model tự dừng bình thường hay bị cắt (hết token, bộ lọc nội dung, luồng đứt)? */
+/** Did the model stop normally, or was it cut off (token limit, content filter, broken stream)? */
 export function isNormalFinish(finish: string | null): boolean {
   return finish !== null && ['STOP', 'end_turn', 'stop_sequence', 'stop'].includes(finish);
 }
 
-/** Đầu ra không dùng được để hiển thị: rỗng, còn sót chữ Hán, hoặc lẫn thẻ kiểu <tool_call>. */
-export function badOutput(text: string): string | null {
-  if (!text.trim()) return 'rỗng';
-  if (/[\u3400-\u9fff]/.test(text)) return 'còn chữ Hán';
-  if (/<\/?[a-z_]+>?/i.test(text)) return 'lẫn thẻ';
+/** Why a translation cannot be shown, or null if it can. */
+export type BadOutputReason = 'empty' | 'han-chars' | 'markup';
+
+/** Output unfit for display: empty, Chinese characters left over, or markup such as <tool_call>. */
+export function badOutput(text: string): BadOutputReason | null {
+  if (!text.trim()) return 'empty';
+  if (/[㐀-鿿]/.test(text)) return 'han-chars';
+  if (/<\/?[a-z_]+>?/i.test(text)) return 'markup';
   return null;
 }
 
-export const BATCH_SYSTEM = `Bạn dịch phụ đề phim tiếng Trung sang tiếng Việt. Bạn nhận toàn bộ các dòng phụ đề của một đoạn phim, đã đánh số, theo đúng thứ tự xuất hiện.
+// The prompts below must stay free of examples taken from a specific film.
+export const BATCH_SYSTEM = `You translate Chinese film and drama subtitles into Vietnamese. You receive the subtitle lines of a stretch of video, numbered, in the order they appear on screen.
 
-Cách trả lời:
-- Trả về đúng số dòng đã nhận, mỗi dòng theo dạng "số. bản dịch", giữ nguyên số thứ tự. Không thêm dòng nào khác, không giải thích.
-- Phụ đề hay cắt một câu thành nhiều dòng. Hãy đọc cả đoạn để hiểu câu, rồi chia bản dịch về đúng từng dòng sao cho đọc liền mạch khi các dòng hiện lần lượt.
-- Đọc hết cả đoạn trước khi dịch để chọn xưng hô tự nhiên của tiếng Việt (ông, bà, anh, cô, tôi, tao, mày...) và giữ nhất quán cho từng nhân vật.
-- Tên người phiên âm Hán-Việt, chức danh dịch một cách duy nhất, giữ nhất quán trong cả đoạn. Ưu tiên bảng tên riêng nếu có.
-- Dịch ý của thành ngữ, không dịch từng chữ. Lời thoại ngắn gọn, tự nhiên như người Việt nói.
-- Chữ do OCR đọc, có thể sai một hai ký tự, và một dòng có thể bị đọc lặp hai lần hơi khác nhau. Dòng lặp thì dịch giống hệt dòng trước nó.
-- Bỏ watermark và chữ không thuộc lời thoại (tên kênh, tên tài khoản có ký hiệu @, lời cảnh báo nội dung, quảng cáo). Nếu dòng còn lời thoại thì chỉ dịch lời thoại. Nếu cả dòng chỉ là những thứ đó, trả về "số. -".
-- Chỉ viết tiếng Việt. Không để sót chữ Hán hay từ tiếng Anh.`;
+How to answer:
+- Return exactly one line for each numbered line you received, in the form "number. translation", keeping the same number. Add no other lines and no explanations.
+- Lines that start with ">" are context only. They come from just before or around the numbered lines, sometimes followed by "=>" and their existing translation. Use them to understand the scene, but never translate them or return them.
+- Subtitles often split one sentence over several lines. Read the whole passage to understand each sentence, then spread the translation over the same lines so it reads smoothly as the lines appear one after another.
+- Read everything before you translate, so you can choose natural Vietnamese forms of address (ông, bà, anh, cô, tôi, tao, mày...) and keep them consistent for each character.
+- Render personal names in their Sino-Vietnamese (Hán-Việt) reading, translate each title one way only, and keep both consistent throughout. Follow the name glossary if there is one.
+- Translate idioms by meaning, not word by word. Keep dialogue short and natural, the way Vietnamese people speak.
+- The text was read from the video by OCR. Characters may be misread, and the same line may appear twice with small differences. Translate a repeated line exactly like the line before it.
+- Subtitles sometimes replace a sensitive word with a homophone, a look-alike character, pinyin or a symbol to get past censorship. When a character makes no sense taken literally, work out which word it stands for, and translate the meaning that fits the context rather than the literal character.
+- Drop watermarks and text that is not dialogue (channel names, account names with @, content warnings, ads). If a line still has dialogue, translate only the dialogue. If a line has nothing else, return "number. -".
+- Write only Vietnamese. Leave no Chinese characters and no English words.`;
 
-export function buildBatchMessage(glossary: string, previous: ContextLine[], lines: string[], firstNumber: number): string {
+function contextLine(c: ContextLine): string {
+  return c.vi ? `> ${c.zh} => ${c.vi}` : `> ${c.zh}`;
+}
+
+/**
+ * User message for one batch: the lines numbered from `firstNumber`, after the `previous` lines as context.
+ * Only subtitle text goes in, never timestamps.
+ */
+export function buildBatchMessage(
+  glossary: string,
+  previous: ContextLine[],
+  lines: string[],
+  firstNumber: number,
+): string {
   const parts: string[] = [];
-  parts.push(`BẢNG TÊN RIÊNG:\n${glossary.trim() || '(trống)'}`);
-  if (previous.length) parts.push(`CÁC DÒNG NGAY TRƯỚC ĐOẠN NÀY (đã dịch, chỉ để tham khảo, không dịch lại):\n${previous.map((c) => `${c.zh} => ${c.vi}`).join('\n')}`);
-  parts.push(`CÁC DÒNG CẦN DỊCH:\n${lines.map((l, i) => `${firstNumber + i}. ${l}`).join('\n')}`);
+  if (glossary.trim()) parts.push(`NAME GLOSSARY:\n${glossary.trim()}`);
+  if (previous.length)
+    parts.push(
+      `CONTEXT (the lines just before this passage, already translated; do not translate them again):\n${previous.map(contextLine).join('\n')}`,
+    );
+  parts.push(`LINES TO TRANSLATE:\n${lines.map((l, i) => `${firstNumber + i}. ${l}`).join('\n')}`);
   return parts.join('\n\n');
 }
 
-/** Tách câu trả lời dạng "số. bản dịch" thành bảng số -> bản dịch. */
+/** One line of a repair excerpt: numbered lines are to be translated, the rest are context. */
+export type RepairLine = { number?: number; zh: string; vi?: string };
+
+/**
+ * User message for the repair round: short excerpts in on-screen order, each holding one or more lines to
+ * translate again among their neighbours as context.
+ */
+export function buildRepairMessage(excerpts: RepairLine[][]): string {
+  const blocks = excerpts.map((ex) =>
+    ex
+      .map((l) => (l.number !== undefined ? `${l.number}. ${l.zh}` : contextLine({ zh: l.zh, vi: l.vi ?? '' })))
+      .join('\n'),
+  );
+  return `Some lines need translating again. Each block below is a short excerpt in on-screen order; blocks are separated by "---". Translate only the numbered lines.\n\n${blocks.join('\n---\n')}`;
+}
+
+/** Splits a reply of "number. translation" lines (LF, CRLF or CR endings) into a map of number to translation. */
 export function parseBatch(text: string): Map<number, string> {
   const out = new Map<number, string>();
-  for (const raw of text.split('\n')) {
-    const m = /^\s*(\d+)\s*[.):\-]\s*(.*)$/.exec(raw);
+  for (const raw of text.split(/\r\n|\r|\n/)) {
+    const m = /^\s*(\d+)\s*[.):-]\s*(.*)$/.exec(raw);
     if (m) out.set(Number(m[1]), m[2]!.trim());
   }
   return out;

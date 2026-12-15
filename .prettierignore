@@ -10,5 +10,3 @@ test-results/
 playwright-report/
 .evidences/
 .claude/
-# A-01 must not touch lib/llm.ts beyond what the build needs; format it in A-04.
-lib/llm.ts

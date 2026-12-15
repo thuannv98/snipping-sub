@@ -2,7 +2,8 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { badOutput, buildBatchMessage, parseBatch } from '../../lib/llm';
 
-// lib/llm.ts is tested as it stands; it is reworked in A-04. Its return strings are Vietnamese, as in the source.
+// badOutput returns English reason codes and buildBatchMessage English headings since A-04 (owner's rule: prompts
+// and code in English, the model is still told to answer in Vietnamese).
 
 /** fixtures/batch-translate-55-lines.txt: `#`, start, end, reads, source, LLM output, Chrome output, timings. */
 function batchFixture(): { zh: string; vi: string }[] {
@@ -50,9 +51,14 @@ describe('parseBatch', () => {
     expect(parseBatch('').size).toBe(0);
   });
 
-  it('drops lines ending in CR (current behaviour, a gap for A-04 to fix)', () => {
-    // `.` does not match "\r", so "(.*)$" fails on CRLF answers and every such line is lost.
-    expect(parseBatch('1. một\r\n2. hai\r\n3. ba').size).toBe(1);
+  it('parses CRLF and bare CR line endings', () => {
+    const expected = [
+      [1, 'một'],
+      [2, 'hai'],
+      [3, 'ba'],
+    ];
+    expect([...parseBatch('1. một\r\n2. hai\r\n3. ba\r\n').entries()]).toEqual(expected);
+    expect([...parseBatch('1. một\r2. hai\r3. ba').entries()]).toEqual(expected);
   });
 });
 
@@ -62,19 +68,19 @@ describe('badOutput', () => {
   });
 
   it('flags empty output', () => {
-    expect(badOutput('')).toBe('rỗng');
-    expect(badOutput('  \n')).toBe('rỗng');
+    expect(badOutput('')).toBe('empty');
+    expect(badOutput('  \n')).toBe('empty');
   });
 
   it('flags leftover Chinese characters', () => {
-    expect(badOutput('里面办喜事')).toBe('còn chữ Hán');
-    expect(badOutput('Chưởng quầy 沈 tới rồi')).toBe('còn chữ Hán');
+    expect(badOutput('里面办喜事')).toBe('han-chars');
+    expect(badOutput('Chưởng quầy 沈 tới rồi')).toBe('han-chars');
   });
 
   it('flags tags such as <tool_call>', () => {
-    expect(badOutput('<tool_call>')).toBe('lẫn thẻ');
-    expect(badOutput('xin chào </b>')).toBe('lẫn thẻ');
-    expect(badOutput('a <b')).toBe('lẫn thẻ');
+    expect(badOutput('<tool_call>')).toBe('markup');
+    expect(badOutput('xin chào </b>')).toBe('markup');
+    expect(badOutput('a <b')).toBe('markup');
   });
 
   it('does not flag a lone "<" or the "-" placeholder', () => {
@@ -84,23 +90,24 @@ describe('badOutput', () => {
 });
 
 describe('buildBatchMessage', () => {
-  it('numbers the lines from firstNumber and marks an empty glossary', () => {
+  it('numbers the lines from firstNumber and leaves out an empty glossary', () => {
     expect(buildBatchMessage('  ', [], ['里面办喜事', '你送我进去'], 1)).toBe(
-      'BẢNG TÊN RIÊNG:\n(trống)\n\nCÁC DÒNG CẦN DỊCH:\n1. 里面办喜事\n2. 你送我进去',
+      'LINES TO TRANSLATE:\n1. 里面办喜事\n2. 你送我进去',
     );
   });
 
   it('includes the glossary and the previously translated lines', () => {
     expect(buildBatchMessage(' 沈 = Thẩm \n', [{ zh: '怎么了', vi: 'Sao thế ạ?' }], ['没什么盖头滑了'], 10)).toBe(
-      'BẢNG TÊN RIÊNG:\n沈 = Thẩm\n\n' +
-        'CÁC DÒNG NGAY TRƯỚC ĐOẠN NÀY (đã dịch, chỉ để tham khảo, không dịch lại):\n怎么了 => Sao thế ạ?\n\n' +
-        'CÁC DÒNG CẦN DỊCH:\n10. 没什么盖头滑了',
+      'NAME GLOSSARY:\n沈 = Thẩm\n\n' +
+        'CONTEXT (the lines just before this passage, already translated; do not translate them again):\n' +
+        '> 怎么了 => Sao thế ạ?\n\n' +
+        'LINES TO TRANSLATE:\n10. 没什么盖头滑了',
     );
   });
 
   it('round-trips with parseBatch: the numbers sent are the numbers read back', () => {
     const msg = buildBatchMessage('', [], ['甲', '乙', '丙'], 20);
-    const listed = msg.split('CÁC DÒNG CẦN DỊCH:\n')[1]!;
+    const listed = msg.split('LINES TO TRANSLATE:\n')[1]!;
     expect([...parseBatch(listed).keys()]).toEqual([20, 21, 22]);
   });
 });
