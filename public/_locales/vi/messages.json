@@ -1,0 +1,30 @@
+{
+  "regionPickHint": {
+    "message": "Kéo chuột để khoanh vùng phụ đề. Enter để nhận, Esc để huỷ.",
+    "description": "Shown at the top of the page while the user picks the subtitle region."
+  },
+  "regionPickHintSaved": {
+    "message": "Khung nét đứt là vùng đang dùng. Enter để giữ, hoặc kéo để chọn lại. Esc để huỷ.",
+    "description": "Picking hint when this site already has a saved region, drawn as the starting selection."
+  },
+  "regionPickEmpty": {
+    "message": "Chưa có vùng nào. Hãy kéo chuột quanh dòng phụ đề trước.",
+    "description": "Enter was pressed before any rectangle was drawn."
+  },
+  "regionOutsideVideo": {
+    "message": "Vùng này không nằm trên video. Hãy kéo quanh dòng phụ đề trong khung video.",
+    "description": "The drawn rectangle does not sit on a video; the user can drag again."
+  },
+  "regionNoVideo": {
+    "message": "Không tìm thấy video nào trên trang này.",
+    "description": "Picking was started on a page with no visible video."
+  },
+  "regionSaveFailed": {
+    "message": "Không lưu được vùng phụ đề. Hãy thử lại.",
+    "description": "Writing the region to storage failed."
+  },
+  "regionSaved": {
+    "message": "Đã lưu vùng phụ đề cho trang này.",
+    "description": "Shown next to the region outline after the user accepts."
+  }
+}
