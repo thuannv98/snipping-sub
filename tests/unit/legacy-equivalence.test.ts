@@ -1,0 +1,91 @@
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { describe, expect, it } from 'vitest';
+import { refineByBand } from '../../lib/band';
+import { CaptionBuilder, readingText } from '../../lib/captions';
+import { compareToBaseline } from '../../lib/recall';
+import { WatermarkFilter } from '../../lib/watermark';
+import { loadScanFixture } from '../support/fixtures';
+import { syntheticReadings, type SyntheticReading } from '../support/synthetic-readings';
+
+/*
+ * No behaviour change in A-02: the golden files were produced by a verbatim copy of the pre-A-02 code
+ * (closeCaption, sameCaption, feedReading and refineByBand from entrypoints/offscreen/main.ts at d596d6e, and the
+ * matching in describeScan from entrypoints/popup/main.ts), run on the same synthetic readings. Captions are stored
+ * as a hash of their JSON to keep the files small; counts and band values are kept in clear for debugging.
+ */
+
+interface ScanCase {
+  input: {
+    file: string;
+    rate: number;
+    seed: number;
+    step: number;
+    watermark: boolean;
+    dropWatermark: boolean;
+    firstCaptions?: number;
+  };
+  firstPass: { count: number; sha: string };
+  final: { count: number; sha: string };
+  droppedByBand: number;
+  band: { centre: number; tol: number } | null;
+  full?: unknown;
+}
+
+interface RecallCase {
+  file: string;
+  baselineRate: number;
+  rate: number;
+  found: number;
+  missed: string[];
+  extra: string[];
+}
+
+const golden = <T>(name: string): T =>
+  JSON.parse(readFileSync(new URL(`./golden/${name}`, import.meta.url), 'utf8')) as T;
+const hash = (x: unknown) => createHash('sha256').update(JSON.stringify(x)).digest('hex').slice(0, 16);
+
+/** Same steps as scanOcrLoop in entrypoints/offscreen/main.ts, without OCR. */
+function runScan(readings: SyntheticReading[], videoEnd: number, dropWatermark: boolean) {
+  const lines = new CaptionBuilder();
+  const watermark = new WatermarkFilter();
+  for (const r of readings) {
+    const kept = dropWatermark ? watermark.filter(r.items).kept : r.items;
+    lines.feed(readingText(kept), r.vt);
+  }
+  const firstPass = lines.close(videoEnd);
+  const band = refineByBand(readings, videoEnd);
+  return { firstPass, captions: band ? band.captions : firstPass, dropped: band?.dropped ?? 0, band };
+}
+
+describe('same output as the pre-A-02 code', () => {
+  const cases = golden<ScanCase[]>('legacy-scan.json');
+
+  it.each(cases.map((c) => [JSON.stringify(c.input), c] as const))('scan %s', (_name, c) => {
+    const { file, rate, firstCaptions, ...p } = c.input;
+    const run = loadScanFixture(file).find((r) => r.rate === rate)!;
+    const readings = syntheticReadings(firstCaptions ? run.captions.slice(0, firstCaptions) : run.captions, p);
+    const videoEnd = firstCaptions ? readings[readings.length - 1]!.vt : readings[readings.length - 1]!.vt + 0.05;
+    const out = runScan(readings, videoEnd, p.dropWatermark);
+    expect({ count: out.firstPass.length, sha: hash(out.firstPass) }).toEqual(c.firstPass);
+    expect({ count: out.captions.length, sha: hash(out.captions) }).toEqual(c.final);
+    expect(out.dropped).toBe(c.droppedByBand);
+    expect(out.band && { centre: out.band.centre, tol: out.band.tolerance }).toEqual(c.band);
+    if (c.full) expect(out.captions).toEqual(c.full);
+  });
+
+  it.each(golden<RecallCase[]>('legacy-recall.json').map((c) => [c.file, c.baselineRate, c.rate, c] as const))(
+    'recall %s, baseline %dx, scan %dx',
+    (file, baselineRate, rate, c) => {
+      const runs = loadScanFixture(file);
+      const baseline = runs.find((r) => r.rate === baselineRate)!.captions;
+      const scan = runs.find((r) => r.rate === rate)!.captions;
+      const got = compareToBaseline(baseline, scan);
+      expect({ found: got.found, missed: got.missed.map((m) => m.text), extra: got.extra.map((m) => m.text) }).toEqual({
+        found: c.found,
+        missed: c.missed,
+        extra: c.extra,
+      });
+    },
+  );
+});

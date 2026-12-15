@@ -1,8 +1,9 @@
 import * as ort from 'onnxruntime-web';
 import { PaddleOcrService, isWebGpuAvailable } from 'ppu-paddle-ocr/web';
 import { browser } from 'wxt/browser';
+import { refineByBand, withBandPosition, type BandReading } from '../../lib/band';
+import { CaptionBuilder, readingText } from '../../lib/captions';
 import {
-  similarity,
   type OffscreenMsg,
   type Reply,
   type ScanCaption,
@@ -213,8 +214,10 @@ const scan = {
   phase: 'idle' as ScanState['phase'],
   queue: [] as Shot[],
   frames: 0,
+  /** Lines merged while scanning (first pass, watermark filter only). */
+  lines: new CaptionBuilder(),
+  /** Final lines, set when the OCR queue is drained. */
   captions: [] as ScanCaption[],
-  current: null as (ScanCaption & { votes: Map<string, number> }) | null,
   lastSnapGray: null as Uint8Array | null,
   prevTickGray: null as Uint8Array | null,
   pendingTicks: 0,
@@ -226,7 +229,7 @@ const scan = {
   wallScanEnd: 0,
   ocrMs: [] as number[],
   /** Every raw reading, kept to filter by position once the scan is done. */
-  readings: [] as { vt: number; items: (Item & { cy: number; h: number })[] }[],
+  readings: [] as BandReading[],
   droppedByBand: 0,
   pageNote: undefined as string | undefined,
   result: undefined as ScanResult | undefined,
@@ -256,81 +259,6 @@ function scanTick(): void {
   scan.prevTickGray = g;
 }
 
-function closeCaption(at: number): void {
-  const c = scan.current;
-  if (!c) return;
-  c.end = at;
-  // Use the most frequent reading as the line's text: OCR often wobbles by a character or two between frames.
-  c.text = [...c.votes.entries()].sort((a, b) => b[1] - a[1])[0]![0];
-  scan.current = null;
-  // A single character seen for under 0.4 seconds is noise (scene detail read as text), not dialogue.
-  if (c.text.length <= 1 && c.end - c.start < 0.4) return;
-  scan.captions.push({ start: c.start, end: c.end, text: c.text, reads: c.reads });
-}
-
-/**
- * Whether two readings are the same line. Ratio similarity does not work for short strings
- * ("拦佳她" and "拦住她" are only 67% similar), so add a rule: same length and exactly one character off is the same line.
- * Different lengths are never merged, because "没事吧" followed by "没事" are two real lines.
- */
-function sameCaption(a: string, b: string): boolean {
-  if (similarity(a, b) >= 0.7) return true;
-  if (a.length !== b.length || a.length < 2) return false;
-  let diff = 0;
-  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) diff++;
-  return diff <= 1;
-}
-
-function feedReading(text: string, vt: number): void {
-  const c = scan.current;
-  if (!text) return closeCaption(vt);
-  if (c && sameCaption(text, c.text)) {
-    c.end = vt;
-    c.reads++;
-    c.votes.set(text, (c.votes.get(text) ?? 0) + 1);
-    return;
-  }
-  closeCaption(vt);
-  scan.current = { start: vt, end: vt, text, reads: 1, votes: new Map([[text, 1]]) };
-}
-
-/**
- * Subtitles always sit in the same horizontal band of the frame, while watermarks and scene text wander around.
- * After the scan, find the band with the most text and rebuild the line list from segments inside that band only.
- */
-function refineByBand(): void {
-  const all = scan.readings.flatMap((r) => r.items);
-  if (all.length < 20) return; // too little data to trust a band
-  const BINS = 40;
-  const hist = new Array<number>(BINS).fill(0);
-  for (const it of all) hist[Math.min(BINS - 1, Math.floor(it.cy * BINS))]! += it.text.length;
-  // Combine two adjacent bins so a band straddling a bin boundary is not split in half.
-  let best = 0;
-  for (let i = 1; i < BINS - 1; i++) if (hist[i]! + hist[i + 1]! > hist[best]! + hist[best + 1]!) best = i;
-  const inPeak = all.filter((it) => Math.abs(it.cy - (best + 1) / BINS) <= 1.5 / BINS);
-  const heights = inPeak.map((it) => it.h).sort((a, b) => a - b);
-  const lineH = heights[Math.floor(heights.length / 2)] ?? 0.1;
-  const centre =
-    inPeak.reduce((a, it) => a + it.cy * it.text.length, 0) /
-    Math.max(
-      1,
-      inPeak.reduce((a, it) => a + it.text.length, 0),
-    );
-  // Allow one and a half lines of drift: two-line subtitles are still kept.
-  const tol = Math.max(0.05, lineH * 1.5);
-  scan.captions = [];
-  scan.current = null;
-  for (const r of scan.readings) {
-    const kept = r.items.filter((it) => Math.abs(it.cy - centre) <= tol);
-    scan.droppedByBand += r.items.length - kept.length;
-    feedReading(kept.map((it) => it.text.trim()).join(''), r.vt);
-  }
-  closeCaption(scan.videoEnd);
-  log(
-    `Band filter: subtitle band at ${(centre * 100).toFixed(0)}% of region height, tolerance ${(tol * 100).toFixed(0)}%, dropped ${scan.droppedByBand} segments outside the band`,
-  );
-}
-
 async function scanOcrLoop(): Promise<void> {
   const s = settings!;
   const work = new OffscreenCanvas(1, 1);
@@ -351,22 +279,23 @@ async function scanOcrLoop(): Promise<void> {
       const items = await readText(work);
       scan.ocrMs.push(Math.round(performance.now() - t0));
       let kept = items.filter((it) => it.confidence >= s.minConfidence && CJK.test(it.text));
-      scan.readings.push({
-        vt: shot.vt,
-        items: kept.map((it) => ({
-          ...it,
-          cy: (it.box.y + it.box.height / 2) / work.height,
-          h: it.box.height / work.height,
-        })),
-      });
+      scan.readings.push({ vt: shot.vt, items: kept.map((it) => withBandPosition(it, work.height)) });
       if (s.dropWatermark) kept = watermark.filter(kept).kept;
-      feedReading(kept.map((it) => it.text.trim()).join(''), shot.vt);
+      scan.lines.feed(readingText(kept), shot.vt);
     } catch (e) {
       console.error('[hardsub] OCR error during scan', e);
     }
   }
-  closeCaption(scan.videoEnd);
-  refineByBand();
+  scan.captions = scan.lines.close(scan.videoEnd);
+  // Rebuild the lines from the subtitle band only. With too little text to find a band, keep the first pass.
+  const band = refineByBand(scan.readings, scan.videoEnd);
+  if (band) {
+    scan.captions = band.captions;
+    scan.droppedByBand += band.dropped;
+    log(
+      `Band filter: subtitle band at ${(band.centre * 100).toFixed(0)}% of region height, tolerance ${(band.tolerance * 100).toFixed(0)}%, dropped ${scan.droppedByBand} segments outside the band`,
+    );
+  }
   const wallEnd = performance.now();
   const videoSeconds = Math.max(0, scan.videoEnd - scan.videoStart);
   const scanWall = (scan.wallScanEnd - scan.wallStart) / 1000;
@@ -406,8 +335,8 @@ async function scanStart(streamId: string, s: Settings): Promise<Reply> {
     phase: 'scanning',
     queue: [],
     frames: 0,
+    lines: new CaptionBuilder(),
     captions: [],
-    current: null,
     lastSnapGray: null,
     prevTickGray: null,
     pendingTicks: 0,
@@ -475,7 +404,7 @@ function scanState(): ScanState {
     phase: scan.phase,
     frames: scan.frames,
     queued: scan.queue.length,
-    captions: scan.captions.length,
+    captions: (scan.phase === 'done' ? scan.captions : scan.lines.captions).length,
     videoTime: Math.round(videoNow()),
     error: scan.error,
     result: scan.result,

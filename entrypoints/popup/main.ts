@@ -2,13 +2,13 @@ import { browser } from 'wxt/browser';
 import {
   DEFAULT_SETTINGS,
   type Action,
-  similarity,
   type Region,
   type Reply,
   type ScanResult,
   type ScanState,
   type Settings,
 } from '../../lib/messages';
+import { compareToBaseline, pickBaseline } from '../../lib/recall';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const out = $('out');
@@ -154,9 +154,7 @@ function describeScan(r: ScanResult, baseline: ScanResult | null): string {
     ...(r.pageNote ? [`Trang video: ${r.pageNote}`] : []),
   ];
   if (baseline && baseline.requestedRate !== r.requestedRate) {
-    const missed = baseline.captions.filter((b) => !r.captions.some((c) => similarity(b.text, c.text) >= 0.7));
-    const extra = r.captions.filter((c) => !baseline.captions.some((b) => similarity(b.text, c.text) >= 0.7));
-    const found = baseline.captions.length - missed.length;
+    const { found, missed, extra } = compareToBaseline(baseline.captions, r.captions);
     lines.push(
       '',
       `SO VỚI LẦN QUÉT ${baseline.requestedRate}x (${baseline.captions.length} câu): bắt được ${found}/${baseline.captions.length} (${Math.round((found / Math.max(1, baseline.captions.length)) * 100)}%)`,
@@ -175,15 +173,6 @@ function describeScan(r: ScanResult, baseline: ScanResult | null): string {
     lines.push('', 'Chưa có lần quét nào chậm hơn và đủ dài để so. Quét trọn đoạn này ở 1x hoặc 2x để làm mốc.');
   }
   return lines.join('\n');
-}
-
-/** Baseline: the slowest scan that covered at least 90% of this scan's video span. A scan stopped early cannot be a baseline. */
-function pickBaseline(scans: Record<string, ScanResult>, r: ScanResult): ScanResult | null {
-  return (
-    Object.values(scans)
-      .filter((s) => s.videoSeconds >= r.videoSeconds * 0.9)
-      .sort((a, b) => a.requestedRate - b.requestedRate)[0] ?? null
-  );
 }
 
 async function loadScans(): Promise<Record<string, ScanResult>> {

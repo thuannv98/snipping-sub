@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { similarity } from '../../lib/messages';
+import { similarity } from '../../lib/similarity';
 
 // Pairs taken from M0 OCR logs (formerly spike-tests/sim-test.ts).
 describe('similarity', () => {

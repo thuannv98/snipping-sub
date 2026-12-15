@@ -46,13 +46,18 @@ npm run test:e2e    # Playwright: tests/e2e, page scripts on mock pages
 | Path                        | Contents                                                                                 |
 | --------------------------- | ---------------------------------------------------------------------------------------- |
 | `entrypoints/background.ts` | Message routing, tab capture, injecting the page scripts                                 |
-| `entrypoints/offscreen/`    | Stream capture, OCR, line merging, subtitle band filter                                  |
+| `entrypoints/offscreen/`    | Stream capture, frame queue, OCR; calls the pure modules below                           |
 | `entrypoints/popup/`        | Interim popup                                                                            |
 | `entrypoints/bench/`        | Translation bench page (tool, not a feature)                                             |
 | `lib/page-scan.ts`          | Functions injected into the video page: pick the video, fast-forward, pin the rate, stop |
 | `lib/types.ts`              | Shared data contract for M1                                                              |
+| `lib/captions.ts`           | Merge OCR readings into subtitle lines (pure)                                            |
+| `lib/band.ts`               | Subtitle band filter, run after the scan (pure)                                          |
+| `lib/recall.ts`             | Compare a scan against a baseline scan (pure)                                            |
+| `lib/similarity.ts`         | Levenshtein similarity                                                                   |
 | `lib/llm.ts`                | Gemini, Anthropic and OpenAI-compatible calls                                            |
 | `fixtures/`                 | Real scan and translation output from M0                                                 |
+| `tests/support/`            | Test helpers: reader for `fixtures/scan-*.txt`, synthetic OCR readings                   |
 
 ## Known limits
 
