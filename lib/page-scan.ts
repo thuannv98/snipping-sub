@@ -7,9 +7,27 @@
  * functions into a mock page the same way (`fn.toString()`), so an outside reference makes the tests fail.
  */
 
+/** Where the chosen video sits, reported by the probe so the background can map the region onto the capture frame. */
+export interface PageVideoBox {
+  /** Video element box in CSS pixels of this frame's viewport. */
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+  /** This frame's viewport size in CSS pixels. */
+  viewWidth: number;
+  viewHeight: number;
+  /** False inside an iframe: the box is then relative to the iframe, not to the tab. */
+  isTop: boolean;
+  /** Video clock and duration (NaN-safe: duration is -1 when unknown or infinite). */
+  currentTime: number;
+  duration: number;
+}
+
 /**
  * Runs in the video page. Finds the video element under the selected subtitle region (fx, fy are the region's
- * centre as a fraction of the viewport). A page can hold several video elements, for example the next video
+ * centre as a fraction of the viewport). When `region` (fractions of the video box) is given, it replaces fx, fy:
+ * each candidate is scored at the region's centre laid on its own box, like `findVideoTarget({ region })`. A page can hold several video elements, for example the next video
  * preloaded but hidden, so simply taking the largest one does not work.
  * With start = false it only scores and describes the candidates, without touching any video.
  *
@@ -23,14 +41,15 @@ export function pageScan(
   fx: number,
   fy: number,
   start: boolean,
-): { score: number; info: string } {
+  region?: { x: number; y: number; w: number; h: number } | null,
+): { score: number; info: string; box?: PageVideoBox } {
   const w = window as any;
   const isTop = window.top === window;
-  const px = fx * innerWidth;
-  const py = fy * innerHeight;
   const cands = [...document.querySelectorAll('video')]
     .map((v) => {
       const r = v.getBoundingClientRect();
+      const px = region ? r.left + (region.x + region.w / 2) * r.width : fx * innerWidth;
+      const py = region ? r.top + (region.y + region.h / 2) * r.height : fy * innerHeight;
       const cs = getComputedStyle(v);
       const shown =
         r.width > 50 &&
@@ -42,15 +61,21 @@ export function pageScan(
         Math.max(0, Math.min(r.right, innerWidth) - Math.max(r.left, 0)) *
         Math.max(0, Math.min(r.bottom, innerHeight) - Math.max(r.top, 0));
       const contains = isTop && px >= r.left && px <= r.right && py >= r.top && py <= r.bottom;
-      return { v, r, shown, inView, contains, playing: !v.paused };
+      return { v, r, px, py, shown, inView, contains, playing: !v.paused };
     })
     .filter((c) => c.shown && c.inView > 0 && c.v.readyState >= 1);
   const total = document.querySelectorAll('video').length;
   if (!cands.length) return { score: 0, info: `${total} thẻ video, không thẻ nào đang hiển thị` };
   // The topmost element at that point wins. Preloaded videos usually sit at second 0, so a video past 1 second also scores.
-  const stack = isTop ? document.elementsFromPoint(px, py) : [];
+  const stacks = new Map<string, Element[]>();
+  const stackOf = (c: (typeof cands)[number]) => {
+    const k = `${c.px},${c.py}`;
+    let s = stacks.get(k);
+    if (!s) stacks.set(k, (s = isTop ? document.elementsFromPoint(c.px, c.py) : []));
+    return s;
+  };
   const scoreOf = (c: (typeof cands)[number]) => {
-    const depth = stack.indexOf(c.v);
+    const depth = stackOf(c).indexOf(c.v);
     return (
       (c.contains ? 1e9 : 0) +
       (c.playing ? 4e8 : 0) +
@@ -62,14 +87,25 @@ export function pageScan(
   cands.sort((a, b) => scoreOf(b) - scoreOf(a));
   const best = cands[0]!;
   const describe = (c: (typeof cands)[number]) =>
-    `${Math.round(c.r.width)}x${Math.round(c.r.height)} tại (${Math.round(c.r.left)}, ${Math.round(c.r.top)}), ${c.contains ? 'dưới vùng phụ đề' : 'ngoài vùng phụ đề'}, ${c.playing ? 'đang phát' : 'tạm dừng'}, giây ${c.v.currentTime.toFixed(1)}/${Number.isFinite(c.v.duration) ? c.v.duration.toFixed(0) : '?'}, lớp ${stack.indexOf(c.v)}`;
+    `${Math.round(c.r.width)}x${Math.round(c.r.height)} tại (${Math.round(c.r.left)}, ${Math.round(c.r.top)}), ${c.contains ? 'dưới vùng phụ đề' : 'ngoài vùng phụ đề'}, ${c.playing ? 'đang phát' : 'tạm dừng'}, giây ${c.v.currentTime.toFixed(1)}/${Number.isFinite(c.v.duration) ? c.v.duration.toFixed(0) : '?'}, lớp ${stackOf(c).indexOf(c.v)}`;
   const info = `${total} thẻ video, ${cands.length} thẻ đang hiển thị${isTop ? '' : ' (trong iframe)'}. Chọn: ${describe(best)}.${cands.length > 1 ? ` Các thẻ khác: ${cands.slice(1, 4).map(describe).join(' | ')}` : ''}`;
-  if (!start) return { score: scoreOf(best), info };
+  const box: PageVideoBox = {
+    left: best.r.left,
+    top: best.r.top,
+    width: best.r.width,
+    height: best.r.height,
+    viewWidth: innerWidth,
+    viewHeight: innerHeight,
+    isTop,
+    currentTime: best.v.currentTime,
+    duration: Number.isFinite(best.v.duration) ? best.v.duration : -1,
+  };
+  if (!start) return { score: scoreOf(best), info, box };
 
   w.__hardsubScan?.stop();
-  const send = (t: number, r: number, done: boolean, note?: string) =>
+  const send = (t: number, r: number, done: boolean, note?: string, holes?: Array<[number, number]>) =>
     (globalThis as any).chrome.runtime
-      .sendMessage({ to: 'bg', type: 'vt', t, rate: r, req: rate, done, note })
+      .sendMessage({ to: 'bg', type: 'vt', t, rate: r, req: rate, done, note, holes })
       .catch(() => {});
   // Try candidates in score order. One that does not start moving within 1.5 seconds is restored and the next is tried.
   const drive = (idx: number): void => {
@@ -78,6 +114,7 @@ export function pageScan(
     const endAt = Math.min(startAt + seconds, Number.isFinite(el.duration) ? el.duration - 0.2 : Infinity);
     const wasMuted = el.muted;
     const wasPaused = el.paused;
+    const wasRate = el.playbackRate;
     const began = performance.now();
     let last = startAt;
     let moving = false;
@@ -100,6 +137,8 @@ export function pageScan(
     // Track every frame actually painted on screen. If two consecutive frames are too far apart on the video clock,
     // the stretch between them was never shown, so OCR had no chance to read it.
     const holes: string[] = [];
+    // The same spans as numbers, for the saved episode (capped so the message stays small).
+    const holeSpans: Array<[number, number]> = [];
     let holeSeconds = 0;
     let shown = 0;
     let prevMedia = -1;
@@ -111,6 +150,7 @@ export function pageScan(
       if (prevMedia >= 0 && gap > Math.max(1, cur * 0.2)) {
         holeSeconds += gap;
         if (holes.length < 12) holes.push(`${prevMedia.toFixed(1)}-${meta.mediaTime.toFixed(1)}`);
+        if (holeSpans.length < 1000) holeSpans.push([prevMedia, meta.mediaTime]);
       }
       prevMedia = meta.mediaTime;
       (el as any).requestVideoFrameCallback(onFrame);
@@ -130,7 +170,7 @@ export function pageScan(
       el.removeAttribute('data-hardsub-scan');
       el.dispatchEvent(new CustomEvent('hardsub-unpin'));
       el.pause();
-      el.playbackRate = 1;
+      el.playbackRate = wasRate;
       el.muted = wasMuted;
       if (toStart) el.currentTime = startAt;
       w.__hardsubScan = null;
@@ -185,12 +225,12 @@ export function pageScan(
       lastT = el.currentTime;
       lastWall = nowWall;
       last = Math.max(last, el.currentTime);
-      void send(last, Math.min(cur, realRate), done, done ? note() : undefined);
+      void send(last, Math.min(cur, realRate), done, done ? note() : undefined, done ? holeSpans : undefined);
       if (done) restore(true);
     }, 50);
     w.__hardsubScan = {
       stop: () => {
-        void send(last, 0, true, note());
+        void send(last, 0, true, note(), holeSpans);
         restore(true);
       },
     };

@@ -58,6 +58,8 @@ export type VideoTimeMsg = {
   req: number;
   done: boolean;
   note?: string;
+  /** With `done`: spans of video time [from, to] (seconds) that were never painted on screen. */
+  holes?: Array<[number, number]>;
 };
 
 /** One subtitle line captured by the pre-scan, with video timestamps (seconds). */

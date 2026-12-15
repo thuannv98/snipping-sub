@@ -1,23 +1,76 @@
 import { defineBackground } from 'wxt/utils/define-background';
 import { browser } from 'wxt/browser';
+import { createJob, JobError, type Job } from '../lib/job';
+import { isJobRequest, JOB_STATE_KEY, type JobRequest, type JobStateMsg } from '../lib/job-protocol';
 import type { OffscreenMsg, PopupMsg, Reply, VideoTimeMsg } from '../lib/messages';
+import type { OverlayCuesMsg, OverlayReply } from '../lib/overlay-protocol';
 import { pagePin, pageScan, pageScanStop } from '../lib/page-scan';
+import { createScanDriver, ensureOffscreen, toOffscreen } from '../lib/scan-driver';
+import { createStore } from '../lib/store';
+import { translateCues } from '../lib/translate';
+import type { JobState } from '../lib/types';
 
-const OFFSCREEN_URL = 'offscreen.html';
+// ---------- One-click job (A-05): scan, translate, ready. Protocol: lib/job-protocol.ts ----------
 
-async function ensureOffscreen(): Promise<void> {
-  const contexts = await browser.runtime.getContexts({ contextTypes: ['OFFSCREEN_DOCUMENT' as any] });
-  if (contexts.length > 0) return;
-  await browser.offscreen.createDocument({
-    url: OFFSCREEN_URL,
-    reasons: ['USER_MEDIA' as any],
-    justification: 'Giữ stream của tab để đọc phụ đề bằng OCR.',
-  });
+const scanDriver = createScanDriver();
+
+/** Keeps the service worker alive while a run waits on long fetches (an extension API call resets the idle timer). */
+let keepAlive: ReturnType<typeof setInterval> | null = null;
+function updateKeepAlive(state: JobState): void {
+  const busy = state.phase === 'scanning' || state.phase === 'translating';
+  if (busy && !keepAlive) keepAlive = setInterval(() => void browser.runtime.getPlatformInfo(), 20_000);
+  if (!busy && keepAlive) {
+    clearInterval(keepAlive);
+    keepAlive = null;
+  }
 }
 
-function toOffscreen(msg: OffscreenMsg): Promise<Reply> {
-  return browser.runtime.sendMessage(msg) as Promise<Reply>;
+async function showOverlay(tabId: number, msg: OverlayCuesMsg): Promise<void> {
+  try {
+    await browser.scripting.executeScript({ target: { tabId }, files: ['/content-scripts/overlay.js'] });
+  } catch (e) {
+    throw new JobError(
+      'overlay',
+      `Overlay script could not be injected: ${e instanceof Error ? e.message : String(e)}`,
+    );
+  }
+  const reply = (await browser.tabs.sendMessage(tabId, msg)) as OverlayReply | undefined;
+  if (!reply?.ok) throw new JobError('overlay', `Overlay refused the cues: ${reply ? reply.reason : 'no reply'}`);
 }
+
+const job: Job = createJob({
+  store: createStore(browser.storage.local),
+  session: {
+    load: async () => (await browser.storage.session.get(JOB_STATE_KEY))[JOB_STATE_KEY] as JobState | undefined,
+    save: (state) => browser.storage.session.set({ [JOB_STATE_KEY]: state }),
+  },
+  broadcast: (state) => {
+    updateKeepAlive(state);
+    const msg: JobStateMsg = { to: 'ui', type: 'job-state', state };
+    // Rejects when no UI is open: that is fine.
+    browser.runtime.sendMessage(msg).catch(() => {});
+  },
+  scan: (req, hooks) => scanDriver.scan(req, hooks),
+  cleanupScan: (tabId) => scanDriver.cleanup(tabId),
+  translate: translateCues,
+  showOverlay,
+});
+
+async function handleJob(msg: JobRequest): Promise<Reply<JobState>> {
+  switch (msg.type) {
+    case 'job-get':
+      return { ok: true, data: await job.get() };
+    case 'job-stop':
+      return { ok: true, data: await job.stop() };
+    case 'job-start': {
+      // No storage read or other wait before this point beyond the tab lookup: tabCapture needs the click's grant.
+      const url = msg.url ?? (await browser.tabs.get(msg.tabId)).url ?? '';
+      return { ok: true, data: await job.start({ tabId: msg.tabId, url }) };
+    }
+  }
+}
+
+// ---------- Measurement popup (M0), kept until A-08 rewrites the popup ----------
 
 async function handle(msg: PopupMsg): Promise<Reply> {
   await ensureOffscreen();
@@ -93,12 +146,21 @@ async function handle(msg: PopupMsg): Promise<Reply> {
 }
 
 export default defineBackground(() => {
-  browser.runtime.onMessage.addListener((msg: PopupMsg | VideoTimeMsg, _sender, sendResponse) => {
+  // A worker restarted mid-run picks up where the session state says it was.
+  void job.resume();
+  browser.runtime.onMessage.addListener((msg: PopupMsg | VideoTimeMsg | JobRequest, _sender, sendResponse) => {
     if (msg?.to !== 'bg') return;
     if (msg.type === 'vt') {
       // Video clock from the page: forward to offscreen, no reply needed.
+      scanDriver.onVideoTime(msg);
       void browser.runtime.sendMessage({ ...msg, to: 'offscreen' }).catch(() => {});
       return;
+    }
+    if (isJobRequest(msg)) {
+      handleJob(msg)
+        .then(sendResponse)
+        .catch((e) => sendResponse({ ok: false, error: e instanceof Error ? e.message : String(e) }));
+      return true;
     }
     handle(msg)
       .then(sendResponse)

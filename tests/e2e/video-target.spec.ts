@@ -48,6 +48,20 @@ async function pageScanPick(page: Page, fx: number, fy: number): Promise<string>
   return id!;
 }
 
+/** Id of the element `pageScan` picks in region form (what the job's scan uses), checked against the box it reports. */
+async function pageScanRegionPick(page: Page, region: RegionFrac): Promise<string> {
+  const probe = await inject(page, pageScan, 8, 4, 0.5, 0.5, false, region);
+  const m = /Chọn: .*?giây ([\d.]+)\//.exec(probe.info);
+  expect(m, probe.info).not.toBeNull();
+  const id = Object.keys(TIMES).find((k) => TIMES[k]!.toFixed(1) === m![1])!;
+  const rect = await page.evaluate((id) => {
+    const r = document.getElementById(id)!.getBoundingClientRect();
+    return { left: r.left, top: r.top, width: r.width, height: r.height };
+  }, id);
+  expect(probe.box).toMatchObject(rect);
+  return id;
+}
+
 /** Id of the element `findVideoTarget` picks, injected by source text like `pageScan`. */
 function targetPick(page: Page, hint: VideoTargetHint): Promise<string | null> {
   return page.evaluate(
@@ -76,6 +90,7 @@ test.describe('findVideoTarget and pageScan pick the same video', () => {
     // Region form (what the overlay uses): the region's centre on each candidate's own box.
     const region: RegionFrac = { x: 0.1, y: 0.8, w: 0.8, h: 0.12 };
     expect(await targetPick(page, { region })).toBe('v');
+    expect(await pageScanRegionPick(page, region)).toBe('v');
   });
 
   test('side by side videos: the one under the subtitle point', async ({ page }) => {
@@ -89,6 +104,9 @@ test.describe('findVideoTarget and pageScan pick the same video', () => {
       expect(await pageScanPick(page, fx, fy)).toBe(want);
       expect(await targetPick(page, { point: { fx, fy } })).toBe(want);
     }
+    // Region form: every candidate is scored on its own box, so the stack depth and the clock decide.
+    const region: RegionFrac = { x: 0.1, y: 0.8, w: 0.8, h: 0.12 };
+    expect(await pageScanRegionPick(page, region)).toBe(await targetPick(page, { region }));
   });
 
   test('no visible video: both find nothing', async ({ page }) => {

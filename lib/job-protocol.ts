@@ -1,0 +1,77 @@
+import type { TranslateErrorCode } from './translate';
+import type { JobState } from './types';
+
+/**
+ * Messages between the UI (popup, A-08) and the service worker's job (A-05). The job runs entirely in the service
+ * worker, so the popup may close and reopen at any time: on open, send `job-get`, then listen for `job-state`.
+ *
+ *   popup -> SW   chrome.runtime.sendMessage(JobRequest)   reply: Reply<JobState> (lib/messages.ts)
+ *   SW -> all     chrome.runtime.sendMessage(JobStateMsg)  on every state change (progress is throttled to 1%)
+ *
+ * `job-start` must be sent straight from the user's click (tabCapture needs the activeTab grant of that click).
+ * Starting while a run is active does nothing and replies with the current state.
+ */
+export type JobRequest =
+  | {
+      to: 'bg';
+      type: 'job-start';
+      tabId: number;
+      /** Page URL; the SW reads it from the tab when absent. */
+      url?: string;
+    }
+  | { to: 'bg'; type: 'job-stop' }
+  | { to: 'bg'; type: 'job-get' };
+
+export interface JobStateMsg {
+  to: 'ui';
+  type: 'job-state';
+  state: JobState;
+}
+
+/** `chrome.storage.session` item holding the current JobState, so a restarted service worker knows where it was. */
+export const JOB_STATE_KEY = 'job';
+
+/**
+ * `chrome.storage.local` item holding the latest scan diagnostic line (a string, Vietnamese for now; rule 6). Written
+ * at the end of every scan, failed ones included, for the popup's "Diagnostics" section.
+ */
+export const SCAN_DIAG_KEY = 'scanDiag';
+
+/**
+ * `JobState.error.code` values. Show users text keyed on the code; `error.message` is an English developer note.
+ *
+ * - `bad-url`: the tab has no usable page URL.
+ * - `no-region`: no subtitle region saved for this site yet (pick one first, A-07).
+ * - `no-video`: no visible video found under the region.
+ * - `region-off-screen`: the region lies outside the visible part of the page.
+ * - `capture`: tab capture or the offscreen document could not start.
+ * - `scan`: the scan started but failed (e.g. the video never moved). See the diagnostic line.
+ * - `no-cues`: the scan finished without reading any subtitle (wrong region?). Nothing is saved.
+ * - `interrupted`: the service worker restarted during a scan; the video was put back. Start again.
+ * - `overlay`: the translated cues could not be shown on the page (no video found by the overlay).
+ * - `no-key`, `bad-key`, `quota`, `network`, `provider`: from translation (lib/translate.ts). Scanned cues are kept,
+ *   so starting again goes straight to translating.
+ * - `internal`: anything unexpected.
+ */
+export type JobErrorCode =
+  | 'bad-url'
+  | 'no-region'
+  | 'no-video'
+  | 'region-off-screen'
+  | 'capture'
+  | 'scan'
+  | 'no-cues'
+  | 'interrupted'
+  | 'overlay'
+  | TranslateErrorCode
+  | 'internal';
+
+export function isJobRequest(m: unknown): m is JobRequest {
+  const o = m as { to?: unknown; type?: unknown } | null;
+  return o?.to === 'bg' && (o.type === 'job-start' || o.type === 'job-stop' || o.type === 'job-get');
+}
+
+export function isJobStateMsg(m: unknown): m is JobStateMsg {
+  const o = m as { to?: unknown; type?: unknown } | null;
+  return o?.to === 'ui' && o.type === 'job-state';
+}

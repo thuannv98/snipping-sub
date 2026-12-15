@@ -151,6 +151,48 @@ test.describe('slow server', () => {
     expect(n.realRate).toBeLessThan(8);
     expect(n.framesShown).toBeGreaterThan(0);
     expect(n.holes).toBe('không có');
+    // The same spans as numbers, for the saved episode.
+    expect(done.holes).toEqual([]);
     expectRestored(await videoState(page, 'v'), 0, true);
+  });
+});
+
+test.describe('job scan (A-05)', () => {
+  let server: MockServer;
+  test.beforeAll(async () => {
+    server = await startServer(SINGLE_PAGE);
+  });
+  test.afterAll(async () => {
+    await server.close();
+  });
+
+  test('scans to the end of the video and restores the original rate', async ({ page }) => {
+    await page.goto(server.url);
+    await page.waitForFunction(() => (document.getElementById('v') as HTMLVideoElement).readyState >= 2);
+    await captureMessages(page);
+    await page.evaluate(() => {
+      const v = document.getElementById('v') as HTMLVideoElement;
+      v.playbackRate = 1.5;
+      v.currentTime = 30;
+    });
+    await page.waitForFunction(
+      () => Math.abs((document.getElementById('v') as HTMLVideoElement).currentTime - 30) < 0.05,
+    );
+    const region = { x: 0.1, y: 0.8, w: 0.8, h: 0.12 };
+    // What the background passes for "to the end": far more seconds than any video has.
+    const probe = await inject(page, pageScan, 8, 1e7, 0.5, 0.5, false, region);
+    expect(probe.box).toMatchObject({ left: 0, top: 0, width: 640, isTop: true, currentTime: 30 });
+    expect(probe.box!.duration).toBeCloseTo(40, 0);
+    expect(probe.box!.viewWidth).toBe(await page.evaluate(() => innerWidth));
+    await inject(page, pageScan, 8, 1e7, 0.5, 0.5, true, region);
+    const done = await waitDone(page);
+    expect(parseNote(done.note!).why).toMatch(/đã quét đủ số giây yêu cầu|video đã hết/);
+    expect(done.t).toBeGreaterThan(39);
+    expect(Array.isArray(done.holes)).toBe(true);
+    await page.waitForTimeout(200);
+    const s = await videoState(page, 'v');
+    expect(s.t).toBeCloseTo(30, 1);
+    expect(s.rate).toBe(1.5);
+    expect(s.paused).toBe(true);
   });
 });

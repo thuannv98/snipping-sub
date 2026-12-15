@@ -1,0 +1,341 @@
+// One-click run (A-05): scan -> translate -> ready, driven by the service worker.
+//
+//   idle ──start──> scanning ──> translating ──> ready
+//     ^                │              │            │
+//     └──── stop ──────┴──────────────┴────────────┘      any step ──failure──> error ──start──> ...
+//
+// Start shortcuts, from what the store already holds for the episode:
+//   complete translation          -> ready (overlay shown, nothing rescanned or retranslated)
+//   scanned cues, incomplete text -> translating
+//   nothing                       -> scanning
+//
+// The scan result is saved before translating, and translation progress after every batch, so a translation error or
+// a stop never forces a rescan. The state lives in chrome.storage.session (through `deps.session`) so a service worker
+// that was stopped and restarted can pick up: see `resume`.
+//
+// No `chrome` here: every side effect goes through JobDeps, so the machine is unit-tested with fakes.
+
+import type { JobErrorCode } from './job-protocol';
+import type { OverlayCuesMsg } from './overlay-protocol';
+import { episodeKey as keyOfUrl, type Store } from './store';
+import type { TranslateOptions, TranslateResult } from './translate';
+import type { Cue, Episode, JobState, RegionFrac, Settings } from './types';
+
+/** A failure with a code for `JobState.error`. Side-effect adapters throw it for failures they recognise. */
+export class JobError extends Error {
+  constructor(
+    readonly code: JobErrorCode,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'JobError';
+  }
+}
+
+export interface ScanRequest {
+  tabId: number;
+  /** Stored subtitle region, fractions of the video box. */
+  region: RegionFrac;
+  /** Requested rate (`Settings.scanRate`). */
+  rate: number;
+}
+
+export interface ScanOutcome {
+  cues: Cue[];
+  videoSeconds: number;
+  /** Measured real rate. */
+  scanRate: number;
+  holes: Array<[number, number]>;
+}
+
+export interface ScanHooks {
+  /** Aborted by `stop`. The scanner must then put the video back (rule 7) before it rejects. */
+  signal: AbortSignal;
+  /** 0..1 */
+  onProgress(progress: number): void;
+}
+
+export interface JobDeps {
+  store: Pick<Store, 'getEpisode' | 'putEpisode' | 'getRegion' | 'getSettings' | 'getKey'>;
+  /** chrome.storage.session in the extension. */
+  session: { load(): Promise<JobState | undefined>; save(state: JobState): Promise<void> };
+  /** Tell open UIs about a new state. Must not throw. */
+  broadcast(state: JobState): void;
+  /** Scan from the current position to the end of the video. Throws JobError for known failures. */
+  scan(req: ScanRequest, hooks: ScanHooks): Promise<ScanOutcome>;
+  /** Put the video back after a scan whose run was lost (service worker restart). Best effort. */
+  cleanupScan(tabId: number): Promise<void>;
+  /** `translateCues` from lib/translate.ts. */
+  translate(cues: readonly Cue[], settings: Settings, options: TranslateOptions): Promise<TranslateResult>;
+  /** Inject the overlay into the tab and send it the cues. Throws JobError('overlay') when it cannot show them. */
+  showOverlay(tabId: number, msg: OverlayCuesMsg): Promise<void>;
+  now?(): number;
+}
+
+export interface JobStartInput {
+  tabId: number;
+  url: string;
+}
+
+export interface Job {
+  /** Current state (loaded from the session on first use). */
+  get(): Promise<JobState>;
+  /**
+   * Starts a run and resolves with the first state it enters (scanning, translating, ready or error); the run goes
+   * on in the background. While a run is active it does nothing and resolves with the current state.
+   */
+  start(input: JobStartInput): Promise<JobState>;
+  /** Aborts the active run (waiting until the video is put back), then goes to idle. Saved data is kept. */
+  stop(): Promise<JobState>;
+  /**
+   * Call once when the service worker starts. A run that was translating when the worker died is restarted from the
+   * stored episode; one that was scanning cannot be resumed, so the video is put back and the state becomes
+   * `error: interrupted`.
+   */
+  resume(): Promise<void>;
+  /** Resolves when the active run (if any) has finished. For tests and tooling. */
+  settled(): Promise<void>;
+}
+
+/** What `start` does for an episode, given what the store holds. Pure. */
+export function planStart(episode: Episode | undefined): 'ready' | 'translating' | 'scanning' {
+  if (!episode || !episode.cues.length) return 'scanning';
+  return episode.translation?.complete ? 'ready' : 'translating';
+}
+
+/** Keeps the earlier translation of a cue when the new run has none for it (not reached, or failed). Pure. */
+export function mergeTranslations(previous: readonly Cue[], next: readonly Cue[]): Cue[] {
+  return next.map((c, i) => {
+    const old = previous[i];
+    return c.text === undefined && old?.text !== undefined && old.source === c.source ? { ...c, text: old.text } : c;
+  });
+}
+
+/** Progress changes smaller than this are not persisted or broadcast. */
+const PROGRESS_STEP = 0.01;
+
+const IDLE: JobState = { phase: 'idle', progress: 0 };
+
+interface Run {
+  ctrl: AbortController;
+  done: Promise<void>;
+}
+
+/** Thrown into a run that was stopped. */
+class Stopped extends Error {
+  constructor() {
+    super('Stopped by the user');
+    this.name = 'AbortError';
+  }
+}
+
+export function createJob(deps: JobDeps): Job {
+  const now = deps.now ?? Date.now;
+  let state: JobState | null = null;
+  let run: Run | null = null;
+  let writes: Promise<void> = Promise.resolve();
+
+  async function current(): Promise<JobState> {
+    state ??= (await deps.session.load().catch(() => undefined)) ?? IDLE;
+    return state;
+  }
+
+  /** Updates the state at once (so ordering is kept), then persists in order. */
+  function set(next: JobState): Promise<void> {
+    state = next;
+    deps.broadcast(next);
+    writes = writes.then(() => deps.session.save(next)).catch(() => {});
+    return writes;
+  }
+
+  function isActive(r: Run): boolean {
+    return run === r && !r.ctrl.signal.aborted;
+  }
+
+  function check(r: Run): void {
+    if (!isActive(r)) throw new Stopped();
+  }
+
+  function progress(r: Run, p: number): void {
+    if (!isActive(r) || !state) return;
+    const v = Math.min(1, Math.max(0, p));
+    if (Math.abs(v - state.progress) < PROGRESS_STEP && v !== 1) return;
+    void set({ ...state, progress: v });
+  }
+
+  function fail(tabId: number | undefined, key: string | undefined, e: unknown): Promise<void> {
+    const code: JobErrorCode = e instanceof JobError ? e.code : 'internal';
+    const message = e instanceof Error ? e.message : String(e);
+    return set({ phase: 'error', tabId, episodeKey: key, progress: 0, error: { code, message } });
+  }
+
+  interface Ctx {
+    tabId: number;
+    url: string;
+    key: string;
+    region: RegionFrac;
+    settings: Settings;
+    episode: Episode | undefined;
+  }
+
+  async function scanStep(r: Run, ctx: Ctx): Promise<Episode> {
+    const out = await deps.scan(
+      { tabId: ctx.tabId, region: ctx.region, rate: ctx.settings.scanRate },
+      { signal: r.ctrl.signal, onProgress: (p) => progress(r, p) },
+    );
+    check(r);
+    if (!out.cues.length) throw new JobError('no-cues', 'The scan read no subtitle line');
+    const episode: Episode = {
+      key: ctx.key,
+      url: ctx.url,
+      site: new URL(ctx.url).origin,
+      scannedAt: now(),
+      videoSeconds: out.videoSeconds,
+      scanRate: out.scanRate,
+      holes: out.holes,
+      cues: out.cues.map(({ text: _t, ...c }) => c),
+    };
+    // Saved before translating: a translation error or a stop must never force a rescan.
+    await deps.store.putEpisode(episode);
+    check(r);
+    await set({ phase: 'translating', tabId: ctx.tabId, episodeKey: ctx.key, progress: 0 });
+    return episode;
+  }
+
+  async function translateStep(r: Run, ctx: Ctx, base: Episode): Promise<Episode> {
+    const { settings } = ctx;
+    const apiKey = await deps.store.getKey(settings.provider);
+    check(r);
+    let latest = base;
+    let saving: Promise<void> = Promise.resolve();
+    const save = (cues: Cue[], complete: boolean): Promise<void> => {
+      latest = {
+        ...base,
+        cues: mergeTranslations(base.cues, cues),
+        translation: { provider: settings.provider, model: settings.model, at: now(), complete },
+      };
+      const snapshot = latest;
+      saving = saving.catch(() => {}).then(() => deps.store.putEpisode(snapshot));
+      return saving;
+    };
+    const result = await deps.translate(base.cues, settings, {
+      apiKey,
+      signal: r.ctrl.signal,
+      onProgress: (done, total, cues) => {
+        void save(cues, false).catch(() => {});
+        progress(r, total ? done / total : 1);
+      },
+    });
+    // Batches already saved stay saved, even after a stop or a failure.
+    await saving.catch(() => {});
+    check(r);
+    if (result.failure) throw new JobError(result.failure.code, result.failure.message);
+    // Complete means the run went through. Lines the model never made usable keep text undefined (result.errors).
+    await save(result.cues, true);
+    check(r);
+    return latest;
+  }
+
+  async function readyStep(r: Run, ctx: Ctx, episode: Episode): Promise<void> {
+    await deps.showOverlay(ctx.tabId, {
+      type: 'overlay-cues',
+      cues: episode.cues,
+      region: ctx.region,
+      cueLeadSeconds: ctx.settings.cueLeadSeconds,
+    });
+    check(r);
+    await set({ phase: 'ready', tabId: ctx.tabId, episodeKey: ctx.key, progress: 1 });
+  }
+
+  async function body(r: Run, ctx: Ctx, first: 'scanning' | 'translating' | 'ready'): Promise<void> {
+    try {
+      let episode = ctx.episode;
+      if (first === 'scanning') episode = await scanStep(r, ctx);
+      if (first !== 'ready') episode = await translateStep(r, ctx, episode!);
+      await readyStep(r, ctx, episode!);
+    } catch (e) {
+      // A stopped run says nothing: `stop` has already set idle.
+      if (!isActive(r)) return;
+      await fail(ctx.tabId, ctx.key, e);
+    }
+  }
+
+  async function start({ tabId, url }: JobStartInput): Promise<JobState> {
+    await current();
+    if (run) return state!;
+    const ctrl = new AbortController();
+    const r: Run = { ctrl, done: Promise.resolve() };
+    run = r;
+    let first: 'scanning' | 'translating' | 'ready';
+    let ctx: Ctx;
+    let key: string | undefined;
+    try {
+      try {
+        key = keyOfUrl(url);
+      } catch {
+        throw new JobError('bad-url', 'The tab has no usable page URL');
+      }
+      const [episode, region, settings] = await Promise.all([
+        deps.store.getEpisode(key),
+        deps.store.getRegion(url),
+        deps.store.getSettings(),
+      ]);
+      if (!region) throw new JobError('no-region', 'No subtitle region saved for this site');
+      check(r);
+      first = planStart(episode);
+      ctx = { tabId, url, key, region, settings, episode };
+    } catch (e) {
+      if (run === r) run = null;
+      if (e instanceof Stopped) return state!;
+      await fail(tabId, key, e);
+      return state!;
+    }
+    await set({ phase: first, tabId, episodeKey: key, progress: first === 'ready' ? 1 : 0 });
+    const snapshot = state!;
+    r.done = body(r, ctx, first).finally(() => {
+      if (run === r) run = null;
+    });
+    return snapshot;
+  }
+
+  async function stop(): Promise<JobState> {
+    const s = await current();
+    const r = run;
+    run = null;
+    r?.ctrl.abort(new Stopped());
+    await set({ phase: 'idle', tabId: s.tabId, episodeKey: s.episodeKey, progress: 0 });
+    // Wait for the scanner to put the video back.
+    await r?.done.catch(() => {});
+    return state!;
+  }
+
+  async function resume(): Promise<void> {
+    const s = await current();
+    if (run) return;
+    if (s.phase === 'scanning') {
+      if (s.tabId !== undefined) await deps.cleanupScan(s.tabId).catch(() => {});
+      await set({
+        ...s,
+        phase: 'error',
+        progress: 0,
+        error: { code: 'interrupted', message: 'The service worker restarted during the scan' },
+      });
+      return;
+    }
+    if (s.phase === 'translating' && s.tabId !== undefined && s.episodeKey) {
+      const episode = await deps.store.getEpisode(s.episodeKey).catch(() => undefined);
+      if (episode) {
+        await start({ tabId: s.tabId, url: episode.url });
+        return;
+      }
+      await fail(s.tabId, s.episodeKey, new JobError('internal', 'The episode being translated is gone'));
+    }
+  }
+
+  async function settled(): Promise<void> {
+    await run?.done;
+    await writes;
+  }
+
+  return { get: current, start, stop, resume, settled };
+}

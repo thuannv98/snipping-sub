@@ -332,8 +332,14 @@ async function scanOcrLoop(): Promise<void> {
 async function scanStart(streamId: string, s: Settings): Promise<Reply> {
   await stop();
   settings = s;
-  await initOcr();
+  // Use the stream ID first: it expires within seconds, and the first OCR init downloads the model.
   await openStream(streamId, false);
+  try {
+    await initOcr();
+  } catch (e) {
+    await stop();
+    throw e;
+  }
   watermark = new WatermarkFilter();
   Object.assign(scan, {
     active: true,

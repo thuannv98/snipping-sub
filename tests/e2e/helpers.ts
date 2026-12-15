@@ -91,7 +91,16 @@ export function inject<A extends unknown[], R>(page: Page, fn: (...args: A) => R
 }
 
 /** The `vt` message the page function sends to the background. */
-export type VtMsg = { to: 'bg'; type: 'vt'; t: number; rate: number; req: number; done: boolean; note?: string };
+export type VtMsg = {
+  to: 'bg';
+  type: 'vt';
+  t: number;
+  rate: number;
+  req: number;
+  done: boolean;
+  note?: string;
+  holes?: Array<[number, number]>;
+};
 
 export function messages(page: Page): Promise<VtMsg[]> {
   return page.evaluate(() => (window as any).msgs as VtMsg[]);
