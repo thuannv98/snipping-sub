@@ -14,7 +14,6 @@ import {
   type ContextLine,
   type Preset,
 } from '../../lib/llm';
-import { createZhViTranslator, type ZhViTranslator } from '../../lib/messages';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const inp = (id: string) => $<HTMLInputElement>(id);
@@ -23,15 +22,37 @@ const rows = $('rows');
 const statusEl = $('status');
 const summaryEl = $('summary');
 
-type Row = { n: number; zh: string; vi: string; chrome: string; firstMs: number; totalMs: number; inTok: number | null; outTok: number | null; cut?: string; bad?: string; error?: string };
+type Row = {
+  n: number;
+  zh: string;
+  vi: string;
+  firstMs: number;
+  totalMs: number;
+  inTok: number | null;
+  outTok: number | null;
+  cut?: string;
+  bad?: string;
+  error?: string;
+};
 let results: Row[] = [];
 let abort: AbortController | null = null;
-/** Model và giá của lượt đang chạy, chốt lúc bấm Chạy. Đổi ô trên trang giữa chừng không ảnh hưởng. */
+/** Model and prices of the current run, fixed when Run is clicked. Editing the fields mid-run has no effect. */
 let runInfo = { model: '', priceIn: 0, priceOut: 0, contextN: 0, batch: false };
-/** Số liệu của từng lượt gọi trong chế độ cả lô. */
+/** Per-call stats in batch mode. */
 let calls: { ms: number; inTok: number; outTok: number; lines: number }[] = [];
 
-type Saved = { presetId?: string; keys?: Record<string, string>; system?: string; glossary?: string; lines?: string; contextN?: number; extras?: Record<string, string>; mode?: string; batchSize?: number; overrides?: Record<string, Partial<Preset>> };
+type Saved = {
+  presetId?: string;
+  keys?: Record<string, string>;
+  system?: string;
+  glossary?: string;
+  lines?: string;
+  contextN?: number;
+  extras?: Record<string, string>;
+  mode?: string;
+  batchSize?: number;
+  overrides?: Record<string, Partial<Preset>>;
+};
 let saved: Saved = {};
 
 const currentPreset = () => PRESETS.find((p) => p.id === presetSel.value) ?? PRESETS[0]!;
@@ -131,7 +152,6 @@ function addRow(r: Row): void {
   cell(String(r.n), 'n');
   cell(r.zh, 'zh');
   cell(r.error ?? label(r));
-  cell(r.chrome, 'chrome');
   cell(r.error ? '' : String(r.firstMs), 'n');
   cell(r.error ? '' : String(r.totalMs), 'n');
   cell(r.error ? '' : `${r.inTok ?? '?'} / ${r.outTok ?? '?'}`, 'n');
@@ -159,23 +179,29 @@ async function run(): Promise<void> {
     return void (statusEl.textContent = 'Ô "Tham số thêm" không phải JSON hợp lệ.');
   }
 
-  // Base URL ngoài ba nhà cung cấp có sẵn cần xin quyền truy cập riêng.
+  // A base URL outside the three built-in providers needs its own host permission.
   const origin = new URL(baseUrl).origin + '/*';
   const granted = await browser.permissions.request({ origins: [origin] }).catch(() => true);
   if (!granted) return void (statusEl.textContent = `Chưa được cấp quyền truy cập ${origin}.`);
 
-  const lines = $<HTMLTextAreaElement>('lines').value.split('\n').map((l) => l.trim()).filter(Boolean);
+  const lines = $<HTMLTextAreaElement>('lines')
+    .value.split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean);
   const system = $<HTMLTextAreaElement>('system').value;
   const glossary = $<HTMLTextAreaElement>('glossary').value;
   const contextN = Number(inp('contextN').value) || 0;
   const delayMs = Number(inp('delayMs').value) || 0;
 
-  let chrome: ZhViTranslator | null = null;
-  if (inp('withChrome').checked) chrome = await createZhViTranslator().catch(() => null);
-
   const batch = $<HTMLSelectElement>('mode').value === 'batch';
   const batchSize = Math.max(5, Number(inp('batchSize').value) || 100);
-  runInfo = { model, priceIn: Number(inp('priceIn').value) || 0, priceOut: Number(inp('priceOut').value) || 0, contextN, batch };
+  runInfo = {
+    model,
+    priceIn: Number(inp('priceIn').value) || 0,
+    priceOut: Number(inp('priceOut').value) || 0,
+    contextN,
+    batch,
+  };
   calls = [];
   presetSel.disabled = true;
   results = [];
@@ -200,8 +226,18 @@ async function run(): Promise<void> {
       const waits = [3000, 10000];
       for (let attempt = 0; ; attempt++) {
         try {
-          // Mỗi dòng dịch khoảng 15 đến 25 token, cộng phần dư cho model có bước suy luận.
-          res = await callLlm({ provider: p.provider, baseUrl, model, apiKey, system: BATCH_SYSTEM, user, maxTokens: chunk.length * 40 + 2000, extra, signal: abort.signal });
+          // Each translated line is about 15 to 25 tokens, plus headroom for models that reason first.
+          res = await callLlm({
+            provider: p.provider,
+            baseUrl,
+            model,
+            apiKey,
+            system: BATCH_SYSTEM,
+            user,
+            maxTokens: chunk.length * 40 + 2000,
+            extra,
+            signal: abort.signal,
+          });
           map = parseBatch(res.text);
           err = '';
           break;
@@ -215,70 +251,102 @@ async function run(): Promise<void> {
         }
       }
       if (abort.signal.aborted) break;
-      if (res) calls.push({ ms: res.totalMs, inTok: res.inTokens ?? 0, outTok: res.outTokens ?? 0, lines: chunk.length });
+      if (res)
+        calls.push({ ms: res.totalMs, inTok: res.inTokens ?? 0, outTok: res.outTokens ?? 0, lines: chunk.length });
       const cutNote = res && !isNormalFinish(res.finish) ? (res.finish ?? 'luồng kết thúc không báo lý do') : undefined;
       for (let k = 0; k < chunk.length; k++) {
         const n = start + k + 1;
         const zh = chunk[k]!;
         const vi = map.get(n);
-        const row: Row = { n, zh, vi: vi ?? '', chrome: '', firstMs: k === 0 && res ? res.firstMs : 0, totalMs: k === 0 && res ? res.totalMs : 0, inTok: k === 0 && res ? res.inTokens : 0, outTok: k === 0 && res ? res.outTokens : 0 };
+        const row: Row = {
+          n,
+          zh,
+          vi: vi ?? '',
+          firstMs: k === 0 && res ? res.firstMs : 0,
+          totalMs: k === 0 && res ? res.totalMs : 0,
+          inTok: k === 0 && res ? res.inTokens : 0,
+          outTok: k === 0 && res ? res.outTokens : 0,
+        };
         if (err) row.error = err;
-        else if (vi === undefined) row.error = cutNote ? `Thiếu bản dịch (model dừng sớm: ${cutNote})` : 'Thiếu bản dịch cho dòng này';
+        else if (vi === undefined)
+          row.error = cutNote ? `Thiếu bản dịch (model dừng sớm: ${cutNote})` : 'Thiếu bản dịch cho dòng này';
         else {
           row.bad = vi === '-' ? undefined : (badOutput(vi) ?? undefined);
           if (vi && vi !== '-' && !row.bad) context.push({ zh, vi });
         }
-        if (chrome) row.chrome = await chrome.translate(zh).catch(() => '');
         results.push(row);
         addRow(row);
       }
       renderSummary(false);
       if (err) {
         const status = /HTTP (\d+)/.exec(err)?.[1];
-        halted = status === '429' ? 'Vượt giới hạn lượt gọi (429). Thử lại sau, hoặc giảm số dòng mỗi lô.' : `Dừng vì lỗi: ${err.slice(0, 160)}`;
+        halted =
+          status === '429'
+            ? 'Vượt giới hạn lượt gọi (429). Thử lại sau, hoặc giảm số dòng mỗi lô.'
+            : `Dừng vì lỗi: ${err.slice(0, 160)}`;
       }
       if (delayMs && start + batchSize < lines.length) await sleep(delayMs, abort.signal);
     }
   } else
-  for (let i = 0; i < lines.length && !abort.signal.aborted; i++) {
-    const zh = lines[i]!;
-    statusEl.textContent = `Dòng ${i + 1}/${lines.length}`;
-    const row: Row = { n: i + 1, zh, vi: '', chrome: '', firstMs: 0, totalMs: 0, inTok: null, outTok: null };
-    const user = buildUserMessage(glossary, context.slice(-contextN), zh);
-    // Lỗi 5xx và lỗi mạng thường là tạm thời (máy chủ quá tải): thử lại hai lần, nghỉ lâu dần.
-    const waits = [2000, 6000];
-    for (let attempt = 0; ; attempt++) {
-      try {
-        const r = await callLlm({ provider: p.provider, baseUrl, model, apiKey, system, user, maxTokens: 200, extra, signal: abort.signal });
-        Object.assign(row, { vi: r.text, firstMs: r.firstMs, totalMs: r.totalMs, inTok: r.inTokens, outTok: r.outTokens, error: undefined, bad: badOutput(r.text) ?? undefined, cut: isNormalFinish(r.finish) ? undefined : (r.finish ?? 'luồng kết thúc không báo lý do') });
-        // Dòng bị coi là rác ("-") không đưa vào ngữ cảnh.
-        if (r.text && r.text !== '-' && !badOutput(r.text)) context.push({ zh, vi: r.text });
-        break;
-      } catch (e) {
-        if (abort.signal.aborted) break;
-        row.error = e instanceof Error ? e.message : String(e);
-        const transient = !(e instanceof LlmError) || e.status >= 500;
-        if (!transient || attempt >= waits.length) break;
-        retries++;
-        statusEl.textContent = `Dòng ${i + 1}/${lines.length}: máy chủ bận, thử lại lần ${attempt + 1}`;
-        await sleep(waits[attempt]!, abort.signal);
+    for (let i = 0; i < lines.length && !abort.signal.aborted; i++) {
+      const zh = lines[i]!;
+      statusEl.textContent = `Dòng ${i + 1}/${lines.length}`;
+      const row: Row = { n: i + 1, zh, vi: '', firstMs: 0, totalMs: 0, inTok: null, outTok: null };
+      const user = buildUserMessage(glossary, context.slice(-contextN), zh);
+      // 5xx and network errors are usually transient (overloaded server): retry twice with growing pauses.
+      const waits = [2000, 6000];
+      for (let attempt = 0; ; attempt++) {
+        try {
+          const r = await callLlm({
+            provider: p.provider,
+            baseUrl,
+            model,
+            apiKey,
+            system,
+            user,
+            maxTokens: 200,
+            extra,
+            signal: abort.signal,
+          });
+          Object.assign(row, {
+            vi: r.text,
+            firstMs: r.firstMs,
+            totalMs: r.totalMs,
+            inTok: r.inTokens,
+            outTok: r.outTokens,
+            error: undefined,
+            bad: badOutput(r.text) ?? undefined,
+            cut: isNormalFinish(r.finish) ? undefined : (r.finish ?? 'luồng kết thúc không báo lý do'),
+          });
+          // Lines judged as junk ("-") are not added to the context.
+          if (r.text && r.text !== '-' && !badOutput(r.text)) context.push({ zh, vi: r.text });
+          break;
+        } catch (e) {
+          if (abort.signal.aborted) break;
+          row.error = e instanceof Error ? e.message : String(e);
+          const transient = !(e instanceof LlmError) || e.status >= 500;
+          if (!transient || attempt >= waits.length) break;
+          retries++;
+          statusEl.textContent = `Dòng ${i + 1}/${lines.length}: máy chủ bận, thử lại lần ${attempt + 1}`;
+          await sleep(waits[attempt]!, abort.signal);
+        }
       }
+      if (abort.signal.aborted) break;
+      failStreak = row.error ? failStreak + 1 : 0;
+      results.push(row);
+      addRow(row);
+      renderSummary(false);
+      if (row.error) {
+        const status = /HTTP (\d+)/.exec(row.error)?.[1];
+        if (status === '429') halted = 'Vượt giới hạn lượt gọi (429). Tăng "Nghỉ giữa hai lượt" rồi chạy lại.';
+        else if (status?.startsWith('4')) halted = `Dừng vì lỗi ${status}. Kiểm tra API key và mã model.`;
+        else if (failStreak >= 3)
+          halted =
+            'Dừng: 3 dòng liên tiếp lỗi dù đã thử lại. Máy chủ của model này đang quá tải hoặc mạng có vấn đề. Thử model khác hoặc chạy lại sau.';
+        if (halted) break;
+      }
+      if (delayMs && i < lines.length - 1) await sleep(delayMs, abort.signal);
     }
-    if (abort.signal.aborted) break;
-    failStreak = row.error ? failStreak + 1 : 0;
-    if (chrome) row.chrome = await chrome.translate(zh).catch(() => '');
-    results.push(row);
-    addRow(row);
-    renderSummary(false);
-    if (row.error) {
-      const status = /HTTP (\d+)/.exec(row.error)?.[1];
-      if (status === '429') halted = 'Vượt giới hạn lượt gọi (429). Tăng "Nghỉ giữa hai lượt" rồi chạy lại.';
-      else if (status?.startsWith('4')) halted = `Dừng vì lỗi ${status}. Kiểm tra API key và mã model.`;
-      else if (failStreak >= 3) halted = 'Dừng: 3 dòng liên tiếp lỗi dù đã thử lại. Máy chủ của model này đang quá tải hoặc mạng có vấn đề. Thử model khác hoặc chạy lại sau.';
-      if (halted) break;
-    }
-    if (delayMs && i < lines.length - 1) await sleep(delayMs, abort.signal);
-  }
 
   renderSummary(true);
   if (!results.some((r) => !r.error)) summaryEl.textContent = `Không dòng nào dịch được với ${model}.`;
@@ -292,8 +360,10 @@ async function run(): Promise<void> {
 $('run').addEventListener('click', () => void run());
 $('stop').addEventListener('click', () => abort?.abort());
 $('copy').addEventListener('click', async () => {
-  const head = ['#', 'Gốc', 'LLM', 'Chrome', 'Chữ đầu (ms)', 'Xong (ms)', 'Token vào', 'Token ra'].join('\t');
-  const body = results.map((r) => [r.n, r.zh, r.error ?? label(r), r.chrome, r.firstMs, r.totalMs, r.inTok ?? '', r.outTok ?? ''].join('\t'));
+  const head = ['#', 'Gốc', 'LLM', 'Chữ đầu (ms)', 'Xong (ms)', 'Token vào', 'Token ra'].join('\t');
+  const body = results.map((r) =>
+    [r.n, r.zh, r.error ?? label(r), r.firstMs, r.totalMs, r.inTok ?? '', r.outTok ?? ''].join('\t'),
+  );
   await navigator.clipboard.writeText([summaryEl.textContent, '', head, ...body].join('\n'));
   statusEl.textContent = 'Đã chép tổng kết và bảng kết quả (không gồm API key).';
 });
@@ -309,7 +379,6 @@ async function init(): Promise<void> {
   inp('contextN').value = String(saved.contextN ?? 8);
   $<HTMLSelectElement>('mode').value = saved.mode ?? 'line';
   inp('batchSize').value = String(saved.batchSize ?? 100);
-  inp('withChrome').checked = true;
   loadPreset();
 }
 

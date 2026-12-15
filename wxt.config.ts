@@ -2,25 +2,25 @@ import { defineConfig } from 'wxt';
 
 export default defineConfig({
   manifest: {
-    name: 'Hardsub spike (M0.3)',
-    description: 'Bản thử: chụp tab, crop vùng phụ đề, OCR tiếng Trung, đo độ trễ.',
+    name: 'Dịch phụ đề hardsub',
+    description: 'Quét phụ đề in cứng trên video bằng OCR, dịch cả tập sang tiếng Việt.',
     permissions: ['tabCapture', 'offscreen', 'activeTab', 'storage', 'scripting'],
-    // Model OCR được tải từ Hugging Face ở lần chạy đầu (khoảng 6 MB).
+    // The OCR model is downloaded from Hugging Face on first run (about 6 MB).
     host_permissions: [
       'https://huggingface.co/*',
       'https://*.huggingface.co/*',
       'https://*.hf.co/*',
-      // Trang thử dịch (M0.2) gọi thẳng API của nhà cung cấp LLM.
+      // The translation bench page (M0.2) calls the LLM provider APIs directly.
       'https://generativelanguage.googleapis.com/*',
       'https://api.anthropic.com/*',
       'https://api.openai.com/*',
     ],
-    // Cho base URL tự nhập ở trang thử dịch: xin quyền lúc bấm Chạy.
+    // For a custom base URL on the bench page: permission is requested when Run is clicked.
     optional_host_permissions: ['https://*/*'],
     content_security_policy: {
-      // onnxruntime-web cần biên dịch WASM.
+      // onnxruntime-web needs to compile WASM.
       extension_pages: "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'",
     },
-    action: { default_title: 'Hardsub spike' },
+    action: { default_title: 'Dịch phụ đề hardsub' },
   },
 });

@@ -1,5 +1,5 @@
-// Chép các file WASM của onnxruntime-web vào public/ort để extension tự phục vụ.
-// Manifest V3 cấm tải code từ CDN, nên không dùng được đường dẫn jsDelivr mặc định.
+// Copy onnxruntime-web's WASM files into public/ort so the extension serves them itself.
+// Manifest V3 forbids loading code from a CDN, so the default jsDelivr path cannot be used.
 import { cpSync, mkdirSync, readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';

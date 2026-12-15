@@ -1,41 +1,33 @@
-/** Vùng crop, tính theo phần trăm của khung hình tab (0 đến 100). */
+/** Crop region, as a percentage of the tab capture frame (0 to 100). */
 export type Region = { x: number; y: number; w: number; h: number };
 
 export type Settings = {
   region: Region;
-  /** Số lần chụp mỗi giây. */
-  fps: number;
-  /** Bỏ các đoạn chữ có độ tin cậy thấp hơn mức này. */
+  /** Drop text segments with confidence below this. */
   minConfidence: number;
-  /** Thu nhỏ vùng crop về tối đa chừng này pixel chiều rộng trước khi OCR. */
+  /** Downscale the crop to at most this many pixels wide before OCR. */
   ocrMaxWidth: number;
-  /** Trần thời gian chờ hình ổn định. Quá mức này thì OCR luôn. */
-  maxWaitMs: number;
-  /** Chạy phát hiện chữ và nhận dạng chữ thành hai bước riêng để đo từng pha. */
-  splitPhases: boolean;
-  /** Bỏ đoạn chữ lặp lại qua nhiều câu khác nhau (watermark). */
+  /** Drop text that repeats across many different lines (watermark). */
   dropWatermark: boolean;
-  /** Dịch từng câu sang tiếng Việt bằng Translator API nếu tạo được. */
-  translate: boolean;
 };
 
 export const DEFAULT_SETTINGS: Settings = {
   region: { x: 10, y: 72, w: 80, h: 20 },
-  fps: 8,
   minConfidence: 0.8,
   ocrMaxWidth: 1280,
-  maxWaitMs: 250,
-  splitPhases: false,
   dropWatermark: true,
-  translate: true,
 };
 
+/**
+ * `start`, `stop`, `frame`, `set-settings`, `state`: open the tab capture stream so the popup can show a frame
+ * for selecting the subtitle region.
+ * `scan-*`: the pre-scan.
+ */
 export type Action =
   | { type: 'start'; tabId: number; settings: Settings }
   | { type: 'stop' }
   | { type: 'frame' }
   | { type: 'set-settings'; settings: Settings }
-  | { type: 'translator-test' }
   | { type: 'state' }
   | { type: 'scan-start'; tabId: number; settings: Settings; rate: number; seconds: number }
   | { type: 'scan-stop' }
@@ -44,7 +36,7 @@ export type Action =
 /** Popup -> background. */
 export type PopupMsg = { to: 'bg' } & Action;
 
-/** Background -> offscreen. `start` mang stream ID thay cho tab ID. */
+/** Background -> offscreen. `start` carries a stream ID instead of a tab ID. */
 export type OffscreenMsg = { to: 'offscreen' } & (
   | { type: 'start'; streamId: string; settings: Settings }
   | { type: 'scan-start'; streamId: string; settings: Settings }
@@ -53,29 +45,37 @@ export type OffscreenMsg = { to: 'offscreen' } & (
 );
 
 /**
- * Đồng hồ của video trong lúc quét trước. Trang video gửi cho background (to: 'bg'),
- * background chuyển tiếp cho offscreen (to: 'offscreen').
+ * Video clock during the pre-scan. The video page sends it to the background (to: 'bg'),
+ * which forwards it to offscreen (to: 'offscreen').
  */
-export type VideoTimeMsg = { to: 'bg' | 'offscreen'; type: 'vt'; t: number; rate: number; req: number; done: boolean; note?: string };
+export type VideoTimeMsg = {
+  to: 'bg' | 'offscreen';
+  type: 'vt';
+  t: number;
+  rate: number;
+  req: number;
+  done: boolean;
+  note?: string;
+};
 
-/** Một câu phụ đề thu được khi quét trước, kèm mốc thời gian của video (giây). */
+/** One subtitle line captured by the pre-scan, with video timestamps (seconds). */
 export type ScanCaption = { start: number; end: number; text: string; reads: number };
 
 export type ScanResult = {
-  /** Trang video của lượt quét và thời điểm quét xong. Popup điền vào để không trộn kết quả của các video khác nhau. */
+  /** Video page of the scan and when it finished. Filled in by the popup so results from different videos are not mixed. */
   url?: string;
   at?: number;
   captions: ScanCaption[];
   requestedRate: number;
-  /** Tốc độ thật đo được: số giây video trôi qua trên mỗi giây thực. */
+  /** Measured real rate: video seconds elapsed per wall-clock second. */
   measuredRate: number;
   videoSeconds: number;
   scanWallSeconds: number;
   ocrWallSeconds: number;
   frames: number;
-  /** Số đoạn chữ bị bỏ vì nằm ngoài dải ngang của phụ đề (watermark, chữ trong cảnh). */
+  /** Text segments dropped for lying outside the subtitle band (watermarks, scene text). */
   droppedByBand: number;
-  /** Ghi chú từ trang video: tốc độ thật, số lần trang đặt lại tốc độ, tình trạng vùng đệm. */
+  /** Diagnostic note from the video page: real rate, page rate resets, buffer state. */
   pageNote?: string;
   ocrP50: number;
   ocrP90: number;
@@ -83,9 +83,17 @@ export type ScanResult = {
   ocrInput: string;
 };
 
-export type ScanState = { phase: 'idle' | 'scanning' | 'ocr' | 'done'; frames: number; queued: number; captions: number; videoTime: number; error?: string; result?: ScanResult };
+export type ScanState = {
+  phase: 'idle' | 'scanning' | 'ocr' | 'done';
+  frames: number;
+  queued: number;
+  captions: number;
+  videoTime: number;
+  error?: string;
+  result?: ScanResult;
+};
 
-/** Độ giống nhau của hai chuỗi, từ 0 đến 1, theo khoảng cách Levenshtein. */
+/** Similarity of two strings from 0 to 1, based on Levenshtein distance. */
 export function similarity(a: string, b: string): number {
   if (a === b) return 1;
   const m = a.length;
@@ -103,63 +111,3 @@ export function similarity(a: string, b: string): number {
 }
 
 export type Reply<T = unknown> = { ok: true; data: T } | { ok: false; error: string };
-
-export type TranslatorReport = {
-  context: string;
-  apiPresent: boolean;
-  availability?: string;
-  created?: boolean;
-  createMs?: number;
-  sample?: string;
-  translation?: string;
-  translateMs?: number;
-  error?: string;
-};
-
-export const SAMPLE_ZH = '你怎么现在才来？我们等了你很久。';
-
-export type ZhViTranslator = { translate(text: string): Promise<string> };
-
-export async function createZhViTranslator(): Promise<ZhViTranslator> {
-  const T = (globalThis as any).Translator;
-  if (!T) throw new Error('Trình duyệt không có Translator API (cần Chrome 138 trở lên, bản desktop).');
-  return T.create({ sourceLanguage: 'zh', targetLanguage: 'vi' });
-}
-
-/** Chạy thử Translator API trong context hiện tại. Dùng chung cho popup và offscreen. */
-export async function probeTranslator(context: string): Promise<TranslatorReport> {
-  const T = (globalThis as any).Translator;
-  const report: TranslatorReport = { context, apiPresent: !!T };
-  if (!T) return report;
-  try {
-    report.availability = await T.availability({ sourceLanguage: 'zh', targetLanguage: 'vi' });
-    const t0 = performance.now();
-    const translator = await createZhViTranslator();
-    report.created = true;
-    report.createMs = Math.round(performance.now() - t0);
-    const t1 = performance.now();
-    report.sample = SAMPLE_ZH;
-    report.translation = await translator.translate(SAMPLE_ZH);
-    report.translateMs = Math.round(performance.now() - t1);
-  } catch (e) {
-    report.error = e instanceof Error ? `${e.name}: ${e.message}` : String(e);
-  }
-  return report;
-}
-
-/** Trình bày kết quả thử Translator thành vài dòng dễ đọc. */
-export function describeReport(r: TranslatorReport): string {
-  const lines = [`Thử Translator trong: ${r.context}`];
-  if (!r.apiPresent) return [...lines, 'KẾT QUẢ: không có Translator API ở đây.'].join('\n');
-  lines.push(`Trạng thái model Trung sang Việt: ${r.availability ?? 'không rõ'}`);
-  if (r.created) {
-    lines.push(`KẾT QUẢ: tạo được translator (${r.createMs} ms).`);
-    lines.push(`Câu mẫu: ${r.sample}`);
-    lines.push(`Bản dịch: ${r.translation}`);
-    lines.push(`Thời gian dịch: ${r.translateMs} ms`);
-  } else {
-    lines.push('KẾT QUẢ: không tạo được translator.');
-  }
-  if (r.error) lines.push(`Lỗi: ${r.error}`);
-  return lines.join('\n');
-}

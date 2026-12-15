@@ -1,6 +1,10 @@
-import { chromium } from '/opt/npm-tools/node_modules/playwright/index.mjs';
-const ext = '/home/claude/hardsub-spike/.output/chrome-mv3';
-const ctx = await chromium.launchPersistentContext('/tmp/smoke-profile2', { executablePath: '/usr/bin/google-chrome', headless: false,
+// Run after `npm run build`: node spike-tests/bench-test.mjs
+import { chromium } from '@playwright/test';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+const ext = fileURLToPath(new URL('../.output/chrome-mv3', import.meta.url));
+const ctx = await chromium.launchPersistentContext(join(tmpdir(), `hardsub-bench-${process.pid}`), { headless: false,
   args: ['--headless=new', '--no-sandbox', `--disable-extensions-except=${ext}`, `--load-extension=${ext}`, '--disable-features=DisableLoadExtensionCommandLineSwitch', '--proxy-bypass-list=<-loopback>;127.0.0.1', '--no-proxy-server'] });
 const sw = ctx.serviceWorkers()[0] ?? await ctx.waitForEvent('serviceworker', { timeout: 15000 });
 const id = new URL(sw.url()).host;
@@ -8,7 +12,6 @@ const p = await ctx.newPage(); const logs = [];
 p.on('console', m => logs.push(`${m.type()}: ${m.text()}`)); p.on('pageerror', e => logs.push('PAGEERROR ' + e.message));
 await p.goto(`chrome-extension://${id}/bench.html`); await p.waitForTimeout(800);
 console.log('lines preloaded:', (await p.inputValue('#lines')).split('\n').length, '| presets:', await p.$$eval('#preset option', o => o.map(x => x.value).join(',')));
-await p.uncheck('#withChrome');
 await p.fill('#lines', '一\n二\n三\n四\n五\n六\n七'); await p.selectOption('#mode', 'batch'); await p.fill('#batchSize', '5');
 const cases = [['openai-compatible', 'http://127.0.0.1:8787/v1', 'batchy']];
 for (const [preset, base, model] of cases) {

@@ -1,0 +1,13 @@
+node_modules/
+.output/
+.wxt/
+public/
+package-lock.json
+docs/
+fixtures/
+spike-tests/
+test-results/
+playwright-report/
+.evidences/
+# A-01 must not touch lib/llm.ts beyond what the build needs; format it in A-04.
+lib/llm.ts

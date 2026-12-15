@@ -1,22 +1,39 @@
 {
-  "name": "hardsub-spike",
-  "version": "0.3.7",
+  "name": "hardsub-translate",
+  "version": "0.4.0",
   "private": true,
   "type": "module",
-  "description": "M0.1 spike: chụp tab, crop vùng phụ đề, OCR tiếng Trung, đo độ trễ",
+  "description": "Chrome extension that translates hard-coded video subtitles into Vietnamese",
   "scripts": {
     "copy-ort": "node scripts/copy-ort.mjs",
     "postinstall": "node scripts/copy-ort.mjs && wxt prepare",
     "dev": "wxt",
     "build": "wxt build",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint . && prettier --check .",
+    "format": "prettier --write . && eslint --fix .",
+    "test": "vitest run",
+    "test:e2e": "playwright test"
   },
   "dependencies": {
     "onnxruntime-web": "1.31.1",
     "ppu-paddle-ocr": "6.11.0"
   },
   "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@playwright/test": "1.63.0",
+    "@types/node": "^24.19.5",
+    "eslint": "^10.17.0",
+    "eslint-config-prettier": "^10.2.0",
+    "globals": "^17.15.0",
+    "prettier": "^3.10.3",
     "typescript": "^7.0.2",
+    "typescript-classic": "npm:typescript@~6.0.3",
+    "typescript-eslint": "^8.76.0",
+    "vitest": "^5.1.2",
     "wxt": "^0.21.5"
+  },
+  "overrides": {
+    "typescript": "$typescript"
   }
 }

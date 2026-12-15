@@ -2,37 +2,132 @@
 <html lang="vi">
   <head>
     <meta charset="utf-8" />
-    <title>Hardsub spike: thử dịch bằng LLM</title>
+    <title>Dịch phụ đề hardsub: thử dịch bằng LLM</title>
     <style>
-      body { margin: 0; padding: 20px; font: 14px/1.45 system-ui, sans-serif; color: #1a1a1a; max-width: 1200px; }
-      h1 { font-size: 18px; margin: 0 0 4px; }
-      h2 { font-size: 13px; margin: 16px 0 6px; color: #444; }
-      p.hint { margin: 0 0 8px; font-size: 12px; color: #666; }
-      .grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
-      .two { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
-      label { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: #555; }
-      input, select, textarea { font: inherit; padding: 5px; box-sizing: border-box; width: 100%; }
-      textarea { font: 12px/1.4 ui-monospace, Menlo, monospace; resize: vertical; }
-      .row { display: flex; gap: 8px; margin: 12px 0; align-items: center; }
-      button { padding: 7px 14px; font: inherit; cursor: pointer; }
-      #status { font-size: 12px; color: #555; }
-      pre { background: #f4f4f4; border-radius: 6px; padding: 10px; white-space: pre-wrap; font-size: 12px; margin: 0; }
-      table { border-collapse: collapse; width: 100%; font-size: 13px; }
-      th, td { border-bottom: 1px solid #e4e4e4; padding: 5px 8px; text-align: left; vertical-align: top; }
-      th { position: sticky; top: 0; background: #fff; font-size: 12px; color: #555; }
-      td.n, th.n { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
-      td.zh { white-space: nowrap; }
-      td.chrome { color: #888; }
-      tr.err td { color: #c0392b; }
+      body {
+        margin: 0;
+        padding: 20px;
+        font:
+          14px/1.45 system-ui,
+          sans-serif;
+        color: #1a1a1a;
+        max-width: 1200px;
+      }
+      h1 {
+        font-size: 18px;
+        margin: 0 0 4px;
+      }
+      h2 {
+        font-size: 13px;
+        margin: 16px 0 6px;
+        color: #444;
+      }
+      p.hint {
+        margin: 0 0 8px;
+        font-size: 12px;
+        color: #666;
+      }
+      .grid {
+        display: grid;
+        grid-template-columns: repeat(4, 1fr);
+        gap: 8px;
+      }
+      .two {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 12px;
+      }
+      label {
+        display: flex;
+        flex-direction: column;
+        gap: 3px;
+        font-size: 12px;
+        color: #555;
+      }
+      input,
+      select,
+      textarea {
+        font: inherit;
+        padding: 5px;
+        box-sizing: border-box;
+        width: 100%;
+      }
+      textarea {
+        font:
+          12px/1.4 ui-monospace,
+          Menlo,
+          monospace;
+        resize: vertical;
+      }
+      .row {
+        display: flex;
+        gap: 8px;
+        margin: 12px 0;
+        align-items: center;
+      }
+      button {
+        padding: 7px 14px;
+        font: inherit;
+        cursor: pointer;
+      }
+      #status {
+        font-size: 12px;
+        color: #555;
+      }
+      pre {
+        background: #f4f4f4;
+        border-radius: 6px;
+        padding: 10px;
+        white-space: pre-wrap;
+        font-size: 12px;
+        margin: 0;
+      }
+      table {
+        border-collapse: collapse;
+        width: 100%;
+        font-size: 13px;
+      }
+      th,
+      td {
+        border-bottom: 1px solid #e4e4e4;
+        padding: 5px 8px;
+        text-align: left;
+        vertical-align: top;
+      }
+      th {
+        position: sticky;
+        top: 0;
+        background: #fff;
+        font-size: 12px;
+        color: #555;
+      }
+      td.n,
+      th.n {
+        text-align: right;
+        white-space: nowrap;
+        font-variant-numeric: tabular-nums;
+      }
+      td.zh {
+        white-space: nowrap;
+      }
+      tr.err td {
+        color: #c0392b;
+      }
     </style>
   </head>
   <body>
     <h1>Thử dịch phụ đề bằng LLM có ngữ cảnh (M0.2)</h1>
-    <p class="hint">Dịch lần lượt từng dòng, mỗi dòng kèm các dòng trước làm ngữ cảnh, giống lúc xem phim thật. API key chỉ lưu trên máy này.</p>
+    <p class="hint">
+      Dịch lần lượt từng dòng, mỗi dòng kèm các dòng trước làm ngữ cảnh, giống lúc xem phim thật. API key chỉ lưu trên
+      máy này.
+    </p>
 
     <h2>Model</h2>
     <div class="grid">
-      <label>Model <select id="preset"></select></label>
+      <label
+        >Model
+        <select id="preset"></select
+      ></label>
       <label>Mã model <input id="model" /></label>
       <label>Base URL <input id="baseUrl" /></label>
       <label>API key <input id="apiKey" type="password" autocomplete="off" /></label>
@@ -41,7 +136,10 @@
       <label>Nghỉ giữa hai lượt (ms) <input id="delayMs" type="number" step="100" min="0" /></label>
       <label>Số dòng ngữ cảnh <input id="contextN" type="number" min="0" max="50" /></label>
     </div>
-    <label style="margin-top: 8px">Tham số thêm gửi kèm request (JSON, để trống nếu không cần). Ví dụ cho model có bước suy luận trên Groq: {"reasoning_effort":"low"} <input id="extra" placeholder='{"reasoning_effort":"low"}' /></label>
+    <label style="margin-top: 8px"
+      >Tham số thêm gửi kèm request (JSON, để trống nếu không cần). Ví dụ cho model có bước suy luận trên Groq:
+      {"reasoning_effort":"low"} <input id="extra" placeholder='{"reasoning_effort":"low"}'
+    /></label>
     <p class="hint" id="note"></p>
 
     <div class="two">
@@ -59,7 +157,8 @@
 
     <h2>Cách dịch</h2>
     <div class="grid">
-      <label>Chế độ
+      <label
+        >Chế độ
         <select id="mode">
           <option value="line">Từng dòng (thời gian thực)</option>
           <option value="batch">Cả lô (xem trước rồi dịch)</option>
@@ -67,13 +166,15 @@
       </label>
       <label>Số dòng mỗi lô <input id="batchSize" type="number" min="5" max="2000" /></label>
     </div>
-    <p class="hint">Chế độ cả lô gửi nhiều dòng trong một lượt gọi, model thấy cả đoạn phim. Nó dùng bản hướng dẫn riêng (có sẵn, không lấy từ ô "Hướng dẫn cho model").</p>
+    <p class="hint">
+      Chế độ cả lô gửi nhiều dòng trong một lượt gọi, model thấy cả đoạn phim. Nó dùng bản hướng dẫn riêng (có sẵn,
+      không lấy từ ô "Hướng dẫn cho model").
+    </p>
 
     <div class="row">
       <button id="run">Chạy</button>
       <button id="stop" disabled>Dừng</button>
       <button id="copy">Chép kết quả</button>
-      <label class="check" style="flex-direction: row; align-items: center; gap: 6px"><input id="withChrome" type="checkbox" style="width: auto" /> Dịch thêm bằng Chrome để so sánh</label>
       <span id="status"></span>
     </div>
 
@@ -87,7 +188,6 @@
           <th class="n">#</th>
           <th>Gốc</th>
           <th>LLM</th>
-          <th>Chrome</th>
           <th class="n">Chữ đầu (ms)</th>
           <th class="n">Xong (ms)</th>
           <th class="n">Token vào / ra</th>

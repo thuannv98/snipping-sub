@@ -2,35 +2,114 @@
 <html lang="vi">
   <head>
     <meta charset="utf-8" />
-    <title>Hardsub spike</title>
+    <title>Dịch phụ đề hardsub</title>
     <style>
-      body { width: 480px; margin: 0; padding: 12px; font: 13px/1.4 system-ui, sans-serif; color: #1a1a1a; }
-      h1 { font-size: 14px; margin: 0 0 8px; }
-      h2 { font-size: 12px; margin: 10px 0 4px; color: #444; }
-      p.hint { margin: 0 0 6px; font-size: 11px; color: #666; }
-      .grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-bottom: 6px; }
-      label { display: flex; flex-direction: column; gap: 2px; font-size: 11px; color: #555; }
-      label.check { flex-direction: row; align-items: center; gap: 6px; font-size: 12px; color: #1a1a1a; }
-      input[type='number'] { width: 100%; box-sizing: border-box; padding: 4px; font: inherit; }
-      .row { display: flex; gap: 6px; margin-bottom: 6px; }
-      button { flex: 1; padding: 6px; font: inherit; cursor: pointer; }
-      pre { background: #f4f4f4; border-radius: 6px; padding: 8px; margin: 6px 0 0; white-space: pre-wrap; word-break: break-word; font-size: 11px; max-height: 170px; overflow: auto; }
-      #stage { position: relative; display: none; margin-bottom: 6px; border: 1px solid #ccc; cursor: crosshair; user-select: none; line-height: 0; }
-      #stage img { width: 100%; pointer-events: none; }
-      #box { position: absolute; border: 2px solid #e5484d; background: rgba(229, 72, 77, 0.18); pointer-events: none; }
+      body {
+        width: 480px;
+        margin: 0;
+        padding: 12px;
+        font:
+          13px/1.4 system-ui,
+          sans-serif;
+        color: #1a1a1a;
+      }
+      h1 {
+        font-size: 14px;
+        margin: 0 0 8px;
+      }
+      h2 {
+        font-size: 12px;
+        margin: 10px 0 4px;
+        color: #444;
+      }
+      p.hint {
+        margin: 0 0 6px;
+        font-size: 11px;
+        color: #666;
+      }
+      .grid {
+        display: grid;
+        grid-template-columns: repeat(4, 1fr);
+        gap: 6px;
+        margin-bottom: 6px;
+      }
+      label {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        font-size: 11px;
+        color: #555;
+      }
+      label.check {
+        flex-direction: row;
+        align-items: center;
+        gap: 6px;
+        font-size: 12px;
+        color: #1a1a1a;
+      }
+      input[type='number'] {
+        width: 100%;
+        box-sizing: border-box;
+        padding: 4px;
+        font: inherit;
+      }
+      .row {
+        display: flex;
+        gap: 6px;
+        margin-bottom: 6px;
+      }
+      button {
+        flex: 1;
+        padding: 6px;
+        font: inherit;
+        cursor: pointer;
+      }
+      pre {
+        background: #f4f4f4;
+        border-radius: 6px;
+        padding: 8px;
+        margin: 6px 0 0;
+        white-space: pre-wrap;
+        word-break: break-word;
+        font-size: 11px;
+        max-height: 170px;
+        overflow: auto;
+      }
+      #stage {
+        position: relative;
+        display: none;
+        margin-bottom: 6px;
+        border: 1px solid #ccc;
+        cursor: crosshair;
+        user-select: none;
+        line-height: 0;
+      }
+      #stage img {
+        width: 100%;
+        pointer-events: none;
+      }
+      #box {
+        position: absolute;
+        border: 2px solid #e5484d;
+        background: rgba(229, 72, 77, 0.18);
+        pointer-events: none;
+      }
     </style>
   </head>
   <body>
-    <h1>Hardsub spike (M0.3)</h1>
+    <h1>Dịch phụ đề hardsub</h1>
     <div class="row">
-      <button id="start">Bắt đầu</button>
-      <button id="stop">Dừng</button>
+      <button id="start">Mở khung hình</button>
+      <button id="stop">Đóng khung hình</button>
       <button id="frame">Chụp lại khung hình</button>
     </div>
 
     <h2>Vùng phụ đề</h2>
-    <p class="hint">Bấm Bắt đầu, rồi kéo chuột trên ảnh để khoanh vùng phụ đề. Vùng mới có hiệu lực ngay.</p>
-    <div id="stage"><img id="img" alt="Khung hình của tab" /><div id="box"></div></div>
+    <p class="hint">Bấm Mở khung hình, rồi kéo chuột trên ảnh để khoanh vùng phụ đề. Vùng mới có hiệu lực ngay.</p>
+    <div id="stage">
+      <img id="img" alt="Khung hình của tab" />
+      <div id="box"></div>
+    </div>
     <div class="grid">
       <label>Trái % <input id="x" type="number" min="0" max="100" step="0.1" /></label>
       <label>Trên % <input id="y" type="number" min="0" max="100" step="0.1" /></label>
@@ -38,21 +117,24 @@
       <label>Cao % <input id="h" type="number" min="1" max="100" step="0.1" /></label>
     </div>
 
-    <h2>Tốc độ và lọc</h2>
+    <h2>Lọc OCR</h2>
     <div class="grid">
-      <label>Lần chụp/giây <input id="fps" type="number" min="1" max="30" /></label>
       <label>Rộng tối đa OCR (px) <input id="ocrMaxWidth" type="number" min="200" max="4000" step="20" /></label>
-      <label>Chờ tối đa (ms) <input id="maxWaitMs" type="number" min="0" max="5000" step="50" /></label>
       <label>Tin cậy tối thiểu <input id="minConfidence" type="number" min="0" max="1" step="0.05" /></label>
     </div>
-    <label class="check"><input id="dropWatermark" type="checkbox" /> Bỏ watermark (đoạn chữ lặp lại qua nhiều câu)</label>
-    <label class="check"><input id="translate" type="checkbox" /> Dịch từng câu sang tiếng Việt và in ra log</label>
-    <label class="check"><input id="splitPhases" type="checkbox" /> Đo riêng pha phát hiện và pha nhận dạng (thử nghiệm)</label>
+    <label class="check"
+      ><input id="dropWatermark" type="checkbox" /> Bỏ watermark (đoạn chữ lặp lại qua nhiều câu)</label
+    >
 
     <h2>Quét trước (tua nhanh để thu phụ đề)</h2>
-    <p class="hint">Trước tiên bấm Bắt đầu và khoanh vùng phụ đề như bình thường, rồi bấm Dừng. Đưa video về điểm muốn quét, sau đó bấm Quét. Tool tua video từ vị trí hiện tại, tắt tiếng, rồi trả video về chỗ cũ. Giữ tab video ở trước mặt trong lúc quét.</p>
+    <p class="hint">
+      Trước tiên bấm Mở khung hình và khoanh vùng phụ đề, rồi bấm Đóng khung hình. Đưa video về điểm muốn quét, sau đó
+      bấm Quét. Tool tua video từ vị trí hiện tại, tắt tiếng, rồi trả video về chỗ cũ. Giữ tab video ở trước mặt trong
+      lúc quét.
+    </p>
     <div class="grid">
-      <label>Tốc độ
+      <label
+        >Tốc độ
         <select id="scanRate">
           <option value="1">1x (làm mốc)</option>
           <option value="2">2x</option>
@@ -61,7 +143,9 @@
           <option value="16">16x</option>
         </select>
       </label>
-      <label>Quét bao nhiêu giây video <input id="scanSeconds" type="number" min="10" max="7200" step="10" value="180" /></label>
+      <label
+        >Quét bao nhiêu giây video <input id="scanSeconds" type="number" min="10" max="7200" step="10" value="180"
+      /></label>
     </div>
     <div class="row">
       <button id="scan">Quét</button>
@@ -70,13 +154,6 @@
       <button id="scanToBench">Đưa sang trang thử dịch</button>
     </div>
     <div class="row"><button id="scanClear">Xoá các lần quét đã lưu</button></div>
-
-    <h2>Kiểm tra Translator API</h2>
-    <p class="hint">Dịch một câu mẫu cố định từ Trung sang Việt, không liên quan đến video. Kết quả hiện ở ô xám bên dưới. Lần đầu Chrome phải tải model, giữ popup mở cho đến khi có kết quả.</p>
-    <div class="row">
-      <button id="tr-popup">Thử trong popup</button>
-      <button id="tr-off">Thử trong offscreen</button>
-    </div>
 
     <div class="row"><button id="bench">Mở trang thử dịch bằng LLM</button></div>
 

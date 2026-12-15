@@ -1,7 +1,10 @@
-import { chromium } from '/opt/npm-tools/node_modules/playwright/index.mjs';
-const ext = '/home/claude/hardsub-spike/.output/chrome-mv3';
-const ctx = await chromium.launchPersistentContext('/tmp/smoke-profile', {
-  executablePath: '/usr/bin/google-chrome',
+// Run after `npm run build`: node spike-tests/smoke.mjs
+import { chromium } from '@playwright/test';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+const ext = fileURLToPath(new URL('../.output/chrome-mv3', import.meta.url));
+const ctx = await chromium.launchPersistentContext(join(tmpdir(), `hardsub-smoke-${process.pid}`), {
   headless: false,
   args: ['--headless=new', '--no-sandbox', `--disable-extensions-except=${ext}`, `--load-extension=${ext}`,
     '--disable-features=DisableLoadExtensionCommandLineSwitch'],
@@ -21,15 +24,13 @@ for (const page of ['offscreen.html', 'popup.html']) {
     const r = await p.evaluate(async () => {
       const ort = await import(chrome.runtime.getURL('ort/ort-wasm-simd-threaded.mjs')).then(() => 'mjs import ok').catch(e => 'mjs import FAIL ' + e.message);
       const wasm = await fetch(chrome.runtime.getURL('ort/ort-wasm-simd-threaded.wasm')).then(r => r.arrayBuffer()).then(b => WebAssembly.compile(b)).then(() => 'wasm compile ok').catch(e => 'wasm FAIL ' + e.message);
-      return { ort, wasm, translator: 'Translator' in self, gpu: !!navigator.gpu };
+      return { ort, wasm, gpu: !!navigator.gpu };
     });
     console.log(page, JSON.stringify(r));
   } else {
     console.log(page, 'inputs:', await p.$$eval('input', els => els.map(e => e.value).join(',')));
     await p.click('#frame'); await p.waitForTimeout(1500);
     console.log(page, 'frame ->', (await p.textContent('#out')).slice(0, 120));
-    await p.click('#tr-off'); await p.waitForTimeout(2500);
-    console.log(page, 'translator(offscreen) ->', (await p.textContent('#out')).replace(/\s+/g, ' ').slice(0, 300));
   }
   console.log(page, 'console:', logs.join(' | ') || '(none)');
 }

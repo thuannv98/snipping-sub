@@ -1,10 +1,10 @@
 /**
- * Nhận ra watermark: một đoạn chữ cứ xuất hiện lại bên cạnh nhiều câu phụ đề khác nhau.
+ * Detects watermarks: a text segment that keeps reappearing next to many different subtitle lines.
  *
- * Mỗi đoạn chữ được nhận diện bằng 4 ký tự đầu (sau khi bỏ dấu câu và khoảng trắng), vì OCR
- * hay đọc watermark đang trôi thành nhiều biến thể ("抖音原创：云", "抖音原创：云梦说").
- * Một đoạn bị coi là watermark khi nó đã đứng cạnh ít nhất `threshold` đoạn khác nhau.
- * Câu phụ đề thật không bị nhầm: nó chỉ đứng cạnh watermark, tức là một khoá duy nhất.
+ * Each segment is keyed by its first 4 characters (after removing punctuation and whitespace), because OCR
+ * often reads a scrolling watermark as several variants ("抖音原创：云", "抖音原创：云梦说").
+ * A segment counts as a watermark once it has appeared next to at least `threshold` different segments.
+ * Real subtitle lines are not caught: they only ever appear next to the watermark, which is a single key.
  */
 export class WatermarkFilter {
   private neighbours = new Map<string, Set<string>>();
@@ -19,7 +19,7 @@ export class WatermarkFilter {
     return text.replace(/[\s\p{P}\p{S}]/gu, '').slice(0, 4);
   }
 
-  /** Trả về các đoạn còn lại sau khi bỏ watermark, và danh sách khoá vừa bị đánh dấu. */
+  /** Returns the segments left after dropping watermarks, and the keys flagged by this call. */
   filter<T extends { text: string }>(items: T[]): { kept: T[]; learned: string[] } {
     const keyed = items.map((it) => ({ it, key: WatermarkFilter.key(it.text) })).filter((k) => k.key.length > 0);
     const live = keyed.filter((k) => !this.flagged.has(k.key));
