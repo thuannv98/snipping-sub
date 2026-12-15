@@ -1,4 +1,4 @@
-import type { RegionFrac } from './types';
+import type { JobState, RegionFrac } from './types';
 
 /**
  * Messages for the subtitle region picker content script (`entrypoints/region.content/`). Callers normally use
@@ -62,4 +62,22 @@ export function isRegionMsg(m: unknown): m is RegionMsg {
 
 export function isRegionPickedMsg(m: unknown): m is RegionPickedMsg {
   return (m as { type?: unknown } | null)?.type === 'region-picked';
+}
+
+/**
+ * Should a `region-picked` from `tabId` put the job back to idle? Only when the pick succeeded and the job's last
+ * state is the `no-region` error for that same tab: the popup then offers "Scan and translate" again.
+ */
+export function shouldResetAfterRegionPick(
+  state: JobState,
+  tabId: number | undefined,
+  result: RegionPickResult,
+): boolean {
+  return (
+    result.ok &&
+    tabId !== undefined &&
+    state.phase === 'error' &&
+    state.error?.code === 'no-region' &&
+    state.tabId === tabId
+  );
 }

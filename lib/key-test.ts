@@ -2,9 +2,9 @@
 //
 // The key goes only into that request. It is never returned, logged or put in an error, and the outcome is a code.
 
-import { callLlm, LlmError, PRESETS } from './llm';
+import { callLlm, PRESETS } from './llm';
 import type { MessageKey } from './i18n';
-import { toLlmProvider, type TranslateErrorCode } from './translate';
+import { classifyLlmError, toLlmProvider, type TranslateErrorCode } from './translate';
 import type { Settings } from './types';
 
 export type KeyTestOutcome = 'ok' | TranslateErrorCode;
@@ -16,16 +16,9 @@ export function resolveBaseUrl(settings: Settings): string {
   return settings.baseUrl || preset?.baseUrl || PRESETS.find((p) => p.provider === provider)!.baseUrl;
 }
 
-/**
- * Same mapping as `classify` in lib/translate.ts (not exported there): 401/403 and Gemini's 400 API_KEY_INVALID are
- * `bad-key`, 429 is `quota`, any other HTTP status is `provider`, anything that is not an HTTP answer is `network`.
- */
+/** The error code for a failed key test: the same mapping a translation run uses (`classifyLlmError`). */
 export function classifyKeyTestError(e: unknown): TranslateErrorCode {
-  if (!(e instanceof LlmError)) return 'network';
-  if (e.status === 401 || e.status === 403) return 'bad-key';
-  if (e.status === 400 && /API_KEY_INVALID|API key not valid/i.test(e.message)) return 'bad-key';
-  if (e.status === 429) return 'quota';
-  return 'provider';
+  return classifyLlmError(e).code;
 }
 
 /** One minimal call with `apiKey`. Resolves with an outcome code, never rejects. */

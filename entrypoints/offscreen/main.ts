@@ -58,7 +58,6 @@ const small = new OffscreenCanvas(SMALL_W, SMALL_H);
 const smallCtx = small.getContext('2d', { willReadFrequently: true })!;
 
 let stream: MediaStream | null = null;
-let audioCtx: AudioContext | null = null;
 let settings: Settings | null = null;
 let watermark = new WatermarkFilter();
 
@@ -112,7 +111,7 @@ function pct(xs: (number | undefined)[], p: number): number {
 
 // ---------- Open, close ----------
 
-async function openStream(streamId: string, withAudio: boolean): Promise<void> {
+async function openStream(streamId: string): Promise<void> {
   stream = await navigator.mediaDevices.getUserMedia({
     audio: { mandatory: { chromeMediaSource: 'tab', chromeMediaSourceId: streamId } },
     video: {
@@ -127,38 +126,11 @@ async function openStream(streamId: string, withAudio: boolean): Promise<void> {
     },
   } as any);
 
-  // Capturing the stream mutes the tab: route the audio to the speakers so the viewer can still hear it.
-  // Not during the pre-scan, because fast-forwarded audio is only annoying.
-  if (withAudio) {
-    audioCtx = new AudioContext();
-    audioCtx.createMediaStreamSource(stream).connect(audioCtx.destination);
-  }
+  // Capturing the stream mutes the tab. The audio is not routed back to the speakers: fast-forwarded audio is only
+  // annoying, and the tab gets its sound back when the stream is released.
 
   video.srcObject = stream;
   await video.play();
-}
-
-async function start(streamId: string, s: Settings): Promise<Reply> {
-  await stop();
-  settings = s;
-  await initOcr();
-  await openStream(streamId, true);
-
-  watermark = new WatermarkFilter();
-  drawCrop();
-
-  // The user closed the tab or Chrome ended the stream.
-  stream?.getVideoTracks()[0]?.addEventListener('ended', () => void stop());
-
-  const info = {
-    stream: `${video.videoWidth}x${video.videoHeight}`,
-    ocrInput: `${crop.width}x${crop.height}`,
-    webgpu: ocrInfo.webgpu,
-    ocrInitMs: ocrInfo.initMs,
-    settings: s,
-  };
-  log('Frame preview opened ' + JSON.stringify(info));
-  return { ok: true, data: info };
 }
 
 async function stop(): Promise<Reply> {
@@ -171,38 +143,7 @@ async function stop(): Promise<Reply> {
     video.srcObject = null;
     log('Stopped');
   }
-  if (audioCtx) {
-    await audioCtx.close().catch(() => {});
-    audioCtx = null;
-  }
   return { ok: true, data: null };
-}
-
-function blobToDataUrl(blob: Blob): Promise<string> {
-  return new Promise((resolve) => {
-    const fr = new FileReader();
-    fr.onload = () => resolve(fr.result as string);
-    fr.readAsDataURL(blob);
-  });
-}
-
-/** Thumbnail of the whole tab frame, for the popup to draw the region on. */
-async function frameThumb(): Promise<Reply> {
-  if (!stream || !video.videoWidth) return { ok: false, error: 'Chưa mở khung hình. Bấm Mở khung hình trước.' };
-  const w = 920;
-  const h = Math.round((video.videoHeight / video.videoWidth) * w);
-  const c = new OffscreenCanvas(w, h);
-  c.getContext('2d')!.drawImage(video, 0, 0, w, h);
-  const dataUrl = await blobToDataUrl(await c.convertToBlob({ type: 'image/jpeg', quality: 0.7 }));
-  return { ok: true, data: { dataUrl } };
-}
-
-function setSettings(s: Settings): Reply {
-  if (!stream || !settings) return { ok: false, error: 'Chưa chụp.' };
-  settings = s;
-  drawCrop();
-  log('Settings changed ' + JSON.stringify({ region: s.region, ocrInput: `${crop.width}x${crop.height}` }));
-  return { ok: true, data: { ocrInput: `${crop.width}x${crop.height}` } };
 }
 
 // ---------- Pre-scan: fast-forward the video, collect every subtitle with timestamps ----------
@@ -333,7 +274,7 @@ async function scanStart(streamId: string, s: Settings): Promise<Reply> {
   await stop();
   settings = s;
   // Use the stream ID first: it expires within seconds, and the first OCR init downloads the model.
-  await openStream(streamId, false);
+  await openStream(streamId);
   try {
     await initOcr();
   } catch (e) {
@@ -370,9 +311,11 @@ async function scanStart(streamId: string, s: Settings): Promise<Reply> {
   const startedAt = scan.wallStart;
   setTimeout(() => {
     if (!scan.active || scan.wallStart !== startedAt) return;
-    if (!scan.clock) scanAbort('Không nhận được đồng hồ của video từ trang sau 8 giây.');
+    if (!scan.clock) scanAbort('No video clock from the page after 8 seconds.');
     else if (scan.videoEnd - scan.videoStart < 0.5)
-      scanAbort('Video không chạy: sau 8 giây đồng hồ của video vẫn đứng yên. Có thể tool đã chọn nhầm thẻ video.');
+      scanAbort(
+        'Video not playing: the video clock has not moved after 8 seconds. The wrong video element may have been chosen.',
+      );
   }, 8000);
   log(
     'Pre-scan started ' +
@@ -427,24 +370,10 @@ browser.runtime.onMessage.addListener((msg: OffscreenMsg | VideoTimeMsg, _sender
   if (msg.type === 'vt') return void onVideoTime(msg);
   const run = async (): Promise<Reply> => {
     switch (msg.type) {
-      case 'start':
-        return start(msg.streamId, msg.settings);
       case 'stop':
         return stop();
-      case 'frame':
-        return frameThumb();
-      case 'set-settings':
-        return setSettings(msg.settings);
-      case 'state':
-        return { ok: true, data: { running: !!stream && scan.phase !== 'scanning' } };
       case 'scan-start':
         return scanStart(msg.streamId, msg.settings);
-      case 'scan-abort':
-        scanAbort(msg.error);
-        return { ok: true, data: scanState() };
-      case 'scan-stop':
-        scanFinish();
-        return { ok: true, data: scanState() };
       case 'scan-state':
         return { ok: true, data: scanState() };
     }

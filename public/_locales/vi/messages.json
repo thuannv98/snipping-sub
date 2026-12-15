@@ -1,4 +1,12 @@
 {
+  "extName": {
+    "message": "Dịch phụ đề hardsub",
+    "description": "Extension name (manifest name and toolbar button title)."
+  },
+  "extDescription": {
+    "message": "Quét phụ đề in cứng trên video bằng OCR, dịch cả tập sang tiếng Việt.",
+    "description": "Extension description in the manifest (shown on chrome://extensions and the Web Store)."
+  },
   "regionPickHint": {
     "message": "Kéo chuột để khoanh vùng phụ đề. Enter để nhận, Esc để huỷ.",
     "description": "Shown at the top of the page while the user picks the subtitle region."

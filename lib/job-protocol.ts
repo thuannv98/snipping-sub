@@ -32,8 +32,9 @@ export interface JobStateMsg {
 export const JOB_STATE_KEY = 'job';
 
 /**
- * `chrome.storage.local` item holding the latest scan diagnostic line (a string, Vietnamese for now; rule 6). Written
- * at the end of every scan, failed ones included, for the popup's "Diagnostics" section.
+ * `chrome.storage.local` item holding the latest scan diagnostic line (a plain English string for the developer;
+ * rule 6). Written at the end of every scan, failed ones included, for the popup's "Diagnostics" section. Lines saved
+ * by older versions may be in Vietnamese.
  */
 export const SCAN_DIAG_KEY = 'scanDiag';
 

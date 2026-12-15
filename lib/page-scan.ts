@@ -65,7 +65,7 @@ export function pageScan(
     })
     .filter((c) => c.shown && c.inView > 0 && c.v.readyState >= 1);
   const total = document.querySelectorAll('video').length;
-  if (!cands.length) return { score: 0, info: `${total} thẻ video, không thẻ nào đang hiển thị` };
+  if (!cands.length) return { score: 0, info: `${total} video elements, none visible` };
   // The topmost element at that point wins. Preloaded videos usually sit at second 0, so a video past 1 second also scores.
   const stacks = new Map<string, Element[]>();
   const stackOf = (c: (typeof cands)[number]) => {
@@ -87,8 +87,8 @@ export function pageScan(
   cands.sort((a, b) => scoreOf(b) - scoreOf(a));
   const best = cands[0]!;
   const describe = (c: (typeof cands)[number]) =>
-    `${Math.round(c.r.width)}x${Math.round(c.r.height)} tại (${Math.round(c.r.left)}, ${Math.round(c.r.top)}), ${c.contains ? 'dưới vùng phụ đề' : 'ngoài vùng phụ đề'}, ${c.playing ? 'đang phát' : 'tạm dừng'}, giây ${c.v.currentTime.toFixed(1)}/${Number.isFinite(c.v.duration) ? c.v.duration.toFixed(0) : '?'}, lớp ${stackOf(c).indexOf(c.v)}`;
-  const info = `${total} thẻ video, ${cands.length} thẻ đang hiển thị${isTop ? '' : ' (trong iframe)'}. Chọn: ${describe(best)}.${cands.length > 1 ? ` Các thẻ khác: ${cands.slice(1, 4).map(describe).join(' | ')}` : ''}`;
+    `${Math.round(c.r.width)}x${Math.round(c.r.height)} at (${Math.round(c.r.left)}, ${Math.round(c.r.top)}), ${c.contains ? 'under the subtitle region' : 'outside the subtitle region'}, ${c.playing ? 'playing' : 'paused'}, second ${c.v.currentTime.toFixed(1)}/${Number.isFinite(c.v.duration) ? c.v.duration.toFixed(0) : '?'}, layer ${stackOf(c).indexOf(c.v)}`;
+  const info = `${total} video elements, ${cands.length} visible${isTop ? '' : ' (in an iframe)'}. Chosen: ${describe(best)}.${cands.length > 1 ? ` Others: ${cands.slice(1, 4).map(describe).join(' | ')}` : ''}`;
   const box: PageVideoBox = {
     left: best.r.left,
     top: best.r.top,
@@ -125,7 +125,7 @@ export function pageScan(
     let bufSum = 0;
     let lastT = startAt;
     let lastWall = performance.now();
-    let why = 'người dùng bấm dừng';
+    let why = 'the user pressed stop';
     const waitAt: string[] = [];
     const onWaiting = () => {
       waits++;
@@ -161,7 +161,7 @@ export function pageScan(
     el.setAttribute('data-hardsub-scan', '1');
     const note = () => {
       const wall = (performance.now() - began) / 1000;
-      return `dừng vì ${why}; yêu cầu ${rate}x, chạy thật ${((last - startAt) / Math.max(0.1, wall)).toFixed(1)}x; trang tự đặt lại tốc độ ${resets}/${ticks} nhịp; video phải chờ tải ${waits} lần; vùng đệm phía trước trung bình ${(bufSum / Math.max(1, ticks)).toFixed(1)} giây${waitAt.length ? ` (chờ tải ở giây ${waitAt.join(', ')})` : ''}; tự giảm tốc vì vùng đệm mỏng ${slowTicks}/${ticks} nhịp; số khung hình trình phát đã vẽ: ${shown}; đoạn video không được vẽ lên màn hình: ${holes.length ? `${holes.join(', ')} (tổng ${holeSeconds.toFixed(0)} giây)` : 'không có'}`;
+      return `stopped because ${why}; requested ${rate}x, real ${((last - startAt) / Math.max(0.1, wall)).toFixed(1)}x; page reset the rate on ${resets}/${ticks} ticks; video waited for data ${waits} times; average buffer ahead ${(bufSum / Math.max(1, ticks)).toFixed(1)} s${waitAt.length ? ` (waited at second ${waitAt.join(', ')})` : ''}; slowed down for a thin buffer on ${slowTicks}/${ticks} ticks; frames painted by the player: ${shown}; video spans never painted on screen: ${holes.length ? `${holes.join(', ')} (total ${holeSeconds.toFixed(0)} s)` : 'none'}`;
     };
     const restore = (toStart: boolean) => {
       clearInterval(timer);
@@ -215,10 +215,10 @@ export function pageScan(
       const done = wrapped || el.currentTime >= endAt || el.ended;
       if (done)
         why = wrapped
-          ? `đồng hồ của video nhảy lùi từ giây ${last.toFixed(1)} về giây ${el.currentTime.toFixed(1)} (trang đã nạp lại hoặc lặp lại video)`
+          ? `the video clock jumped back from second ${last.toFixed(1)} to second ${el.currentTime.toFixed(1)} (the page reloaded or looped the video)`
           : el.ended
-            ? 'video đã hết'
-            : 'đã quét đủ số giây yêu cầu';
+            ? 'the video ended'
+            : 'the requested seconds were scanned';
       const nowWall = performance.now();
       const realRate =
         nowWall > lastWall ? Math.max(0, (el.currentTime - lastT) / ((nowWall - lastWall) / 1000)) : rate;
@@ -246,9 +246,9 @@ export function pageScan(
  */
 export function pagePin(rate: number): string {
   const v = document.querySelector('video[data-hardsub-scan]') as HTMLVideoElement | null;
-  if (!v) return 'không thấy thẻ đã đánh dấu';
+  if (!v) return 'no marked video element';
   const d = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'playbackRate');
-  if (!d?.set || !d.get) return 'không lấy được lệnh gốc';
+  if (!d?.set || !d.get) return 'native playbackRate setter unavailable';
   d.set.call(v, rate);
   Object.defineProperty(v, 'playbackRate', { configurable: true, get: () => d.get!.call(v), set: () => {} });
   v.addEventListener(
@@ -259,7 +259,7 @@ export function pagePin(rate: number): string {
     },
     { once: true },
   );
-  return 'đã khoá tốc độ';
+  return 'rate pinned';
 }
 
 export function pageScanStop(): void {

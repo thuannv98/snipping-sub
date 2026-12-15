@@ -163,7 +163,7 @@ export async function translateCues(
         return parseBatch(res.text);
       } catch (e) {
         if (signal?.aborted) throw signal.reason;
-        const failure = classify(e);
+        const failure = classifyLlmError(e);
         const transient = failure.code === 'network' || (failure.status !== undefined && failure.status >= 500);
         if (!transient || attempt >= retryDelays.length) throw new Stop(failure);
         const wait = retryDelays[attempt]!;
@@ -229,8 +229,12 @@ export async function translateCues(
   return result;
 }
 
-/** Maps an error from callLlm to a failure whose message carries no response body (it could echo the key). */
-function classify(e: unknown): TranslateFailure {
+/**
+ * Maps an error from callLlm to a failure whose message carries no response body (it could echo the key).
+ * 401/403 and Gemini's 400 API_KEY_INVALID are `bad-key`, 429 is `quota`, any other HTTP status is `provider`,
+ * anything that is not an HTTP answer is `network`. Also used by the popup's key test (lib/key-test.ts).
+ */
+export function classifyLlmError(e: unknown): TranslateFailure {
   if (!(e instanceof LlmError)) return { code: 'network', message: 'Network error' };
   const status = e.status;
   if (status === 401 || status === 403) return { code: 'bad-key', status, message: `Key rejected (HTTP ${status})` };

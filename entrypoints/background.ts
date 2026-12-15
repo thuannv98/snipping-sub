@@ -2,11 +2,11 @@ import { defineBackground } from 'wxt/utils/define-background';
 import { browser } from 'wxt/browser';
 import { createJob, JobError, type Job } from '../lib/job';
 import { isJobRequest, JOB_STATE_KEY, type JobRequest, type JobStateMsg } from '../lib/job-protocol';
-import type { OffscreenMsg, PopupMsg, Reply, VideoTimeMsg } from '../lib/messages';
+import type { Reply, VideoTimeMsg } from '../lib/messages';
 import type { OverlayCuesMsg, OverlayReply } from '../lib/overlay-protocol';
-import { pagePin, pageScan, pageScanStop } from '../lib/page-scan';
 import { pickRegion } from '../lib/region-picker';
-import { createScanDriver, ensureOffscreen, toOffscreen } from '../lib/scan-driver';
+import { isRegionPickedMsg, shouldResetAfterRegionPick, type RegionPickedMsg } from '../lib/region-protocol';
+import { createScanDriver } from '../lib/scan-driver';
 import { createStore } from '../lib/store';
 import { translateCues } from '../lib/translate';
 import type { JobState } from '../lib/types';
@@ -71,81 +71,6 @@ async function handleJob(msg: JobRequest): Promise<Reply<JobState>> {
   }
 }
 
-// ---------- Measurement popup (M0), kept until A-08 rewrites the popup ----------
-
-async function handle(msg: PopupMsg): Promise<Reply> {
-  await ensureOffscreen();
-  if (msg.type === 'start' || msg.type === 'scan-start') {
-    // Stop the previous session first: a tab can only have one capture session at a time.
-    await toOffscreen({ to: 'offscreen', type: 'stop' });
-    // A stream ID is single use and expires after a few seconds, so hand it over immediately.
-    const streamId = await browser.tabCapture.getMediaStreamId({ targetTabId: msg.tabId });
-    const started = await toOffscreen({ to: 'offscreen', type: msg.type, streamId, settings: msg.settings });
-    if (msg.type === 'start' || !started.ok) return started;
-
-    // Pre-scan: the stream is open, now let the video page fast-forward. Done here rather than in the popup,
-    // because the popup may be closed while OCR is starting up.
-    const r = msg.settings.region;
-    const fx = (r.x + r.w / 2) / 100;
-    const fy = (r.y + r.h / 2) / 100;
-    let error = '';
-    let diag = '';
-    try {
-      // Step 1: ask every frame which one has a video under the subtitle region.
-      const probes = await browser.scripting.executeScript({
-        target: { tabId: msg.tabId, allFrames: true },
-        func: pageScan,
-        args: [msg.rate, msg.seconds, fx, fy, false],
-      });
-      const best = probes
-        .filter((p) => (p.result?.score ?? 0) > 0)
-        .sort((a, b) => b.result!.score - a.result!.score)[0];
-      if (!best) {
-        error = `Không tìm thấy video đang hiển thị trong trang (${probes.map((p) => p.result?.info ?? 'không đọc được').join(' | ')}).`;
-      } else {
-        // Step 2: drive the video in that frame only.
-        const run = await browser.scripting.executeScript({
-          target: { tabId: msg.tabId, frameIds: [best.frameId] },
-          func: pageScan,
-          args: [msg.rate, msg.seconds, fx, fy, true],
-        });
-        diag = run[0]?.result?.info ?? '';
-        const pin = await browser.scripting
-          .executeScript({
-            target: { tabId: msg.tabId, frameIds: [best.frameId] },
-            world: 'MAIN',
-            func: pagePin,
-            args: [msg.rate],
-          })
-          .catch((e) => [{ result: `không khoá được: ${e instanceof Error ? e.message : String(e)}` }]);
-        diag += ` Khoá tốc độ: ${pin[0]?.result}.`;
-        await browser.storage.session.set({ scanTabId: msg.tabId, scanFrameId: best.frameId });
-      }
-    } catch (e) {
-      error = `Không chạy được mã trong trang video: ${e instanceof Error ? e.message : String(e)}`;
-    }
-    await browser.storage.local.set({ scanDiag: error || diag });
-    if (error) {
-      await toOffscreen({ to: 'offscreen', type: 'scan-abort', error });
-      return { ok: false, error };
-    }
-    return started;
-  }
-  if (msg.type === 'scan-stop') {
-    const st = (await browser.storage.session.get(['scanTabId', 'scanFrameId'])) as {
-      scanTabId?: number;
-      scanFrameId?: number;
-    };
-    if (st.scanTabId !== undefined)
-      await browser.scripting
-        .executeScript({ target: { tabId: st.scanTabId, frameIds: [st.scanFrameId ?? 0] }, func: pageScanStop })
-        .catch(() => {});
-    return toOffscreen({ to: 'offscreen', type: 'scan-stop' });
-  }
-  const { to: _to, ...action } = msg;
-  return toOffscreen({ to: 'offscreen', ...action } as OffscreenMsg);
-}
-
 export default defineBackground(() => {
   // A worker restarted mid-run picks up where the session state says it was.
   void job.resume();
@@ -153,7 +78,17 @@ export default defineBackground(() => {
   browser.commands.onCommand.addListener((command, tab) => {
     if (command === 'pick-region' && tab?.id !== undefined) void pickRegion(tab.id);
   });
-  browser.runtime.onMessage.addListener((msg: PopupMsg | VideoTimeMsg | JobRequest, _sender, sendResponse) => {
+  browser.runtime.onMessage.addListener((msg: VideoTimeMsg | JobRequest | RegionPickedMsg, sender, sendResponse) => {
+    if (isRegionPickedMsg(msg)) {
+      // A region was just picked in a tab (the popup may already be closed). If that tab's last run failed for want
+      // of a region, go back to idle so the popup offers "Scan and translate" again.
+      const tabId = sender.tab?.id;
+      void job
+        .get()
+        .then((state) => (shouldResetAfterRegionPick(state, tabId, msg.result) ? job.stop() : undefined))
+        .catch(() => {});
+      return;
+    }
     if (msg?.to !== 'bg') return;
     if (msg.type === 'vt') {
       // Video clock from the page: forward to offscreen, no reply needed.
@@ -165,11 +100,7 @@ export default defineBackground(() => {
       handleJob(msg)
         .then(sendResponse)
         .catch((e) => sendResponse({ ok: false, error: e instanceof Error ? e.message : String(e) }));
-      return true;
+      return true; // reply asynchronously
     }
-    handle(msg)
-      .then(sendResponse)
-      .catch((e) => sendResponse({ ok: false, error: e instanceof Error ? e.message : String(e) }));
-    return true; // reply asynchronously
   });
 });

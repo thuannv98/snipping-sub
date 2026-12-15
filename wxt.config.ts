@@ -2,9 +2,9 @@ import { defineConfig } from 'wxt';
 
 export default defineConfig({
   manifest: {
-    name: 'Dịch phụ đề hardsub',
-    description: 'Quét phụ đề in cứng trên video bằng OCR, dịch cả tập sang tiếng Việt.',
     // User-facing strings live in public/_locales/vi/messages.json; read them with t() from lib/i18n.ts.
+    name: '__MSG_extName__',
+    description: '__MSG_extDescription__',
     default_locale: 'vi',
     permissions: ['tabCapture', 'offscreen', 'activeTab', 'storage', 'scripting'],
     // The OCR model is downloaded from Hugging Face on first run (about 6 MB).
@@ -23,7 +23,7 @@ export default defineConfig({
       // onnxruntime-web needs to compile WASM.
       extension_pages: "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'",
     },
-    action: { default_title: 'Dịch phụ đề hardsub' },
+    action: { default_title: '__MSG_extName__' },
     // Start picking the subtitle region on the active tab. Invoking a command grants activeTab for that tab.
     commands: {
       'pick-region': {

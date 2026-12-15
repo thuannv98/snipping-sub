@@ -77,8 +77,8 @@ test.describe('page that resets the playback rate', () => {
     await openStubbornPage(page, server, 5);
     const probe = await inject(page, pageScan, 8, 4, FX, FY, false);
     expect(probe.score).toBeGreaterThan(0);
-    expect(probe.info).toContain('3 thẻ video, 2 thẻ đang hiển thị');
-    expect(probe.info).toMatch(/Chọn: 640x\d+ tại \(0, 0\), dưới vùng phụ đề, tạm dừng, giây 5\.0/);
+    expect(probe.info).toContain('3 video elements, 2 visible');
+    expect(probe.info).toMatch(/Chosen: 640x\d+ at \(0, 0\), under the subtitle region, paused, second 5\.0/);
     expect((await videoState(page, 'v')).paused).toBe(true);
   });
 
@@ -88,7 +88,7 @@ test.describe('page that resets the playback rate', () => {
     const done = await waitDone(page);
     const n = parseNote(done.note!);
     console.log('unpinned:', done.note);
-    expect(n.why).toBe('đã quét đủ số giây yêu cầu');
+    expect(n.why).toBe('the requested seconds were scanned');
     expect(n.requested).toBe(8);
     expect(n.realRate).toBeLessThan(1.5);
     expect(n.resets).toBeGreaterThan(0);
@@ -102,11 +102,11 @@ test.describe('page that resets the playback rate', () => {
   test('with the pin it reaches the requested rate, and the video is restored afterwards', async ({ page }) => {
     await openStubbornPage(page, server, 5);
     await inject(page, pageScan, 8, 24, FX, FY, true);
-    expect(await inject(page, pagePin, 8)).toBe('đã khoá tốc độ');
+    expect(await inject(page, pagePin, 8)).toBe('rate pinned');
     const done = await waitDone(page);
     const n = parseNote(done.note!);
     console.log('pinned:', done.note);
-    expect(n.why).toBe('đã quét đủ số giây yêu cầu');
+    expect(n.why).toBe('the requested seconds were scanned');
     expect(n.realRate).toBeGreaterThanOrEqual(6);
     expect(done.t).toBeGreaterThanOrEqual(5 + 24 - 0.5);
     await page.waitForTimeout(200);
@@ -119,12 +119,12 @@ test.describe('page that resets the playback rate', () => {
       (document.getElementById('v') as HTMLVideoElement).muted = false;
     });
     await inject(page, pageScan, 4, 30, FX, FY, true);
-    expect(await inject(page, pagePin, 4)).toBe('đã khoá tốc độ');
+    expect(await inject(page, pagePin, 4)).toBe('rate pinned');
     await page.waitForFunction(() => ((window as any).msgs as { t: number }[]).some((m) => m.t > 7));
     expect((await videoState(page, 'v')).muted).toBe(true); // muted while scanning
     await inject(page, pageScanStop);
     const done = await waitDone(page);
-    expect(parseNote(done.note!).why).toBe('người dùng bấm dừng');
+    expect(parseNote(done.note!).why).toBe('the user pressed stop');
     expectRestored(await videoState(page, 'v'), 5, false);
   });
 });
@@ -150,7 +150,7 @@ test.describe('slow server', () => {
     expect(n.slowTicks).toBeGreaterThan(0);
     expect(n.realRate).toBeLessThan(8);
     expect(n.framesShown).toBeGreaterThan(0);
-    expect(n.holes).toBe('không có');
+    expect(n.holes).toBe('none');
     // The same spans as numbers, for the saved episode.
     expect(done.holes).toEqual([]);
     expectRestored(await videoState(page, 'v'), 0, true);
@@ -186,7 +186,7 @@ test.describe('job scan (A-05)', () => {
     expect(probe.box!.viewWidth).toBe(await page.evaluate(() => innerWidth));
     await inject(page, pageScan, 8, 1e7, 0.5, 0.5, true, region);
     const done = await waitDone(page);
-    expect(parseNote(done.note!).why).toMatch(/đã quét đủ số giây yêu cầu|video đã hết/);
+    expect(parseNote(done.note!).why).toMatch(/the requested seconds were scanned|the video ended/);
     expect(done.t).toBeGreaterThan(39);
     expect(Array.isArray(done.holes)).toBe(true);
     await page.waitForTimeout(200);

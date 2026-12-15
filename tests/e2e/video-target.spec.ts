@@ -7,7 +7,7 @@ import { inject, startServer, type MockServer } from './helpers';
 /**
  * `findVideoTarget` duplicates the rule inside `pageScan` (which must stay self-contained). Both are injected into the
  * same mock pages by source text, and must pick the same element. Each video is parked at a different second so the
- * pick can be read from `pageScan`'s description ("giây 5.0/40").
+ * pick can be read from `pageScan`'s description ("second 5.0/40").
  */
 
 /** Like the page-scan multi-video page: a preloaded decoy under `v`, and a video outside the viewport. */
@@ -38,10 +38,10 @@ async function open(page: Page, server: MockServer, ids: string[]): Promise<void
   );
 }
 
-/** Id of the element `pageScan` picks, read from the "giây N" of its "Chọn:" description. */
+/** Id of the element `pageScan` picks, read from the "second N" of its "Chosen:" description. */
 async function pageScanPick(page: Page, fx: number, fy: number): Promise<string> {
   const probe = await inject(page, pageScan, 8, 4, fx, fy, false);
-  const m = /Chọn: .*?giây ([\d.]+)\//.exec(probe.info);
+  const m = /Chosen: .*?second ([\d.]+)\//.exec(probe.info);
   expect(m, probe.info).not.toBeNull();
   const id = Object.keys(TIMES).find((k) => TIMES[k]!.toFixed(1) === m![1]);
   expect(id, probe.info).toBeDefined();
@@ -51,7 +51,7 @@ async function pageScanPick(page: Page, fx: number, fy: number): Promise<string>
 /** Id of the element `pageScan` picks in region form (what the job's scan uses), checked against the box it reports. */
 async function pageScanRegionPick(page: Page, region: RegionFrac): Promise<string> {
   const probe = await inject(page, pageScan, 8, 4, 0.5, 0.5, false, region);
-  const m = /Chọn: .*?giây ([\d.]+)\//.exec(probe.info);
+  const m = /Chosen: .*?second ([\d.]+)\//.exec(probe.info);
   expect(m, probe.info).not.toBeNull();
   const id = Object.keys(TIMES).find((k) => TIMES[k]!.toFixed(1) === m![1])!;
   const rect = await page.evaluate((id) => {

@@ -1,6 +1,6 @@
 /**
  * Compare a scan against a baseline scan of the same video span. Pure logic: no DOM, no `chrome`.
- * Used by the popup's scan report, and by tests against the real scans in `fixtures/`.
+ * Used by tests against the real scans in `fixtures/`.
  */
 import { similarity } from './similarity';
 

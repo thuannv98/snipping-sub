@@ -28,9 +28,8 @@ for (const page of ['offscreen.html', 'popup.html']) {
     });
     console.log(page, JSON.stringify(r));
   } else {
-    console.log(page, 'inputs:', await p.$$eval('input', els => els.map(e => e.value).join(',')));
-    await p.click('#frame'); await p.waitForTimeout(1500);
-    console.log(page, 'frame ->', (await p.textContent('#out')).slice(0, 120));
+    // The popup renders its main button and settings once it has read the store and the job state.
+    console.log(page, 'main button:', JSON.stringify(await p.textContent('#main')), 'provider:', await p.$eval('#provider', e => e.value));
   }
   console.log(page, 'console:', logs.join(' | ') || '(none)');
 }

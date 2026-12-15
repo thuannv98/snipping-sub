@@ -113,8 +113,8 @@ export async function waitDone(page: Page, timeout = 60_000): Promise<VtMsg> {
 }
 
 /**
- * Parse the numbers out of the scan's diagnostic line (`note`). The line is user-facing (shown in the popup) and stays
- * in Vietnamese; it is also how Douyin player changes get noticed (HANDOFF rule 6), so these tests pin its format.
+ * Parse the numbers out of the scan's diagnostic line (`note`). The line is developer-facing (copied from the popup's
+ * Diagnostics) and is how Douyin player changes get noticed (HANDOFF rule 6), so these tests pin its format.
  */
 export function parseNote(note: string) {
   const num = (re: RegExp) => {
@@ -122,16 +122,16 @@ export function parseNote(note: string) {
     if (!m) throw new Error(`${re} not found in diagnostic note: ${note}`);
     return Number(m[1]);
   };
-  const resets = /trang tự đặt lại tốc độ (\d+)\/(\d+) nhịp/.exec(note);
-  const slow = /tự giảm tốc vì vùng đệm mỏng (\d+)\/(\d+) nhịp/.exec(note);
+  const resets = /page reset the rate on (\d+)\/(\d+) ticks/.exec(note);
+  const slow = /slowed down for a thin buffer on (\d+)\/(\d+) ticks/.exec(note);
   return {
-    why: /^dừng vì (.*?); yêu cầu/.exec(note)?.[1] ?? '',
-    requested: num(/yêu cầu (\d+)x/),
-    realRate: num(/chạy thật ([\d.]+)x/),
+    why: /^stopped because (.*?); requested/.exec(note)?.[1] ?? '',
+    requested: num(/requested (\d+)x/),
+    realRate: num(/real ([\d.]+)x/),
     resets: Number(resets?.[1] ?? NaN),
     ticks: Number(resets?.[2] ?? NaN),
     slowTicks: Number(slow?.[1] ?? NaN),
-    framesShown: num(/số khung hình trình phát đã vẽ: (\d+)/),
-    holes: /đoạn video không được vẽ lên màn hình: (.*)$/.exec(note)?.[1] ?? '',
+    framesShown: num(/frames painted by the player: (\d+)/),
+    holes: /video spans never painted on screen: (.*)$/.exec(note)?.[1] ?? '',
   };
 }

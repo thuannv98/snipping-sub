@@ -30,7 +30,7 @@ export async function ensureOffscreen(): Promise<void> {
   await browser.offscreen.createDocument({
     url: OFFSCREEN_URL,
     reasons: ['USER_MEDIA' as any],
-    justification: 'Giữ stream của tab để đọc phụ đề bằng OCR.',
+    justification: 'Hold the tab capture stream to read hard-coded subtitles with OCR.',
   });
 }
 
@@ -111,7 +111,7 @@ export function createScanDriver(): ScanDriver {
         .filter((p) => (p.result?.score ?? 0) > 0)
         .sort((a, b) => b.result!.score - a.result!.score)[0];
       if (!best?.result?.box) {
-        diag = `Không tìm thấy video đang hiển thị trong trang (${probes.map((p) => p.result?.info ?? 'không đọc được').join(' | ')}).`;
+        diag = `No visible video on the page (${probes.map((p) => p.result?.info ?? 'unreadable').join(' | ')}).`;
         throw new JobError('no-video', 'No visible video under the subtitle region');
       }
       frameId = best.frameId;
@@ -122,7 +122,7 @@ export function createScanDriver(): ScanDriver {
       // the crop would be off; flagged in the diagnostic line.
       const crop = regionToCapturePercent(region, box, { width: box.viewWidth, height: box.viewHeight });
       if (!crop) throw new JobError('region-off-screen', 'The subtitle region is outside the visible page');
-      cropNote = ` Vùng cắt (% khung chụp): ${crop.x}, ${crop.y}, ${crop.w}x${crop.h}${box.isTop ? '' : ' (video trong iframe: vùng cắt có thể lệch)'}.`;
+      cropNote = ` Crop (% of capture frame): ${crop.x}, ${crop.y}, ${crop.w}x${crop.h}${box.isTop ? '' : ' (video in an iframe: the crop may be off)'}.`;
       signal.throwIfAborted();
 
       // Step 3: open the capture. The stream ID is single use and expires within seconds: hand it over at once.
@@ -155,8 +155,8 @@ export function createScanDriver(): ScanDriver {
       diag = runRes[0]?.result?.info ?? diag;
       const pin = await browser.scripting
         .executeScript({ target: { tabId, frameIds: [frameId] }, world: 'MAIN', func: pagePin, args: [rate] })
-        .catch((e) => [{ result: `không khoá được: ${errText(e)}` }]);
-      pinNote = ` Khoá tốc độ: ${pin[0]?.result}.`;
+        .catch((e) => [{ result: `pin failed: ${errText(e)}` }]);
+      pinNote = ` Rate pin: ${pin[0]?.result}.`;
 
       // Step 5: wait for the page to reach the end and OCR to drain.
       let st: ScanState | undefined;
@@ -171,7 +171,7 @@ export function createScanDriver(): ScanDriver {
       const res = st.result;
       if (res) {
         pageNote ||= res.pageNote ?? '';
-        resultNote = ` Kết quả: ${res.captions.length} câu trong ${res.videoSeconds} giây video, chạy thật ${res.measuredRate}x, ${res.frames} khung OCR.`;
+        resultNote = ` Result: ${res.captions.length} lines in ${res.videoSeconds} s of video, real ${res.measuredRate}x, ${res.frames} OCR frames.`;
       }
       if (st.error || !res) {
         await stopPage(tabId, [frameId]);
@@ -186,7 +186,7 @@ export function createScanDriver(): ScanDriver {
     } catch (e) {
       if (signal.aborted) {
         // Stop: put the video back exactly (position, rate, mute, unpin) and release the capture.
-        resultNote += ' Người dùng bấm dừng.';
+        resultNote += ' The user pressed stop.';
         if (frameId !== undefined) await stopPage(tabId, [frameId]);
         await toOffscreen({ to: 'offscreen', type: 'stop' }).catch(() => {});
         throw signal.reason;
@@ -198,8 +198,8 @@ export function createScanDriver(): ScanDriver {
       throw new JobError('scan', `Scan failed: ${errText(e)}`);
     } finally {
       clockListeners.delete(onClock);
-      if (lastT !== undefined && !pageNote) pageNote = `đồng hồ video cuối cùng: giây ${lastT.toFixed(1)}`;
-      const line = `${diag}${cropNote}${pinNote}${resultNote}${pageNote ? ` Trang video: ${pageNote}` : ''}`;
+      if (lastT !== undefined && !pageNote) pageNote = `last video clock: second ${lastT.toFixed(1)}`;
+      const line = `${diag}${cropNote}${pinNote}${resultNote}${pageNote ? ` Video page: ${pageNote}` : ''}`;
       await browser.storage.local.set({ [SCAN_DIAG_KEY]: line }).catch(() => {});
     }
   }

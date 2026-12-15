@@ -21,29 +21,11 @@ export const DEFAULT_SETTINGS: Settings = {
 };
 
 /**
- * `start`, `stop`, `frame`, `set-settings`, `state`: open the tab capture stream so the popup can show a frame
- * for selecting the subtitle region.
- * `scan-*`: the pre-scan.
+ * Background -> offscreen, sent by lib/scan-driver.ts. `scan-start` opens the tab capture (with a stream ID, which is
+ * single use) and starts the pre-scan; `scan-state` polls it; `stop` closes the capture.
  */
-export type Action =
-  | { type: 'start'; tabId: number; settings: Settings }
-  | { type: 'stop' }
-  | { type: 'frame' }
-  | { type: 'set-settings'; settings: Settings }
-  | { type: 'state' }
-  | { type: 'scan-start'; tabId: number; settings: Settings; rate: number; seconds: number }
-  | { type: 'scan-stop' }
-  | { type: 'scan-state' };
-
-/** Popup -> background. */
-export type PopupMsg = { to: 'bg' } & Action;
-
-/** Background -> offscreen. `start` carries a stream ID instead of a tab ID. */
 export type OffscreenMsg = { to: 'offscreen' } & (
-  | { type: 'start'; streamId: string; settings: Settings }
-  | { type: 'scan-start'; streamId: string; settings: Settings }
-  | { type: 'scan-abort'; error: string }
-  | Exclude<Action, { type: 'start' } | { type: 'scan-start' }>
+  { type: 'scan-start'; streamId: string; settings: Settings } | { type: 'scan-state' } | { type: 'stop' }
 );
 
 /**
@@ -66,9 +48,6 @@ export type VideoTimeMsg = {
 export type ScanCaption = Caption;
 
 export type ScanResult = {
-  /** Video page of the scan and when it finished. Filled in by the popup so results from different videos are not mixed. */
-  url?: string;
-  at?: number;
   captions: ScanCaption[];
   requestedRate: number;
   /** Measured real rate: video seconds elapsed per wall-clock second. */
