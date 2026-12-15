@@ -1,0 +1,22 @@
+{
+  "name": "hardsub-spike",
+  "version": "0.3.7",
+  "private": true,
+  "type": "module",
+  "description": "M0.1 spike: chụp tab, crop vùng phụ đề, OCR tiếng Trung, đo độ trễ",
+  "scripts": {
+    "copy-ort": "node scripts/copy-ort.mjs",
+    "postinstall": "node scripts/copy-ort.mjs && wxt prepare",
+    "dev": "wxt",
+    "build": "wxt build",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "onnxruntime-web": "1.31.1",
+    "ppu-paddle-ocr": "6.11.0"
+  },
+  "devDependencies": {
+    "typescript": "^7.0.2",
+    "wxt": "^0.21.5"
+  }
+}
