@@ -12,6 +12,10 @@
  * centre as a fraction of the viewport). A page can hold several video elements, for example the next video
  * preloaded but hidden, so simply taking the largest one does not work.
  * With start = false it only scores and describes the candidates, without touching any video.
+ *
+ * KEEP IN SYNC with `findVideoTarget` in `lib/video-target.ts`, which content scripts use. This function cannot import
+ * it (see the rule above), so the candidate filter and the score are duplicated; `tests/e2e/video-target.spec.ts`
+ * checks that both pick the same element.
  */
 export function pageScan(
   rate: number,

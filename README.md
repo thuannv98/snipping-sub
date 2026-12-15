@@ -2,7 +2,7 @@
 
 Chrome extension (Manifest V3, WXT, TypeScript) that translates subtitles burned into a video into Vietnamese. It fast-forwards the video to scan it, reads every subtitle with on-device OCR along with its timestamp, translates the whole episode with a language model in a few calls, then shows the translation in step with the video clock. Each user brings their own API key. There is no server.
 
-Status: version 0.4.0, the start of M1. Scanning works (tested on Douyin by the author); the translation overlay and per-video storage are not built yet. The plan is in `docs/SPEC.md`, the task list in `docs/ISSUES.md`, and the handover notes in `docs/HANDOFF.md`.
+Status: version 0.4.0, the start of M1. Scanning works (tested on Douyin by the author); the translation overlay content script exists but is not wired to the scan yet (A-05), and per-video storage is not built yet. The plan is in `docs/SPEC.md`, the task list in `docs/ISSUES.md`, and the handover notes in `docs/HANDOFF.md`.
 
 ## Run
 
@@ -34,7 +34,7 @@ Logs: `chrome://extensions` > the extension > **Inspect views: offscreen.html** 
 npm run typecheck   # tsc (TypeScript 7)
 npm run lint        # ESLint + Prettier check (npm run format fixes)
 npm test            # Vitest unit tests: tests/unit
-npm run test:e2e    # Playwright: tests/e2e, page scripts on mock pages
+npm run test:e2e    # Playwright: tests/e2e, page scripts and the built overlay on mock pages (builds first)
 ```
 
 `npm run test:e2e` uses Playwright's Chromium. If it is missing, run `npx playwright install chromium`.
