@@ -1,0 +1,254 @@
+import { describe, expect, it } from 'vitest';
+import {
+  createStore,
+  DEFAULT_SETTINGS,
+  episodeKey,
+  MAX_EPISODES,
+  MemoryStorage,
+  type StorageArea,
+} from '../../lib/store';
+import type { Episode } from '../../lib/types';
+
+const SECRET = 'AIzaSy-test-secret-0123456789';
+
+function episode(key: string, scannedAt: number): Episode {
+  return {
+    key,
+    url: `https://www.douyin.com/video/${key}`,
+    site: 'https://www.douyin.com',
+    scannedAt,
+    videoSeconds: 180,
+    scanRate: 8,
+    holes: [],
+    cues: [{ start: 1, end: 2.5, source: '没事吧' }],
+  };
+}
+
+describe('episodeKey', () => {
+  it('takes the Douyin video id from /video/<id>', () => {
+    expect(episodeKey('https://www.douyin.com/video/7412345678901234567')).toBe('douyin:7412345678901234567');
+  });
+
+  it('takes the Douyin video id from modal_id', () => {
+    expect(episodeKey('https://www.douyin.com/user/MS4wLjABAAAA?modal_id=7412345678901234567')).toBe(
+      'douyin:7412345678901234567',
+    );
+    expect(episodeKey('https://www.douyin.com/jingxuan?modal_id=7412345678901234567')).toBe(
+      'douyin:7412345678901234567',
+    );
+  });
+
+  it('gives the same key for the same Douyin video with different tracking params', () => {
+    const a = episodeKey('https://www.douyin.com/video/7412345678901234567?previous_page=app_code_link&share_id=1');
+    const b = episodeKey('https://www.douyin.com/video/7412345678901234567?from=web_search#comments');
+    const c = episodeKey('https://www.douyin.com/?modal_id=7412345678901234567&vid=99');
+    expect(a).toBe('douyin:7412345678901234567');
+    expect(b).toBe(a);
+    expect(c).toBe(a);
+  });
+
+  it('takes the YouTube id from watch?v=', () => {
+    expect(episodeKey('https://www.youtube.com/watch?v=dQw4w9WgXcQ')).toBe('youtube:dQw4w9WgXcQ');
+    expect(episodeKey('https://m.youtube.com/watch?feature=share&v=dQw4w9WgXcQ&t=42s')).toBe('youtube:dQw4w9WgXcQ');
+  });
+
+  it('takes the YouTube id from youtu.be/<id>', () => {
+    expect(episodeKey('https://youtu.be/dQw4w9WgXcQ?si=abcdef&t=10')).toBe('youtube:dQw4w9WgXcQ');
+  });
+
+  it('gives the same key for youtube.com and youtu.be links to one video', () => {
+    expect(episodeKey('https://youtu.be/dQw4w9WgXcQ')).toBe(episodeKey('https://www.youtube.com/watch?v=dQw4w9WgXcQ'));
+    expect(episodeKey('https://www.youtube.com/shorts/dQw4w9WgXcQ')).toBe('youtube:dQw4w9WgXcQ');
+  });
+
+  it('uses origin + path for an unknown site, dropping query and hash', () => {
+    expect(episodeKey('https://video.example.com/watch/ep-12?utm_source=x&utm_medium=y#t=30')).toBe(
+      'https://video.example.com/watch/ep-12',
+    );
+    expect(episodeKey('https://video.example.com/watch/ep-12?ref=feed')).toBe(
+      episodeKey('https://video.example.com/watch/ep-12'),
+    );
+  });
+
+  it('falls back to origin + path on Douyin and YouTube pages without a video id', () => {
+    expect(episodeKey('https://www.douyin.com/jingxuan?from=x')).toBe('https://www.douyin.com/jingxuan');
+    expect(episodeKey('https://www.youtube.com/feed/subscriptions')).toBe('https://www.youtube.com/feed/subscriptions');
+  });
+
+  it('does not treat look-alike hosts as Douyin', () => {
+    expect(episodeKey('https://notdouyin.com/video/123')).toBe('https://notdouyin.com/video/123');
+  });
+
+  it('throws on a string that is not a URL', () => {
+    expect(() => episodeKey('not a url')).toThrow(TypeError);
+  });
+});
+
+describe('episodes', () => {
+  it('saves, reads, lists newest first and deletes', async () => {
+    const store = createStore(new MemoryStorage());
+    await store.putEpisode(episode('a', 1000));
+    await store.putEpisode(episode('b', 3000));
+    await store.putEpisode(episode('c', 2000));
+
+    expect((await store.getEpisode('b'))?.cues[0]?.source).toBe('没事吧');
+    expect(await store.getEpisode('missing')).toBeUndefined();
+    expect((await store.listEpisodes()).map((e) => e.key)).toEqual(['b', 'c', 'a']);
+
+    await store.deleteEpisode('c');
+    expect((await store.listEpisodes()).map((e) => e.key)).toEqual(['b', 'a']);
+  });
+
+  it('overwrites an episode saved again under the same key', async () => {
+    const store = createStore(new MemoryStorage());
+    await store.putEpisode(episode('a', 1000));
+    await store.putEpisode({ ...episode('a', 1000), cues: [] });
+    expect(await store.listEpisodes()).toHaveLength(1);
+    expect((await store.getEpisode('a'))?.cues).toEqual([]);
+  });
+
+  it(`keeps at most MAX_EPISODES (${MAX_EPISODES}), evicting the oldest by scannedAt`, async () => {
+    const store = createStore(new MemoryStorage());
+    // Saved in shuffled order so eviction cannot rely on insertion order.
+    const times = Array.from({ length: MAX_EPISODES }, (_, i) => (i * 37) % MAX_EPISODES);
+    for (const t of times) await store.putEpisode(episode(`ep${t}`, 10_000 + t));
+    expect(await store.listEpisodes()).toHaveLength(MAX_EPISODES);
+
+    await store.putEpisode(episode('new1', 20_000));
+    await store.putEpisode(episode('new2', 20_001));
+
+    const keys = (await store.listEpisodes()).map((e) => e.key);
+    expect(keys).toHaveLength(MAX_EPISODES);
+    expect(keys.slice(0, 2)).toEqual(['new2', 'new1']);
+    expect(keys).not.toContain('ep0');
+    expect(keys).not.toContain('ep1');
+    expect(keys).toContain('ep2');
+    expect(await store.getEpisode('ep0')).toBeUndefined();
+  });
+
+  it('never evicts the episode just saved, even if it is the oldest', async () => {
+    const store = createStore(new MemoryStorage(), 2);
+    await store.putEpisode(episode('a', 2000));
+    await store.putEpisode(episode('b', 3000));
+    await store.putEpisode(episode('old', 1000));
+    expect((await store.listEpisodes()).map((e) => e.key)).toEqual(['b', 'old']);
+  });
+
+  it('stores one storage item per episode', async () => {
+    const mem = new MemoryStorage();
+    const store = createStore(mem);
+    await store.putEpisode(episode('a', 1));
+    await store.putEpisode(episode('b', 2));
+    expect([...mem.data.keys()].sort()).toEqual(['episode:a', 'episode:b']);
+  });
+});
+
+describe('regions', () => {
+  it('stores one region per origin, looked up from any page URL on that origin', async () => {
+    const store = createStore(new MemoryStorage());
+    const region = { x: 0.1, y: 0.8, w: 0.8, h: 0.1 };
+    await store.putRegion('https://www.douyin.com/video/123?x=1', region);
+    expect(await store.getRegion('https://www.douyin.com/jingxuan?modal_id=456')).toEqual(region);
+    expect(await store.getRegion('https://www.douyin.com')).toEqual(region);
+    expect(await store.getRegion('https://www.youtube.com/watch?v=abc')).toBeUndefined();
+  });
+
+  it('rejects a region outside the video box', async () => {
+    const store = createStore(new MemoryStorage());
+    await expect(store.putRegion('https://a.example', { x: 0.5, y: 0.5, w: 0.6, h: 0.1 })).rejects.toThrow(RangeError);
+    await expect(store.putRegion('https://a.example', { x: 0, y: 0, w: 0, h: 0.1 })).rejects.toThrow(RangeError);
+  });
+});
+
+describe('settings', () => {
+  it('returns the defaults when nothing is stored', async () => {
+    const store = createStore(new MemoryStorage());
+    expect(await store.getSettings()).toEqual({
+      provider: 'gemini',
+      model: 'gemini-3.1-flash-lite',
+      scanRate: 8,
+      sourceLang: 'zh-Hans',
+      targetLang: 'vi',
+      cueLeadSeconds: 0.2,
+    });
+    expect(await store.getSettings()).toEqual(DEFAULT_SETTINGS);
+  });
+
+  it('merges a patch into the stored settings', async () => {
+    const store = createStore(new MemoryStorage());
+    await store.putSettings({ scanRate: 4 });
+    await store.putSettings({ provider: 'openai-compatible', model: 'gpt-x', baseUrl: 'https://llm.example/v1' });
+    expect(await store.getSettings()).toEqual({
+      ...DEFAULT_SETTINGS,
+      scanRate: 4,
+      provider: 'openai-compatible',
+      model: 'gpt-x',
+      baseUrl: 'https://llm.example/v1',
+    });
+    await store.putSettings({ baseUrl: undefined });
+    expect((await store.getSettings()).baseUrl).toBeUndefined();
+  });
+
+  it('ignores invalid and unknown stored fields', async () => {
+    const mem = new MemoryStorage();
+    await mem.set({ 'settings.v1': { scanRate: 16, provider: 'nope', model: '', cueLeadSeconds: 'x', extra: 1 } });
+    expect(await createStore(mem).getSettings()).toEqual(DEFAULT_SETTINGS);
+  });
+});
+
+describe('API keys', () => {
+  it('stores keys per provider, trimmed, and removes a key set to empty', async () => {
+    const store = createStore(new MemoryStorage());
+    expect(await store.getKey('gemini')).toBeUndefined();
+    await store.putKey('gemini', `  ${SECRET}\n`);
+    await store.putKey('anthropic', 'sk-ant-other');
+    expect(await store.getKey('gemini')).toBe(SECRET);
+    expect(await store.getKey('anthropic')).toBe('sk-ant-other');
+    await store.putKey('gemini', '');
+    expect(await store.getKey('gemini')).toBeUndefined();
+  });
+
+  it('keeps keys out of getSettings and listEpisodes', async () => {
+    const mem = new MemoryStorage();
+    const store = createStore(mem);
+    await store.putKey('gemini', SECRET);
+    // A careless caller spreading a form object into settings must not get the key stored there.
+    await store.putSettings({ model: 'gemini-3.5-flash-lite', apiKey: SECRET } as any);
+    await store.putEpisode(episode('a', 1));
+    await store.putRegion('https://www.douyin.com', { x: 0, y: 0.8, w: 1, h: 0.1 });
+
+    const settings = await store.getSettings();
+    const episodes = await store.listEpisodes();
+    expect(settings.model).toBe('gemini-3.5-flash-lite');
+    expect(JSON.stringify(settings)).not.toContain(SECRET);
+    expect(JSON.stringify(episodes)).not.toContain(SECRET);
+    expect(mem.data.get('settings.v1')).not.toContain(SECRET);
+
+    // The key lives in exactly one storage item of its own.
+    const holding = [...mem.data].filter(([, v]) => v.includes(SECRET)).map(([k]) => k);
+    expect(holding).toEqual(['apiKey:gemini']);
+  });
+
+  it('does not leak the key in errors when storage fails', async () => {
+    const leaky: StorageArea = {
+      get: async () => ({}),
+      remove: async () => {},
+      set: async (items) => {
+        throw new Error(`write failed for ${JSON.stringify(items)}`);
+      },
+    };
+    const err = await createStore(leaky)
+      .putKey('gemini', SECRET)
+      .catch((e: Error) => e);
+    expect(err).toBeInstanceOf(Error);
+    expect(String((err as Error).message)).not.toContain(SECRET);
+    expect(JSON.stringify(err, Object.getOwnPropertyNames(err))).not.toContain(SECRET);
+  });
+
+  it('rejects an unknown provider without echoing the key', async () => {
+    const store = createStore(new MemoryStorage());
+    const err = await store.putKey('openai' as any, SECRET).catch((e: Error) => e);
+    expect((err as Error).message).toMatch(/Unknown provider/);
+    expect((err as Error).message).not.toContain(SECRET);
+  });
+});
