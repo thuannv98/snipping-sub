@@ -9,6 +9,7 @@ export default tseslint.config(
   {
     ignores: [
       '.evidences/',
+      '.claude/',
       'node_modules/',
       '.output/',
       '.wxt/',
