@@ -1,0 +1,382 @@
+// @vitest-environment happy-dom
+// (Paths are relative to the repo root: happy-dom gives import.meta.url no file: scheme.)
+// The popup mounted in happy-dom with fake browser APIs. Without chrome.i18n, t() returns the message key, so
+// assertions compare against keys (their Vietnamese text is checked in popup-view.test.ts).
+
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { mountPopup, type PopupDeps } from '../../entrypoints/popup/app';
+import type { JobRequest } from '../../lib/job-protocol';
+import { testKey } from '../../lib/key-test';
+import type { Reply } from '../../lib/messages';
+import { createStore, MemoryStorage } from '../../lib/store';
+import type { Episode, JobPhase, JobState } from '../../lib/types';
+
+const SECRET = 'AIzaSy-popup-secret-0123456789';
+const TAB = { id: 7, url: 'https://www.douyin.com/video/7412345678901234567' };
+
+type Harness = {
+  deps: PopupDeps;
+  storage: MemoryStorage;
+  sent: JobRequest[];
+  emit: (s: JobState) => void;
+  root: HTMLElement;
+};
+
+function harness(initial: JobState = { phase: 'idle', progress: 0 }, storage = new MemoryStorage()): Harness {
+  const sent: JobRequest[] = [];
+  let listener: ((s: JobState) => void) | undefined;
+  const deps: PopupDeps = {
+    store: createStore(storage),
+    activeTab: async () => TAB,
+    sendJob: async (req): Promise<Reply<JobState>> => {
+      sent.push(req);
+      if (req.type === 'job-start') return { ok: true, data: { phase: 'scanning', tabId: req.tabId, progress: 0 } };
+      if (req.type === 'job-stop') return { ok: true, data: { phase: 'idle', progress: 0 } };
+      return { ok: true, data: initial };
+    },
+    onJobState: (cb) => void (listener = cb),
+    pickRegion: vi.fn(async () => ({ ok: true as const, region: { x: 0, y: 0.8, w: 1, h: 0.1 }, origin: 'x' })),
+    requestOrigin: vi.fn(async () => true),
+    readDiag: async () => 'stop=end rate=7.9x waits=0 holes=0',
+    copyText: vi.fn(async () => {}),
+    openBench: vi.fn(),
+    testKey: vi.fn(testKey),
+    shortcut: async () => 'Alt+Shift+R',
+  };
+  document.body.innerHTML = '<div id="app"></div>';
+  const root = document.getElementById('app')!;
+  return { deps, storage, sent, emit: (s) => listener?.(s), root };
+}
+
+async function mount(h: Harness): Promise<void> {
+  await mountPopup(h.root, h.deps);
+}
+
+const $ = <T extends HTMLElement>(sel: string) => document.querySelector(sel) as T;
+const flush = () => new Promise((r) => setTimeout(r, 0));
+
+describe('popup main button', () => {
+  const cases: Array<[JobPhase, string, boolean]> = [
+    ['idle', 'actionScanAndTranslate', true],
+    ['scanning', 'actionStop', true],
+    ['translating', 'actionStop', true],
+    ['ready', 'actionReady', false],
+    ['error', 'actionScanAndTranslate', true],
+  ];
+  for (const [phase, label, enabled] of cases)
+    it(`${phase}: ${label}, ${enabled ? 'enabled' : 'disabled'}`, async () => {
+      const h = harness({
+        phase,
+        tabId: TAB.id,
+        progress: 0.5,
+        error: phase === 'error' ? { code: 'quota', message: 'HTTP 429' } : undefined,
+      });
+      await mount(h);
+      const btn = $<HTMLButtonElement>('#main');
+      expect(btn.textContent).toBe(label);
+      expect(btn.disabled).toBe(!enabled);
+      const busy = phase === 'scanning' || phase === 'translating';
+      expect($<HTMLProgressElement>('#progress').hidden).toBe(!busy);
+      expect($('#error').hidden).toBe(phase !== 'error');
+    });
+
+  it('starts on the active tab and follows job-state broadcasts', async () => {
+    const h = harness();
+    await mount(h);
+    $<HTMLButtonElement>('#main').click();
+    await flush();
+    expect(h.sent.at(-1)).toEqual({ to: 'bg', type: 'job-start', tabId: TAB.id, url: TAB.url });
+    expect($('#main').textContent).toBe('actionStop');
+
+    h.emit({ phase: 'translating', tabId: TAB.id, progress: 0.3 });
+    expect($('#message').textContent).toContain('phaseTranslating');
+    expect($<HTMLProgressElement>('#progress').value).toBeCloseTo(0.3);
+
+    $<HTMLButtonElement>('#main').click();
+    await flush();
+    expect(h.sent.at(-1)).toEqual({ to: 'bg', type: 'job-stop' });
+    expect($('#main').textContent).toBe('actionScanAndTranslate');
+  });
+
+  it('shows each error code as its message', async () => {
+    const h = harness();
+    await mount(h);
+    h.emit({ phase: 'error', tabId: TAB.id, progress: 0, error: { code: 'network', message: 'Network error' } });
+    expect($('#error-text').textContent).toBe('errorNetwork');
+    expect($('#error-action').hidden).toBe(true);
+    expect(document.body.textContent).not.toContain('Network error');
+  });
+
+  it('no-region leads straight to picking a region', async () => {
+    const h = harness({ phase: 'error', tabId: TAB.id, progress: 0, error: { code: 'no-region', message: '' } });
+    await mount(h);
+    const action = $<HTMLButtonElement>('#error-action');
+    expect(action.hidden).toBe(false);
+    expect(action.textContent).toBe('actionPickRegion');
+    action.click();
+    await flush();
+    expect(h.deps.pickRegion).toHaveBeenCalledWith(TAB.id);
+  });
+
+  it('no-key opens the settings', async () => {
+    const h = harness({ phase: 'error', tabId: TAB.id, progress: 0, error: { code: 'no-key', message: '' } });
+    await mount(h);
+    expect($('#error-text').textContent).toBe('errorNoKey');
+    expect($<HTMLDetailsElement>('#settings').open).toBe(false);
+    $<HTMLButtonElement>('#error-action').click();
+    expect($<HTMLDetailsElement>('#settings').open).toBe(true);
+  });
+});
+
+describe('popup API key', () => {
+  let fetchMock: ReturnType<typeof vi.fn>;
+  const consoleSpies: Array<ReturnType<typeof vi.spyOn>> = [];
+
+  beforeEach(() => {
+    // A provider that echoes the key back in its error body, the worst case.
+    fetchMock = vi.fn(async () => new Response(`{"error":"invalid key ${SECRET}"}`, { status: 401 }));
+    vi.stubGlobal('fetch', fetchMock);
+    for (const m of ['log', 'info', 'warn', 'error', 'debug'] as const)
+      consoleSpies.push(vi.spyOn(console, m).mockImplementation(() => {}));
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    for (const s of consoleSpies.splice(0)) s.mockRestore();
+  });
+
+  function expectNoSecret(h: Harness): void {
+    expect(document.documentElement.outerHTML).not.toContain(SECRET);
+    for (const input of document.querySelectorAll('input')) expect(input.value).not.toContain(SECRET);
+    expect(JSON.stringify(h.sent)).not.toContain(SECRET);
+    for (const s of consoleSpies) expect(JSON.stringify(s.mock.calls)).not.toContain(SECRET);
+    expect(JSON.stringify((h.deps.copyText as ReturnType<typeof vi.fn>).mock.calls)).not.toContain(SECRET);
+  }
+
+  it('never shows the key again after saving, testing or reopening', async () => {
+    const h = harness();
+    await mount(h);
+    const key = $<HTMLInputElement>('#key');
+    expect(key.type).toBe('password');
+    expect(key.placeholder).toBe('keyPlaceholderEmpty');
+
+    key.value = SECRET;
+    $<HTMLButtonElement>('#key-save').click();
+    expect(key.value).toBe('');
+    await flush();
+    expect(await h.deps.store.getKey('gemini')).toBe(SECRET);
+    expect($('#key-status').textContent).toBe('keySaved');
+    expect(key.placeholder).toBe('keyPlaceholderSaved');
+    expectNoSecret(h);
+
+    // Test the key: one call, the key only in the request header, the echoed body never surfaces.
+    $<HTMLButtonElement>('#key-test').click();
+    await vi.waitFor(() => expect($('#key-status').textContent).toBe('keyTestBadKey'));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).not.toContain(SECRET);
+    expect(String(init.body)).not.toContain(SECRET);
+    expect((init.headers as Record<string, string>)['x-goog-api-key']).toBe(SECRET);
+    expectNoSecret(h);
+
+    // Copy the diagnostics, then reopen the popup on the same storage.
+    $<HTMLButtonElement>('#diag-copy').click();
+    await flush();
+    const again = harness({ phase: 'idle', progress: 0 }, h.storage);
+    await mount(again);
+    expect($<HTMLInputElement>('#key').value).toBe('');
+    expectNoSecret(again);
+    expectNoSecret(h);
+  });
+
+  it('saves a key typed then tested, and reports ok', async () => {
+    fetchMock.mockImplementation(
+      async () =>
+        new Response('data: {"candidates":[{"content":{"parts":[{"text":"OK"}]},"finishReason":"STOP"}]}\n\n', {
+          status: 200,
+        }),
+    );
+    const h = harness();
+    await mount(h);
+    $<HTMLInputElement>('#key').value = SECRET;
+    $<HTMLButtonElement>('#key-test').click();
+    expect($<HTMLInputElement>('#key').value).toBe('');
+    await vi.waitFor(() => expect($('#key-status').textContent).toBe('keyTestOk'));
+    expect(await h.deps.store.getKey('gemini')).toBe(SECRET);
+    expectNoSecret(h);
+  });
+
+  it('reports quota and network outcomes', async () => {
+    const h = harness();
+    await h.deps.store.putKey('gemini', SECRET);
+    await mount(h);
+    fetchMock.mockImplementation(async () => new Response('slow down', { status: 429 }));
+    $<HTMLButtonElement>('#key-test').click();
+    await vi.waitFor(() => expect($('#key-status').textContent).toBe('keyTestQuota'));
+    fetchMock.mockImplementation(async () => {
+      throw new TypeError(`Failed to fetch ${SECRET}`);
+    });
+    $<HTMLButtonElement>('#key-test').click();
+    await vi.waitFor(() => expect($('#key-status').textContent).toBe('keyTestNetwork'));
+    expectNoSecret(h);
+  });
+
+  it('asks for a key when testing without one', async () => {
+    const h = harness();
+    await mount(h);
+    $<HTMLButtonElement>('#key-test').click();
+    await vi.waitFor(() => expect($('#key-status').textContent).toBe('keyTestNoKey'));
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('clears the key', async () => {
+    const h = harness();
+    await h.deps.store.putKey('gemini', SECRET);
+    await mount(h);
+    expect($('#key-clear').hidden).toBe(false);
+    $<HTMLButtonElement>('#key-clear').click();
+    await vi.waitFor(() => expect($('#key-status').textContent).toBe('keyCleared'));
+    expect(await h.deps.store.getKey('gemini')).toBe(undefined);
+    expect($('#key-clear').hidden).toBe(true);
+  });
+});
+
+describe('popup settings', () => {
+  it('lists preset models for the provider, with no prices', async () => {
+    const h = harness();
+    await mount(h);
+    const models = [...$<HTMLSelectElement>('#model-select').options].map((o) => o.value);
+    expect(models).toContain('gemini-3.1-flash-lite');
+    expect(models.every((m) => m.startsWith('gemini'))).toBe(true);
+    expect(document.body.textContent).not.toMatch(/USD|\$\s?\d|price/i);
+    expect($('#model-input').hidden).toBe(true);
+    expect($('#base-url-row').hidden).toBe(true);
+  });
+
+  it('switches provider and drops a stale base URL', async () => {
+    const h = harness();
+    await h.deps.store.putSettings({ provider: 'openai-compatible', model: 'my-model', baseUrl: 'https://x.test/v1' });
+    await mount(h);
+    expect($<HTMLInputElement>('#model-input').value).toBe('my-model');
+    expect($<HTMLInputElement>('#base-url').value).toBe('https://x.test/v1');
+
+    const sel = $<HTMLSelectElement>('#provider');
+    sel.value = 'anthropic';
+    sel.dispatchEvent(new Event('change'));
+    await vi.waitFor(async () => expect((await h.deps.store.getSettings()).provider).toBe('anthropic'));
+    const s = await h.deps.store.getSettings();
+    expect(s.model).toBe('claude-haiku-5-5');
+    expect(s.baseUrl).toBe(undefined);
+    expect($('#model-select').hidden).toBe(false);
+  });
+
+  it('asks for host access when saving a custom base URL', async () => {
+    const h = harness();
+    await h.deps.store.putSettings({ provider: 'openai-compatible' });
+    await mount(h);
+    const url = $<HTMLInputElement>('#base-url');
+    url.value = 'http://insecure.test/v1';
+    $<HTMLButtonElement>('#base-url-save').click();
+    await vi.waitFor(() => expect($('#base-url-status').textContent).toBe('baseUrlInvalid'));
+    expect(h.deps.requestOrigin).not.toHaveBeenCalled();
+
+    url.value = 'https://llm.example.com/v1/';
+    $<HTMLButtonElement>('#base-url-save').click();
+    await vi.waitFor(() => expect($('#base-url-status').textContent).toBe('baseUrlSaved'));
+    expect(h.deps.requestOrigin).toHaveBeenCalledWith('https://llm.example.com/*');
+    expect((await h.deps.store.getSettings()).baseUrl).toBe('https://llm.example.com/v1');
+
+    (h.deps.requestOrigin as ReturnType<typeof vi.fn>).mockResolvedValueOnce(false);
+    $<HTMLButtonElement>('#base-url-save').click();
+    await vi.waitFor(() => expect($('#base-url-status').textContent).toBe('baseUrlDenied'));
+  });
+
+  it('saves the scan rate', async () => {
+    const h = harness();
+    await mount(h);
+    const sel = $<HTMLSelectElement>('#scan-rate');
+    expect(sel.value).toBe('8');
+    expect([...sel.options].map((o) => o.value)).toEqual(['4', '8']);
+    sel.value = '4';
+    sel.dispatchEvent(new Event('change'));
+    await vi.waitFor(async () => expect((await h.deps.store.getSettings()).scanRate).toBe(4));
+  });
+
+  it('re-picks the region and shows the shortcut', async () => {
+    const h = harness();
+    await mount(h);
+    expect($('#shortcut').textContent).toBe('regionShortcut');
+    $<HTMLButtonElement>('#repick').click();
+    await vi.waitFor(() => expect($('#region-status').textContent).toBe('regionSaved'));
+    expect(h.deps.pickRegion).toHaveBeenCalledWith(TAB.id);
+    (h.deps.pickRegion as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ ok: false, reason: 'unavailable' });
+    $<HTMLButtonElement>('#repick').click();
+    await vi.waitFor(() => expect($('#region-status').textContent).toBe('regionUnavailable'));
+  });
+
+  it('lists saved episodes and deletes one', async () => {
+    const h = harness();
+    const ep = (key: string, scannedAt: number): Episode => ({
+      key,
+      url: `https://www.douyin.com/video/${key}`,
+      site: 'https://www.douyin.com',
+      scannedAt,
+      videoSeconds: 60,
+      scanRate: 8,
+      holes: [],
+      cues: [{ start: 1, end: 2, source: '你好', text: 'Xin chào' }],
+      translation: { provider: 'gemini', model: 'm', at: scannedAt, complete: true },
+    });
+    await h.deps.store.putEpisode(ep('a', 1));
+    await h.deps.store.putEpisode(ep('b', 2));
+    await mount(h);
+    const keys = () => [...document.querySelectorAll('#episodes .ep-key')].map((e) => e.textContent);
+    expect(keys()).toEqual(['b', 'a']);
+    $<HTMLButtonElement>('#episodes button[data-key="b"]').click();
+    await vi.waitFor(() => expect(keys()).toEqual(['a']));
+    expect(await h.deps.store.getEpisode('b')).toBe(undefined);
+  });
+});
+
+describe('popup diagnostics', () => {
+  it('shows the latest scan line, copies it and opens the bench', async () => {
+    const h = harness();
+    await mount(h);
+    expect($<HTMLDetailsElement>('#diag').open).toBe(false);
+    expect($('#diag-text').textContent).toBe('stop=end rate=7.9x waits=0 holes=0');
+    $<HTMLButtonElement>('#diag-copy').click();
+    await vi.waitFor(() => expect($('#diag-status').textContent).toBe('diagCopied'));
+    expect(h.deps.copyText).toHaveBeenCalledWith('stop=end rate=7.9x waits=0 holes=0');
+    $<HTMLButtonElement>('#open-bench').click();
+    expect(h.deps.openBench).toHaveBeenCalled();
+  });
+
+  it('says when there is no scan yet', async () => {
+    const h = harness();
+    h.deps.readDiag = async () => undefined;
+    await mount(h);
+    expect($('#diag-text').textContent).toBe('diagEmpty');
+    expect($<HTMLButtonElement>('#diag-copy').disabled).toBe(true);
+  });
+});
+
+describe('popup leftovers from the measurement UI', () => {
+  it('has no region percent inputs and no Translator test buttons', async () => {
+    const h = harness();
+    await mount(h);
+    expect(document.querySelectorAll('input[type="number"]').length).toBe(0);
+    for (const id of ['x', 'y', 'w', 'h', 'scanSeconds', 'scanToBench', 'bench'])
+      expect(document.getElementById(id)).toBe(null);
+    const sources = ['app.ts', 'main.ts', 'index.html'].map((f) =>
+      readFileSync(resolve('entrypoints/popup', f), 'utf8'),
+    );
+    for (const src of sources) {
+      expect(src).not.toMatch(/Translator/);
+      expect(src).not.toMatch(/'bench'\)|bench:/);
+      // No Vietnamese literals in code: every user string goes through t().
+      expect(src).not.toMatch(/[ăâđêôơưạảấầẩẫậắằẳẵặẹẻẽếềểễệỉịọỏốồổỗộớờởỡợụủứừửữựỳỵỷỹ]/i);
+    }
+  });
+});

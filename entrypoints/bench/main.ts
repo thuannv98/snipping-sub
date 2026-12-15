@@ -1,5 +1,6 @@
 import { browser } from 'wxt/browser';
 import { SAMPLE_LINES } from '../../lib/dataset';
+import { t } from '../../lib/i18n';
 import {
   BATCH_SYSTEM,
   DEFAULT_SYSTEM,
@@ -14,6 +15,12 @@ import {
   type ContextLine,
   type Preset,
 } from '../../lib/llm';
+import { createStore } from '../../lib/store';
+import { fromLlmProvider } from '../../lib/translate';
+
+// API keys live in lib/store.ts only, shared with the popup. The key field starts empty and is emptied after a save,
+// so a saved key is never shown again; leaving it empty uses the saved key.
+const store = createStore(browser.storage.local);
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const inp = (id: string) => $<HTMLInputElement>(id);
@@ -43,7 +50,6 @@ let calls: { ms: number; inTok: number; outTok: number; lines: number }[] = [];
 
 type Saved = {
   presetId?: string;
-  keys?: Record<string, string>;
   system?: string;
   glossary?: string;
   lines?: string;
@@ -64,16 +70,27 @@ function loadPreset(): void {
   inp('priceIn').value = String(p.priceIn);
   inp('priceOut').value = String(p.priceOut);
   inp('delayMs').value = String(p.delayMs);
-  inp('apiKey').value = saved.keys?.[p.provider] ?? '';
+  inp('apiKey').value = '';
+  void renderKeyPlaceholder();
   inp('extra').value = saved.extras?.[presetSel.value] ?? '';
   $('note').textContent = p.note ?? '';
 }
 
+async function renderKeyPlaceholder(): Promise<void> {
+  const has = (await store.getKey(fromLlmProvider(currentPreset().provider))) !== undefined;
+  inp('apiKey').placeholder = t(has ? 'keyPlaceholderSaved' : 'keyPlaceholderEmpty');
+}
+
 async function persist(): Promise<void> {
   const p = currentPreset();
+  const typed = inp('apiKey').value.trim();
+  inp('apiKey').value = '';
+  if (typed) {
+    await store.putKey(fromLlmProvider(p.provider), typed);
+    await renderKeyPlaceholder();
+  }
   saved = {
     presetId: p.id,
-    keys: { ...saved.keys, [p.provider]: inp('apiKey').value.trim() },
     system: $<HTMLTextAreaElement>('system').value,
     glossary: $<HTMLTextAreaElement>('glossary').value,
     lines: $<HTMLTextAreaElement>('lines').value,
@@ -168,7 +185,7 @@ async function run(): Promise<void> {
   await persist();
   const p = currentPreset();
   const model = inp('model').value.trim();
-  const apiKey = inp('apiKey').value.trim();
+  const apiKey = (await store.getKey(fromLlmProvider(p.provider))) ?? '';
   const baseUrl = inp('baseUrl').value.trim();
   if (!model) return void (statusEl.textContent = 'Thiếu mã model.');
   if (!apiKey) return void (statusEl.textContent = 'Thiếu API key.');
@@ -369,9 +386,25 @@ $('copy').addEventListener('click', async () => {
 });
 presetSel.addEventListener('change', loadPreset);
 
+/** Older builds kept keys in `bench.keys`. Move any to the store (unless it already has one), then drop them. */
+async function migrateLegacyKeys(stored: Saved & { keys?: unknown }): Promise<void> {
+  if (!('keys' in stored)) return;
+  const keys = stored.keys && typeof stored.keys === 'object' ? (stored.keys as Record<string, unknown>) : {};
+  for (const [provider, key] of Object.entries(keys)) {
+    if (provider !== 'gemini' && provider !== 'anthropic' && provider !== 'openai') continue;
+    if (typeof key !== 'string' || !key.trim()) continue;
+    const target = fromLlmProvider(provider);
+    if ((await store.getKey(target)) === undefined) await store.putKey(target, key);
+  }
+  delete stored.keys;
+  await browser.storage.local.set({ bench: stored });
+}
+
 async function init(): Promise<void> {
   for (const p of PRESETS) presetSel.add(new Option(p.label, p.id));
-  saved = ((await browser.storage.local.get('bench')).bench as Saved | undefined) ?? {};
+  const stored = ((await browser.storage.local.get('bench')).bench as (Saved & { keys?: unknown }) | undefined) ?? {};
+  await migrateLegacyKeys(stored);
+  saved = stored;
   if (saved.presetId && PRESETS.some((p) => p.id === saved.presetId)) presetSel.value = saved.presetId;
   $<HTMLTextAreaElement>('system').value = saved.system || DEFAULT_SYSTEM;
   $<HTMLTextAreaElement>('glossary').value = saved.glossary ?? '';

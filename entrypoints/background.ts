@@ -5,6 +5,7 @@ import { isJobRequest, JOB_STATE_KEY, type JobRequest, type JobStateMsg } from '
 import type { OffscreenMsg, PopupMsg, Reply, VideoTimeMsg } from '../lib/messages';
 import type { OverlayCuesMsg, OverlayReply } from '../lib/overlay-protocol';
 import { pagePin, pageScan, pageScanStop } from '../lib/page-scan';
+import { pickRegion } from '../lib/region-picker';
 import { createScanDriver, ensureOffscreen, toOffscreen } from '../lib/scan-driver';
 import { createStore } from '../lib/store';
 import { translateCues } from '../lib/translate';
@@ -148,6 +149,10 @@ async function handle(msg: PopupMsg): Promise<Reply> {
 export default defineBackground(() => {
   // A worker restarted mid-run picks up where the session state says it was.
   void job.resume();
+  // Keyboard shortcut (manifest `commands`): pick the subtitle region on the tab it was pressed in.
+  browser.commands.onCommand.addListener((command, tab) => {
+    if (command === 'pick-region' && tab?.id !== undefined) void pickRegion(tab.id);
+  });
   browser.runtime.onMessage.addListener((msg: PopupMsg | VideoTimeMsg | JobRequest, _sender, sendResponse) => {
     if (msg?.to !== 'bg') return;
     if (msg.type === 'vt') {

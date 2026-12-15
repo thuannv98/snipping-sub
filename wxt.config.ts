@@ -24,5 +24,12 @@ export default defineConfig({
       extension_pages: "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'",
     },
     action: { default_title: 'Dịch phụ đề hardsub' },
+    // Start picking the subtitle region on the active tab. Invoking a command grants activeTab for that tab.
+    commands: {
+      'pick-region': {
+        suggested_key: { default: 'Alt+Shift+R' },
+        description: '__MSG_commandPickRegion__',
+      },
+    },
   },
 });
