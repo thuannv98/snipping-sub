@@ -3,6 +3,7 @@ import { PaddleOcrService, isWebGpuAvailable } from 'ppu-paddle-ocr/web';
 import { browser } from 'wxt/browser';
 import { refineByBand, withBandPosition, type BandReading } from '../../lib/band';
 import { CaptionBuilder, readingText } from '../../lib/captions';
+import { denoiseCaptions } from '../../lib/denoise';
 import {
   type OffscreenMsg,
   type Reply,
@@ -216,7 +217,7 @@ const scan = {
   frames: 0,
   /** Lines merged while scanning (first pass, watermark filter only). */
   lines: new CaptionBuilder(),
-  /** Final lines, set when the OCR queue is drained. */
+  /** Final lines (band and noise filters applied), set when the OCR queue is drained. */
   captions: [] as ScanCaption[],
   lastSnapGray: null as Uint8Array | null,
   prevTickGray: null as Uint8Array | null,
@@ -296,6 +297,10 @@ async function scanOcrLoop(): Promise<void> {
       `Band filter: subtitle band at ${(band.centre * 100).toFixed(0)}% of region height, tolerance ${(band.tolerance * 100).toFixed(0)}%, dropped ${scan.droppedByBand} segments outside the band`,
     );
   }
+  // Drop the noise only visible on the whole list: lines broken by a missed frame, stray characters read once.
+  const before = scan.captions.length;
+  scan.captions = denoiseCaptions(scan.captions);
+  log(`Noise filter: ${before} lines in, ${scan.captions.length} out`);
   const wallEnd = performance.now();
   const videoSeconds = Math.max(0, scan.videoEnd - scan.videoStart);
   const scanWall = (scan.wallScanEnd - scan.wallStart) / 1000;

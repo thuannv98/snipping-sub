@@ -56,13 +56,36 @@ export function sameCaption(a: string, b: string): boolean {
   return diff <= 1;
 }
 
+/** Whether `short` is what is left of `long` after deleting some of its characters (a subsequence). */
+export function isSubsequence(short: string, long: string): boolean {
+  let i = 0;
+  for (let j = 0; j < long.length && i < short.length; j++) if (long[j] === short[i]) i++;
+  return i === short.length;
+}
+
+/**
+ * The text of a line from the votes of its readings. OCR often wobbles by a character or two between frames, so the
+ * most frequent reading wins. On a tie, a shorter reading wins over a longer one when deleting characters from the
+ * longer one gives exactly the shorter one: OCR inserts stray characters (拦住她 read as 拦佳住她). Other ties go to
+ * the reading seen first.
+ */
+export function voteText(votes: ReadonlyMap<string, number>): string {
+  let best: string | null = null;
+  let bestCount = 0;
+  for (const [text, count] of votes) {
+    if (best === null || count > bestCount) [best, bestCount] = [text, count];
+    else if (count === bestCount && text.length < best.length && isSubsequence(text, best)) best = text;
+  }
+  if (best === null) throw new Error('voteText: no readings');
+  return best;
+}
+
 /** Close the open line at video time `at`, if any, and keep it unless it is noise. */
 export function closeCaption(state: CaptionState, at: number): void {
   const c = state.current;
   if (!c) return;
   c.end = at;
-  // Use the most frequent reading as the line's text: OCR often wobbles by a character or two between frames.
-  c.text = [...c.votes.entries()].sort((a, b) => b[1] - a[1])[0]![0];
+  c.text = voteText(c.votes);
   state.current = null;
   // A single character seen for under 0.4 seconds is noise (scene detail read as text), not dialogue.
   if (c.text.length <= NOISE_MAX_CHARS && c.end - c.start < NOISE_MAX_SECONDS) return;

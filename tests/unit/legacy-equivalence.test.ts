@@ -13,6 +13,11 @@ import { syntheticReadings, type SyntheticReading } from '../support/synthetic-r
  * (closeCaption, sameCaption, feedReading and refineByBand from entrypoints/offscreen/main.ts at d596d6e, and the
  * matching in describeScan from entrypoints/popup/main.ts), run on the same synthetic readings. Captions are stored
  * as a hash of their JSON to keep the files small; counts and band values are kept in clear for debugging.
+ *
+ * A-09 changed one rule on purpose: on a vote tie, a shorter reading wins when it is the longer one with characters
+ * deleted (voteText in lib/captions.ts). That changed the text of some captions in 14 scan cases, so their caption
+ * hashes were regenerated. Counts, band values and segments dropped by the band did not change, nor did the recall
+ * cases. The A-09 noise filter (lib/denoise.ts) is a separate step and is not applied here.
  */
 
 interface ScanCase {
@@ -45,7 +50,7 @@ const golden = <T>(name: string): T =>
   JSON.parse(readFileSync(new URL(`./golden/${name}`, import.meta.url), 'utf8')) as T;
 const hash = (x: unknown) => createHash('sha256').update(JSON.stringify(x)).digest('hex').slice(0, 16);
 
-/** Same steps as scanOcrLoop in entrypoints/offscreen/main.ts, without OCR. */
+/** Same steps as scanOcrLoop in entrypoints/offscreen/main.ts, without OCR and without the noise filter. */
 function runScan(readings: SyntheticReading[], videoEnd: number, dropWatermark: boolean) {
   const lines = new CaptionBuilder();
   const watermark = new WatermarkFilter();

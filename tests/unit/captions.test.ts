@@ -6,9 +6,11 @@ import {
   closeCaption,
   emptyCaptionState,
   feedReading,
+  isSubsequence,
   readingText,
   readingsToCues,
   sameCaption,
+  voteText,
 } from '../../lib/captions';
 import { similarity } from '../../lib/similarity';
 
@@ -80,12 +82,44 @@ describe('feedReading and closeCaption', () => {
     expect(s.captions[0]).toMatchObject({ text: '拦住她', reads: 3 });
   });
 
-  it('on a tie keeps the reading seen first', () => {
+  it('on a tie between readings of the same length keeps the reading seen first', () => {
     const s = emptyCaptionState();
     feedReading(s, '拦佳她', 0);
     feedReading(s, '拦住她', 0.1);
     closeCaption(s, 0.5);
     expect(s.captions[0]!.text).toBe('拦佳她');
+  });
+
+  // A-09: OCR inserted a character (拦住她 read as 拦佳住她). The fixtures only keep the voted text, so these
+  // readings are hand-built.
+  it('three readings 拦住她, 拦佳住她, 拦住她 give 拦住她', () => {
+    const s = emptyCaptionState();
+    feedReading(s, '拦住她', 0);
+    feedReading(s, '拦佳住她', 0.1);
+    feedReading(s, '拦住她', 0.2);
+    closeCaption(s, 0.5);
+    expect(s.captions).toEqual([{ start: 0, end: 0.5, text: '拦住她', reads: 3 }]);
+  });
+
+  it('one reading 拦住她 and one 拦佳住她 give 拦住她, in either order', () => {
+    expect(
+      buildCaptions(
+        [
+          { vt: 0, text: '拦住她' },
+          { vt: 0.1, text: '拦佳住她' },
+        ],
+        0.5,
+      )[0]!.text,
+    ).toBe('拦住她');
+    expect(
+      buildCaptions(
+        [
+          { vt: 0, text: '拦佳住她' },
+          { vt: 0.1, text: '拦住她' },
+        ],
+        0.5,
+      )[0]!.text,
+    ).toBe('拦住她');
   });
 
   it('compares new readings with the first reading of the line, not with the latest one', () => {
@@ -168,18 +202,75 @@ describe('CaptionBuilder, buildCaptions, readingsToCues', () => {
     expect(b.close(3.6).map((c) => c.text)).toEqual(['里面办喜事', '你送我进去']);
   });
 
+  // 你送我进去 and 你送我进 are read once each: a tie, and deleting a character from the longer reading gives the
+  // shorter one, so the A-09 vote rule picks the shorter. Here that is the truncated mid-fade reading.
   it('turns a stream of readings into lines', () => {
     expect(buildCaptions(readings, 5)).toEqual([
       { start: 1.2, end: 2.0, text: '里面办喜事', reads: 2 },
-      { start: 2.0, end: 3.6, text: '你送我进去', reads: 2 },
+      { start: 2.0, end: 3.6, text: '你送我进', reads: 2 },
     ]);
   });
 
   it('turns a stream of readings into cues of the shared data contract', () => {
     expect(readingsToCues(readings, 5)).toEqual([
       { start: 1.2, end: 2.0, source: '里面办喜事' },
-      { start: 2.0, end: 3.6, source: '你送我进去' },
+      { start: 2.0, end: 3.6, source: '你送我进' },
     ]);
     expect(captionsToCues([])).toEqual([]);
+  });
+});
+
+describe('voteText', () => {
+  it('takes the most frequent reading, longer or shorter', () => {
+    expect(
+      voteText(
+        new Map([
+          ['拦住她', 1],
+          ['拦佳住她', 2],
+        ]),
+      ),
+    ).toBe('拦佳住她');
+    expect(
+      voteText(
+        new Map([
+          ['拦佳住她', 1],
+          ['拦住她', 2],
+        ]),
+      ),
+    ).toBe('拦住她');
+  });
+
+  it('on a tie takes the shorter reading only when it is the longer one with characters deleted', () => {
+    expect(
+      voteText(
+        new Map([
+          ['拦佳住她', 1],
+          ['拦住她', 1],
+        ]),
+      ),
+    ).toBe('拦住她');
+    // 没事 is not 拦佳住她 minus some characters: keep the reading seen first.
+    expect(
+      voteText(
+        new Map([
+          ['拦佳住她', 1],
+          ['没事', 1],
+        ]),
+      ),
+    ).toBe('拦佳住她');
+  });
+
+  it('throws on an empty vote', () => {
+    expect(() => voteText(new Map())).toThrow();
+  });
+});
+
+describe('isSubsequence', () => {
+  it('is true when deleting characters from the longer string gives the shorter one', () => {
+    expect(isSubsequence('拦住她', '拦佳住她')).toBe(true);
+    expect(isSubsequence('', '拦住她')).toBe(true);
+    expect(isSubsequence('拦住她', '拦住她')).toBe(true);
+    expect(isSubsequence('住拦她', '拦佳住她')).toBe(false);
+    expect(isSubsequence('拦住她', '拦住')).toBe(false);
   });
 });
