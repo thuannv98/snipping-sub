@@ -1,0 +1,129 @@
+# Bàn giao: extension dịch phụ đề hardsub
+
+Tài liệu này dành cho agent hoặc người nhận việc mà chưa từng thấy cuộc trao đổi trước đó. Đọc theo thứ tự: tệp này, rồi `docs/SPEC.md`, rồi `docs/ISSUES.md`.
+
+## Sản phẩm trong một đoạn
+
+Extension Chrome (Manifest V3, WXT, TypeScript) dịch phụ đề in cứng trên video sang tiếng Việt. Cách làm: tua nhanh video để quét, OCR toàn bộ phụ đề kèm mốc thời gian, dịch cả tập bằng mô hình ngôn ngữ trong vài lần gọi, rồi hiện bản dịch theo đồng hồ video. Mỗi người dùng tự nhập API key. Không có máy chủ.
+
+## Trạng thái mã nguồn
+
+Thư mục này là bản thử M0 (phiên bản 0.3.7). Nó chứng minh được từng khâu nhưng chưa phải sản phẩm.
+
+| Phần | Tệp | Trạng thái |
+| --- | --- | --- |
+| Chụp tab, OCR, gộp câu, lọc dải phụ đề | `entrypoints/offscreen/main.ts` | Chạy được trên Douyin. Logic nằm lẫn với mã chụp hình, chưa có test |
+| Chọn thẻ video, tua nhanh, khoá tốc độ, tự hạ tốc, phát hiện đoạn mất hình | `entrypoints/background.ts` (`pageScan`, `pagePin`, `pageScanStop`) | Chạy được trên Douyin. Có test trên trang giả lập |
+| Gọi mô hình (Gemini, Anthropic, tương thích OpenAI), dịch cả lô, kiểm tra đầu ra | `lib/llm.ts` | Chạy được, chỉ mới gọi từ trang thử |
+| Trang thử dịch | `entrypoints/bench/` | Công cụ đo, không phải tính năng |
+| Popup | `entrypoints/popup/` | Giao diện đo đạc, sẽ viết lại |
+| Lớp phủ bản dịch trên trang | chưa có | Việc chính của M1 |
+| Lưu kết quả theo video | chưa có | M1 |
+| Chế độ thời gian thực và Translator API của Chrome | rải trong `offscreen/main.ts`, `lib/messages.ts`, popup | Đã loại khỏi sản phẩm, cần gỡ |
+
+## Chạy
+
+```
+npm install        # postinstall chép các tệp WASM của onnxruntime vào public/ort
+npm run dev        # hoặc: npm run build, rồi nạp .output/chrome-mv3 ở chrome://extensions
+npm run typecheck
+```
+
+`public/ort` (khoảng 88 MB) được sinh ra lúc cài, không đưa vào git.
+
+## Những gì đã đo được
+
+Chi tiết ở mục "Kết quả đo đến nay" của `docs/SPEC.md`. Dữ liệu gốc nằm trong `fixtures/`:
+
+- `scan-0.3.7-4x-8x-16x.txt`: ba lượt quét cùng một đoạn 180 giây. Lượt 4x (55 câu) là mốc đúng.
+- `scan-0.3.6-1x-4x-8x-16x.txt`: bản trước, có lượt 1x. Lượt 8x và 16x trong tệp này bị mất khối vì video khựng, dùng làm ca xấu.
+- `batch-translate-55-lines.txt`: kết quả dịch cả lô 55 câu. Lưu ý cột "Gốc" lẫn cả mốc thời gian, đó là lỗi của nút chuyển dữ liệu.
+
+Mọi số đo là một hoặc hai tập phim trên một máy (MacBook M5 Pro). Đừng coi là đã kiểm chứng rộng.
+
+## Điều agent không tự kiểm được
+
+Sandbox thường không có: quyền chụp tab thật, WebGPU, mạng tới Hugging Face (nơi tải mô hình OCR), API thật của nhà cung cấp, và trang Douyin. Vì vậy:
+
+- Việc nào chỉ kiểm được trên Douyin thật thì ghi rõ là **chờ người kiểm**, không tự đánh dấu xong.
+- Không viết "đã chạy trên Douyin" nếu chưa chạy.
+- Thử được gì thì thử: logic thuần bằng unit test, kịch bản trang bằng Playwright với trang giả lập, lời gọi mô hình bằng máy chủ giả.
+
+`spike-tests/` chứa các kịch bản thử đã dùng ở M0. Chúng có đường dẫn tuyệt đối của máy cũ và cần sửa lại trước khi chạy:
+
+- `page-test.mjs`, `slow-test.mjs`: thử `pageScan` và `pagePin` trên trang giả lập (video nhiều thẻ, trang tự đặt lại tốc độ, máy chủ tải chậm). Chúng nhập `pagefn.ts`, là bản sao của ba hàm trang cắt ra từ `background.ts` với từ khoá `export`.
+- `mock.mjs`, `bench-test.mjs`: máy chủ giả cho ba kiểu API và kịch bản thử trang dịch.
+- `smoke.mjs`: nạp extension đã build vào Chrome không giao diện, kiểm service worker, offscreen document và CSP.
+
+## Quy tắc không được phá
+
+1. **API key** chỉ nằm trong `chrome.storage.local`. Không ghi vào log, không đưa vào thông báo lỗi, không đồng bộ, không gửi đi đâu ngoài nhà cung cấp mà người dùng chọn.
+2. **Chỉ dùng API chính thức.** Không gọi các lệnh riêng của trang chat (gemini.google.com và tương tự), không dùng phiên đăng nhập của người dùng.
+3. **Không tải mã từ ngoài.** Manifest V3 cấm, và CSP hiện tại chỉ cho `'self'` và `'wasm-unsafe-eval'`.
+4. **Thứ duy nhất rời khỏi máy** là chữ phụ đề gửi tới nhà cung cấp dịch. Không gửi hình, không gửi địa chỉ trang.
+5. **Không xin thêm quyền** nếu việc đang làm không cần. Mỗi quyền mới phải nêu lý do trong PR.
+6. **Giữ dòng chẩn đoán của lượt quét** (lý do dừng, tốc độ thật, số lần chờ tải, đoạn mất hình). Đó là cách duy nhất biết Douyin đổi trình phát.
+7. **Trả video về như cũ** sau khi quét hoặc khi dừng: vị trí, tốc độ, tiếng, và gỡ khoá tốc độ.
+
+## Bẫy đã gặp
+
+- Popup đóng là mọi mã trong popup chết. Việc dài phải nằm ở service worker hoặc offscreen document.
+- Mã luồng của `tabCapture` chỉ xin được ngay sau cú bấm của người dùng và hết hạn sau vài giây.
+- Chụp tab làm tab mất tiếng, phải nối tiếng lại qua `AudioContext`.
+- Douyin có nhiều thẻ `<video>` (video tải sẵn). Chọn thẻ nằm dưới vùng phụ đề, không chọn thẻ đầu tiên.
+- Douyin tự đặt `playbackRate` về 1. Phải chặn trong thế giới JavaScript của trang (`world: 'MAIN'`).
+- Tua nhanh hơn tốc độ tải làm trình phát khựng và mất hình cả khối. Tool đã tự hạ tốc theo vùng đệm.
+- Luồng chụp tab mặc định có thể là 4K. Phải giới hạn 1080p và thu ảnh OCR về tối đa 1280 điểm ảnh chiều ngang.
+- Không chờ hình đứng yên khi quét: chụp mọi khung khác khung trước, để bỏ phiếu giữa các lần đọc lo phần còn lại.
+- `lib/llm.ts`: tên mô hình và giá trong `PRESETS` lấy từ trang tổng hợp, chưa đối chiếu trang chính thức. Kiểm lại trước khi hiện giá cho người dùng.
+
+## Hợp đồng dữ liệu dùng chung
+
+Các việc ở M1 chạy song song được là nhờ cùng bám một bộ kiểu. Việc A-01 tạo `lib/types.ts` đúng như dưới đây. Muốn đổi thì đổi trong một PR riêng và báo các việc đang mở.
+
+```ts
+/** Một câu phụ đề. Thời gian tính bằng giây theo đồng hồ của video (currentTime). */
+export interface Cue {
+  start: number;
+  end: number;
+  source: string;       // chữ gốc do OCR đọc
+  text?: string;        // bản dịch, chưa có khi mới quét xong
+}
+
+/** Vùng phụ đề, tính theo tỉ lệ 0..1 của khung thẻ video (không phải của cửa sổ). */
+export interface RegionFrac { x: number; y: number; w: number; h: number }
+
+export interface Episode {
+  key: string;                    // sinh từ địa chỉ video, xem A-03
+  url: string;
+  site: string;                   // origin, ví dụ https://www.douyin.com
+  scannedAt: number;              // ms
+  videoSeconds: number;           // quãng video đã quét
+  scanRate: number;               // tốc độ thật đo được
+  holes: Array<[number, number]>; // các đoạn không được vẽ lên màn hình
+  cues: Cue[];
+  translation?: { provider: string; model: string; at: number; complete: boolean };
+}
+
+export type JobPhase = 'idle' | 'scanning' | 'translating' | 'ready' | 'error';
+
+export interface JobState {
+  phase: JobPhase;
+  tabId?: number;
+  episodeKey?: string;
+  progress: number;               // 0..1 trong giai đoạn hiện tại
+  error?: { code: string; message: string };
+}
+
+export interface Settings {
+  provider: 'gemini' | 'anthropic' | 'openai-compatible';
+  model: string;
+  baseUrl?: string;
+  scanRate: 4 | 8;                // mặc định 8
+  sourceLang: 'zh-Hans' | 'en';
+  targetLang: 'vi';
+  cueLeadSeconds: number;         // hiện sớm hơn mốc quét, mặc định 0.2
+}
+```
+
+Bản thử hiện lưu vùng phụ đề theo phần trăm của khung chụp tab. M1 đổi sang tỉ lệ của thẻ video, nên nơi cắt ảnh trong offscreen cần quy đổi qua vị trí của thẻ video trong cửa sổ.
