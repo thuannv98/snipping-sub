@@ -248,6 +248,7 @@ Rules:
 - Use the context to choose natural Vietnamese forms of address (ông, bà, anh, cô, tôi, tao, mày...) and keep them consistent across lines.
 - Render personal names in their Sino-Vietnamese (Hán-Việt) reading and keep them consistent. Follow the name glossary if there is one.
 - Translate idioms by meaning, not word by word. Keep dialogue short and natural, the way Vietnamese people speak.
+- Write in Vietnamese word order, not Chinese word order: describing words come after the noun they describe, and each line should sound like something a Vietnamese speaker would say. Do not carry the Chinese over word for word as Sino-Vietnamese (Hán-Việt) words. Prefer everyday Vietnamese words, and keep a Hán-Việt term only when it is the established term of the genre that Vietnamese viewers already know, or when no everyday word fits.
 - The text was read by OCR and may have one or two characters wrong. Work out the right characters from the context.
 - Ignore watermarks and text that is not dialogue (channel names, "抖音原创" and the like). If the whole line is only that, return a single hyphen: -`;
 
@@ -288,6 +289,7 @@ How to answer:
 - Read everything before you translate, so you can choose natural Vietnamese forms of address (ông, bà, anh, cô, tôi, tao, mày...) and keep them consistent for each character.
 - Render personal names in their Sino-Vietnamese (Hán-Việt) reading, translate each title one way only, and keep both consistent throughout. Follow the name glossary if there is one.
 - Translate idioms by meaning, not word by word. Keep dialogue short and natural, the way Vietnamese people speak.
+- Write in Vietnamese word order, not Chinese word order: describing words come after the noun they describe, and each line should sound like something a Vietnamese speaker would say. Do not carry the Chinese over word for word as Sino-Vietnamese (Hán-Việt) words. Prefer everyday Vietnamese words, and keep a Hán-Việt term only when it is the established term of the genre that Vietnamese viewers already know, or when no everyday word fits.
 - The text was read from the video by OCR. Characters may be misread, and the same line may appear twice with small differences. Translate a repeated line exactly like the line before it.
 - Subtitles sometimes replace a sensitive word with a homophone, a look-alike character, pinyin or a symbol to get past censorship. When a character makes no sense taken literally, work out which word it stands for, and translate the meaning that fits the context rather than the literal character.
 - Drop watermarks and text that is not dialogue (channel names, account names with @, content warnings, ads). If a line still has dialogue, translate only the dialogue. If a line has nothing else, return "number. -".
