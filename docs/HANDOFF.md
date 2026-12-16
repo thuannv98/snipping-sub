@@ -19,12 +19,17 @@ Mã M1 (phiên bản 0.4.0) nằm trên nhánh `dev_m1`. Mọi khâu đã nối 
 | Dịch cả lô, xử lý lỗi key và hạn mức | `lib/translate.ts`, `lib/llm.ts` | Chạy được với API thật. Chất lượng câu chữ còn cần cải thiện |
 | Lưu kết quả theo video, cài đặt, key | `lib/store.ts` | Có test |
 | Chọn vùng phụ đề trên trang | `entrypoints/region.content/`, `lib/region-picker.ts` | Chạy được trên Douyin |
-| Lớp phủ bản dịch | `entrypoints/overlay.content/`, `lib/overlay.ts` | Hiện được, nhưng mốc thời gian lệch (ra trễ, tắt sớm) |
+| Lớp phủ bản dịch | `entrypoints/overlay.content/`, `lib/overlay.ts` | Hiện được. Lệch nhịp sau phút 4:30 ở lần chạy đầu, đã sửa nguyên nhân, chờ người kiểm |
 | Popup và cài đặt | `entrypoints/popup/` | Viết lại cho người dùng |
 | Trang thử dịch | `entrypoints/bench/` | Công cụ dev, giữ tiếng Việt |
 | Chế độ thời gian thực, Translator API của Chrome, popup đo đạc | | Đã gỡ |
 
-Đang mở sau lần chạy đầu trên Douyin: mốc thời gian của lớp phủ lệch so với phụ đề gốc, một số câu bị sót (đã sửa một nguyên nhân: luật bỏ câu một chữ chỉ đọc một lần), câu dịch còn nặng Hán Việt và chưa trôi chảy.
+Sau lần chạy đầu trên Douyin (chờ người kiểm lại):
+
+- Lớp phủ lệch nhịp từ khoảng phút 4:30: mô hình dịch trả bản dịch lệch một số thứ tự, vì giữa các câu thật có nhiều câu chỉ chứa watermark (`人推荐>`). Nguyên nhân: bộ lọc dải phụ đề dựng lại câu từ dữ liệu chưa lọc watermark. Đã sửa.
+- Câu một chữ (`好`) bị sót: luật bỏ câu một chữ chỉ đọc một lần đã gỡ. Có thể còn sót nếu chữ quá nhỏ so với vùng nên không kích hoạt chụp khung.
+- Câu dịch nặng Hán Việt: câu lệnh đã dặn dùng trật tự từ tiếng Việt. Người dùng thấy ổn.
+- Chưa có nút quét lại một tập đã lưu.
 
 ## Chạy
 
