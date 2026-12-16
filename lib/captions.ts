@@ -64,17 +64,34 @@ export function isSubsequence(short: string, long: string): boolean {
 }
 
 /**
- * The text of a line from the votes of its readings. OCR often wobbles by a character or two between frames, so the
- * most frequent reading wins. On a tie, a shorter reading wins over a longer one when deleting characters from the
- * longer one gives exactly the shorter one: OCR inserts stray characters (拦住她 read as 拦佳住她). Other ties go to
- * the reading seen first.
+ * Whether `long` is `short` with characters inserted only in the middle: same first and last character, the rest of
+ * `short` a subsequence of the rest of `long`.
  */
+export function insertedInMiddle(short: string, long: string): boolean {
+  if (short.length < 2 || short.length >= long.length) return false;
+  if (short[0] !== long[0] || short.at(-1) !== long.at(-1)) return false;
+  return isSubsequence(short.slice(1, -1), long.slice(1, -1));
+}
+
+/**
+ * Which of two readings with the same vote count to keep. When one is the other with characters inserted only in the
+ * middle, the shorter wins: OCR inserts stray characters (拦住她 read as 拦佳住她). When the longer one has extra
+ * characters at the start or end, it wins: the shorter is a frame caught while the line faded in or out (别只押 for
+ * 别只押我). Other ties go to `first`, the reading seen first.
+ */
+function breakTie(first: string, other: string): string {
+  const [short, long] = first.length <= other.length ? [first, other] : [other, first];
+  if (short.length === long.length || !isSubsequence(short, long)) return first;
+  return insertedInMiddle(short, long) ? short : long;
+}
+
+/** The text of a line from the votes of its readings: the most frequent reading wins, ties go to `breakTie`. */
 export function voteText(votes: ReadonlyMap<string, number>): string {
   let best: string | null = null;
   let bestCount = 0;
   for (const [text, count] of votes) {
     if (best === null || count > bestCount) [best, bestCount] = [text, count];
-    else if (count === bestCount && text.length < best.length && isSubsequence(text, best)) best = text;
+    else if (count === bestCount) best = breakTie(best, text);
   }
   if (best === null) throw new Error('voteText: no readings');
   return best;

@@ -202,19 +202,19 @@ describe('CaptionBuilder, buildCaptions, readingsToCues', () => {
     expect(b.close(3.6).map((c) => c.text)).toEqual(['里面办喜事', '你送我进去']);
   });
 
-  // 你送我进去 and 你送我进 are read once each: a tie, and deleting a character from the longer reading gives the
-  // shorter one, so the A-09 vote rule picks the shorter. Here that is the truncated mid-fade reading.
+  // 你送我进去 and 你送我进 are read once each: a tie. The shorter one lacks the last character (a mid-fade
+  // reading), so the longer one wins.
   it('turns a stream of readings into lines', () => {
     expect(buildCaptions(readings, 5)).toEqual([
       { start: 1.2, end: 2.0, text: '里面办喜事', reads: 2 },
-      { start: 2.0, end: 3.6, text: '你送我进', reads: 2 },
+      { start: 2.0, end: 3.6, text: '你送我进去', reads: 2 },
     ]);
   });
 
   it('turns a stream of readings into cues of the shared data contract', () => {
     expect(readingsToCues(readings, 5)).toEqual([
       { start: 1.2, end: 2.0, source: '里面办喜事' },
-      { start: 2.0, end: 3.6, source: '你送我进' },
+      { start: 2.0, end: 3.6, source: '你送我进去' },
     ]);
     expect(captionsToCues([])).toEqual([]);
   });
@@ -235,6 +235,26 @@ describe('voteText', () => {
         new Map([
           ['拦佳住她', 1],
           ['拦住她', 2],
+        ]),
+      ),
+    ).toBe('拦住她');
+  });
+
+  it('on a tie keeps the longer reading when the shorter lacks characters at the start or end', () => {
+    for (const order of [
+      ['别只押我', '别只押'],
+      ['别只押', '别只押我'],
+      ['只押我', '别只押我'],
+    ])
+      expect(voteText(new Map(order.map((t) => [t, 1]))), order.join(' / ')).toBe(order.find((t) => t.length === 4));
+  });
+
+  it('on a tie takes the shorter reading when the longer has characters inserted in the middle', () => {
+    expect(
+      voteText(
+        new Map([
+          ['拦住她', 1],
+          ['拦佳住她', 1],
         ]),
       ),
     ).toBe('拦住她');

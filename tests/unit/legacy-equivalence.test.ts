@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
-import { describe, expect, it } from 'vitest';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { afterAll, describe, expect, it } from 'vitest';
 import { refineByBand } from '../../lib/band';
 import { CaptionBuilder, readingText } from '../../lib/captions';
 import { compareToBaseline } from '../../lib/recall';
@@ -18,6 +18,12 @@ import { syntheticReadings, type SyntheticReading } from '../support/synthetic-r
  * deleted (voteText in lib/captions.ts). That changed the text of some captions in 14 scan cases, so their caption
  * hashes were regenerated. Counts, band values and segments dropped by the band did not change, nor did the recall
  * cases. The A-09 noise filter (lib/denoise.ts) is a separate step and is not applied here.
+ *
+ * After the first Douyin run, the vote tie rule was narrowed (the shorter reading wins
+ * only when the longer has characters inserted in the middle). Text changed in some scan cases, so their hashes were
+ * regenerated; counts did not change.
+ *
+ * To regenerate after another deliberate change: UPDATE_GOLDEN=1 npx vitest run tests/unit/legacy-equivalence.test.ts
  */
 
 interface ScanCase {
@@ -65,6 +71,11 @@ function runScan(readings: SyntheticReading[], videoEnd: number, dropWatermark: 
 
 describe('same output as the pre-A-02 code', () => {
   const cases = golden<ScanCase[]>('legacy-scan.json');
+  const update = !!process.env.UPDATE_GOLDEN;
+  afterAll(() => {
+    if (update)
+      writeFileSync(new URL('./golden/legacy-scan.json', import.meta.url), JSON.stringify(cases, null, 2) + '\n');
+  });
 
   it.each(cases.map((c) => [JSON.stringify(c.input), c] as const))('scan %s', (_name, c) => {
     const { file, rate, firstCaptions, ...p } = c.input;
@@ -72,6 +83,18 @@ describe('same output as the pre-A-02 code', () => {
     const readings = syntheticReadings(firstCaptions ? run.captions.slice(0, firstCaptions) : run.captions, p);
     const videoEnd = firstCaptions ? readings[readings.length - 1]!.vt : readings[readings.length - 1]!.vt + 0.05;
     const out = runScan(readings, videoEnd, p.dropWatermark);
+    if (update) {
+      const counts = [c.firstPass.count, c.final.count];
+      c.firstPass = { count: out.firstPass.length, sha: hash(out.firstPass) };
+      c.final = { count: out.captions.length, sha: hash(out.captions) };
+      c.droppedByBand = out.dropped;
+      c.band = out.band && { centre: out.band.centre, tol: out.band.tolerance };
+      if (c.full) c.full = out.captions;
+      // Counts are reported, not silently rewritten: a change in count is worth a look.
+      if (counts[0] !== c.firstPass.count || counts[1] !== c.final.count)
+        console.warn(`count changed for ${_name}: ${counts.join('/')} -> ${c.firstPass.count}/${c.final.count}`);
+      return;
+    }
     expect({ count: out.firstPass.length, sha: hash(out.firstPass) }).toEqual(c.firstPass);
     expect({ count: out.captions.length, sha: hash(out.captions) }).toEqual(c.final);
     expect(out.dropped).toBe(c.droppedByBand);
