@@ -106,7 +106,15 @@ export function planStart(
 ): 'ready' | 'translating' | 'scanning' {
   if (mode === 'rescan' || !episode || !episode.cues.length) return 'scanning';
   if (mode === 'retranslate') return 'translating';
-  return episode.translation?.complete ? 'ready' : 'translating';
+  return isFullyTranslated(episode) ? 'ready' : 'translating';
+}
+
+/**
+ * Every cue has a text ('' for a line that is not dialogue). Episodes saved by earlier versions were marked complete
+ * even with lines missing, so the cues are checked too. Pure.
+ */
+export function isFullyTranslated(episode: Episode): boolean {
+  return !!episode.translation?.complete && episode.cues.every((c) => c.text !== undefined);
 }
 
 /** The episode with its translation dropped, scanned cues kept. Pure. */
@@ -230,8 +238,10 @@ export function createJob(deps: JobDeps): Job {
       saving = saving.catch(() => {}).then(() => deps.store.putEpisode(snapshot));
       return saving;
     };
+    // Only cues without text are sent: a fresh scan and a retranslate have none, an unfinished run keeps what it has.
     const result = await deps.translate(base.cues, settings, {
       apiKey,
+      keepTranslated: true,
       signal: r.ctrl.signal,
       onProgress: (done, total, cues) => {
         void save(cues, false).catch(() => {});
@@ -242,8 +252,10 @@ export function createJob(deps: JobDeps): Job {
     await saving.catch(() => {});
     check(r);
     if (result.failure) throw new JobError(result.failure.code, result.failure.message);
-    // Complete means the run went through. Lines the model never made usable keep text undefined (result.errors).
-    await save(result.cues, true);
+    // Complete means every line has a usable text. Lines the model never answered or answered badly (result.errors)
+    // leave it incomplete, so the next start ("Continue translating") sends just those lines again. The overlay still
+    // shows the lines that have text.
+    await save(result.cues, result.errors.length === 0);
     check(r);
     return latest;
   }

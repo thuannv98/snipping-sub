@@ -47,6 +47,9 @@ export const JOB_STATE_KEY = 'job';
  */
 export const SCAN_DIAG_KEY = 'scanDiag';
 
+/** `chrome.storage.local` item holding the diagnostic line of the latest translation run (`TranslateResult.diag`). */
+export const TRANSLATE_DIAG_KEY = 'translateDiag';
+
 /**
  * `JobState.error.code` values. Show users text keyed on the code; `error.message` is an English developer note.
  *

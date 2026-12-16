@@ -4,13 +4,19 @@
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fromLlmProvider, toLlmProvider, translateCues, type TranslateOptions } from '../../lib/translate';
+import {
+  fromLlmProvider,
+  REPAIR_MAX_LINES,
+  toLlmProvider,
+  translateCues,
+  type TranslateOptions,
+} from '../../lib/translate';
 import type { Cue, Settings } from '../../lib/types';
 
 const KEY = 'sk-test-SECRET-1234567890';
 
 type Seen = { url: string; headers: http.IncomingHttpHeaders; body: any; user: string };
-type Reply = { status: number; body: string } | { lines: string };
+type Reply = { status: number; body: string } | { lines: string; finish?: string };
 /** Decides the reply to the n-th request (0-based). Default: translate every numbered line. */
 let reply: (req: Seen, n: number) => Reply;
 let seen: Seen[];
@@ -29,24 +35,24 @@ function translateAll(user: string, skip: (n: number) => boolean = () => false):
 
 const d = (o: unknown) => `data: ${JSON.stringify(o)}\n\n`;
 
-function sse(url: string, text: string): string[] {
+function sse(url: string, text: string, finish?: string): string[] {
   // Split the text so each style streams it in two pieces.
   const [a, b] = [text.slice(0, 5), text.slice(5)];
   if (url.includes('streamGenerateContent'))
     return [
       d({ candidates: [{ content: { parts: [{ text: a }] } }] }),
-      d({ candidates: [{ content: { parts: [{ text: b }] }, finishReason: 'STOP' }], usageMetadata: {} }),
+      d({ candidates: [{ content: { parts: [{ text: b }] }, finishReason: finish ?? 'STOP' }], usageMetadata: {} }),
     ];
   if (url.endsWith('/messages'))
     return [
       `event: message_start\n` + d({ type: 'message_start', message: { usage: { input_tokens: 1 } } }),
       d({ type: 'content_block_delta', delta: { type: 'text_delta', text: a } }),
       d({ type: 'content_block_delta', delta: { type: 'text_delta', text: b } }),
-      d({ type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 1 } }),
+      d({ type: 'message_delta', delta: { stop_reason: finish ?? 'end_turn' }, usage: { output_tokens: 1 } }),
     ];
   return [
     d({ choices: [{ delta: { content: a } }] }),
-    d({ choices: [{ delta: { content: b }, finish_reason: 'stop' }] }),
+    d({ choices: [{ delta: { content: b }, finish_reason: finish ?? 'stop' }] }),
     'data: [DONE]\n\n',
   ];
 }
@@ -71,7 +77,7 @@ beforeAll(async () => {
         return res.end(r.body);
       }
       res.writeHead(200, { 'Content-Type': 'text/event-stream' });
-      for (const e of sse(req.url!, r.lines)) res.write(e);
+      for (const e of sse(req.url!, r.lines, r.finish)) res.write(e);
       res.end();
     });
   });
@@ -290,6 +296,69 @@ describe('translateCues', () => {
     await translateCues(makeCues(200), s, options());
     expect(seen).toHaveLength(2);
     expect(sleeps).toEqual([4500]);
+  });
+});
+
+/** Numbers of the lines a request asks to translate. */
+const asked = (user: string) => [...user.matchAll(/^(\d+)\. /gm)].map((m) => Number(m[1]));
+
+describe('replies cut short', () => {
+  it('sends the lines a cut-off reply left out again in halves, and notes why it stopped', async () => {
+    // Like a real run: the first reply stopped after 46 of 150 lines.
+    reply = (s, n) =>
+      n === 0 ? { ...translateAll(s.user, (k) => k > 46), finish: 'MAX_TOKENS' } : translateAll(s.user);
+    const r = await translateCues(makeCues(187), settings({ provider: 'gemini', model: 'fake' }), options());
+    expect(r.errors).toEqual([]);
+    expect(r.cues.every((c, k) => c.text === `V${k + 1}`)).toBe(true);
+    expect(asked(seen[1]!.user)).toEqual(Array.from({ length: 75 }, (_, k) => 47 + k));
+    expect(asked(seen[2]!.user)).toEqual(Array.from({ length: 29 }, (_, k) => 122 + k));
+    // The resent half carries the lines before it as context.
+    expect(seen[1]!.user).toContain('> 句子46 => V46');
+    expect(r.diag).toContain('1-150 ended MAX_TOKENS with 104 missing');
+    expect(r.diag).toContain('translated 187/187 lines');
+  });
+
+  it('treats a reply missing many lines as cut short even when it says it finished', async () => {
+    reply = (s, n) => (n === 0 ? translateAll(s.user, (k) => k > 40) : translateAll(s.user));
+    const r = await translateCues(makeCues(55), settings(), options());
+    expect(r.errors).toEqual([]);
+    expect(asked(seen[1]!.user)).toEqual(Array.from({ length: 15 }, (_, k) => 41 + k));
+    expect(r.diag).toContain('1-55 ended stop with 15 missing');
+  });
+
+  it('gives up on lines the model never answers: bounded splits, small repair calls, lines listed', async () => {
+    const refused = (k: number) => k >= 47 && k <= 150;
+    reply = (s) => ({ ...translateAll(s.user, refused), finish: 'OTHER' });
+    const r = await translateCues(makeCues(187), settings(), options());
+    expect(r.errors).toHaveLength(104);
+    expect(r.errors[0]).toEqual({ index: 46, reason: 'missing' });
+    expect(r.cues[45]!.text).toBe('V46');
+    expect(r.cues[150]!.text).toBe('V151');
+    // 1 batch, 2 halves, 4 quarters for the first 150; 1 for the rest; then repairs of at most 40 lines each.
+    const repairs = seen.slice(8);
+    expect(seen.length - repairs.length).toBe(8);
+    expect(repairs).toHaveLength(Math.ceil(104 / REPAIR_MAX_LINES));
+    for (const req of repairs) expect(asked(req.user).length).toBeLessThanOrEqual(REPAIR_MAX_LINES);
+    expect(r.diag).toContain('lines left without text: 104 (first at line 47)');
+  });
+
+  it('with keepTranslated, sends only the lines that have no text yet', async () => {
+    const cues = makeCues(20).map((c, k) => (k >= 5 && k < 9 ? c : { ...c, text: k === 0 ? '' : `old ${k}` }));
+    const r = await translateCues(cues, settings(), options({ keepTranslated: true }));
+    expect(seen).toHaveLength(1);
+    expect(asked(seen[0]!.user)).toEqual([6, 7, 8, 9]);
+    expect(r.cues.map((c) => c.text).slice(0, 10)).toEqual([
+      '',
+      'old 1',
+      'old 2',
+      'old 3',
+      'old 4',
+      'V6',
+      'V7',
+      'V8',
+      'V9',
+      'old 9',
+    ]);
   });
 });
 

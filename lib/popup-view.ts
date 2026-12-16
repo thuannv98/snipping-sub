@@ -1,6 +1,7 @@
 // What the popup shows for a given JobState (A-08). Pure functions, so most of the popup is tested without a DOM.
 // Everything returns i18n message keys; the popup turns them into text with t().
 
+import { isFullyTranslated } from './job';
 import type { JobErrorCode } from './job-protocol';
 import type { MessageKey } from './i18n';
 import { episodeKey } from './store';
@@ -18,7 +19,7 @@ export type SavedState = 'none' | 'scanned' | 'translated';
 /** Reads an episode from the store as a SavedState. */
 export function savedState(episode: Episode | undefined): SavedState {
   if (!episode?.cues.length) return 'none';
-  return episode.translation?.complete ? 'translated' : 'scanned';
+  return isFullyTranslated(episode) ? 'translated' : 'scanned';
 }
 
 /** Extra button shown under an error message. */

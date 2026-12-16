@@ -1,7 +1,13 @@
 import { defineBackground } from 'wxt/utils/define-background';
 import { browser } from 'wxt/browser';
 import { createJob, JobError, type Job } from '../lib/job';
-import { isJobRequest, JOB_STATE_KEY, type JobRequest, type JobStateMsg } from '../lib/job-protocol';
+import {
+  isJobRequest,
+  JOB_STATE_KEY,
+  TRANSLATE_DIAG_KEY,
+  type JobRequest,
+  type JobStateMsg,
+} from '../lib/job-protocol';
 import type { Reply, VideoTimeMsg } from '../lib/messages';
 import {
   isOverlayLookupMsg,
@@ -80,7 +86,12 @@ const job: Job = createJob({
   },
   scan: (req, hooks) => scanDriver.scan(req, hooks),
   cleanupScan: (tabId) => scanDriver.cleanup(tabId),
-  translate: translateCues,
+  translate: async (cues, settings, options) => {
+    const result = await translateCues(cues, settings, options);
+    // Shown under Diagnostics in the popup, next to the scan line.
+    await browser.storage.local.set({ [TRANSLATE_DIAG_KEY]: result.diag }).catch(() => {});
+    return result;
+  },
   showOverlay,
 });
 

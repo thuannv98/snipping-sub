@@ -3,6 +3,7 @@ import {
   createJob,
   JobError,
   mergeTranslations,
+  isFullyTranslated,
   planStart,
   type Job,
   type JobDeps,
@@ -61,7 +62,7 @@ interface Harness {
   states: JobState[];
   phases: () => string[];
   scans: ScanRequest[];
-  translations: Array<{ cues: readonly Cue[]; apiKey: string | undefined }>;
+  translations: Array<{ cues: readonly Cue[]; apiKey: string | undefined; keep?: boolean }>;
   overlays: Array<{ tabId: number; msg: OverlayCuesMsg }>;
   cleanups: number[];
   /** Replaceable behaviours. */
@@ -81,7 +82,7 @@ const okScan: ScanImpl = async (_req, hooks) => {
 const okTranslate: TranslateImpl = async (cues, _s, o) => {
   const out = translated(cues);
   o.onProgress?.(1, 1, out);
-  return { cues: out, errors: [], calls: 1 };
+  return { cues: out, errors: [], diag: '', calls: 1 };
 };
 
 function harness(): Harness {
@@ -93,7 +94,7 @@ function harness(): Harness {
     session,
     states: [] as JobState[],
     scans: [] as ScanRequest[],
-    translations: [] as Array<{ cues: readonly Cue[]; apiKey: string | undefined }>,
+    translations: [] as Array<{ cues: readonly Cue[]; apiKey: string | undefined; keep?: boolean }>,
     overlays: [] as Array<{ tabId: number; msg: OverlayCuesMsg }>,
     cleanups: [] as number[],
     scan: { impl: okScan },
@@ -113,7 +114,7 @@ function harness(): Harness {
     },
     cleanupScan: async (tabId) => void h.cleanups.push(tabId),
     translate: (cues, s, o) => {
-      h.translations.push({ cues, apiKey: o.apiKey });
+      h.translations.push({ cues, apiKey: o.apiKey, keep: o.keepTranslated });
       return h.translate.impl(cues, s, o);
     },
     showOverlay: (tabId, msg) => {
@@ -170,9 +171,20 @@ describe('planStart', () => {
     );
   });
   it('is ready when the translation is complete', () => {
-    expect(planStart(episode({ translation: { provider: 'gemini', model: 'm', at: 1, complete: true } }))).toBe(
-      'ready',
-    );
+    const done = { provider: 'gemini', model: 'm', at: 1, complete: true };
+    expect(planStart(episode({ cues: translated(SCANNED), translation: done }))).toBe('ready');
+  });
+});
+
+describe('isFullyTranslated', () => {
+  it('needs the complete flag and a text on every cue', () => {
+    const t = { provider: 'gemini', model: 'm', at: 1, complete: true };
+    expect(isFullyTranslated(episode({ cues: translated(SCANNED), translation: t }))).toBe(true);
+    // Saved by an earlier version: complete, yet a line has no text.
+    const gap = translated(SCANNED).map((c, k) => (k === 1 ? { ...c, text: undefined } : c));
+    expect(isFullyTranslated(episode({ cues: gap, translation: t }))).toBe(false);
+    expect(planStart(episode({ cues: gap, translation: t }))).toBe('translating');
+    expect(isFullyTranslated(episode({ cues: translated(SCANNED) }))).toBe(false);
   });
 });
 
@@ -344,6 +356,31 @@ describe('redoing saved work', () => {
   });
 });
 
+describe('lines the model left without text', () => {
+  it('leave the translation incomplete, and the next start sends only those lines', async () => {
+    h.translate.impl = async (cues) => ({
+      cues: cues.map((c, k) => (k === 1 ? { ...c } : { ...c, text: `V${k + 1}` })),
+      errors: [{ index: 1, reason: 'missing' }],
+      diag: '',
+      calls: 1,
+    });
+    await h.job.start({ tabId: TAB, url: URL_A });
+    await h.job.settled();
+    expect(h.phases()).toEqual(['scanning', 'translating', 'ready']);
+    const ep = (await h.store.getEpisode(KEY_A))!;
+    expect(ep.translation?.complete).toBe(false);
+    expect(ep.cues.map((c) => c.text)).toEqual(['V1', undefined, 'V3']);
+
+    h.translate.impl = okTranslate;
+    await h.job.stop();
+    expect(await h.job.start({ tabId: TAB, url: URL_A })).toMatchObject({ phase: 'translating' });
+    await h.job.settled();
+    expect(h.translations[1]!.cues.map((c) => c.text)).toEqual(['V1', undefined, 'V3']);
+    expect(h.translations[1]!.keep).toBe(true);
+    expect((await h.store.getEpisode(KEY_A))!.translation?.complete).toBe(true);
+  });
+});
+
 describe('errors at each step', () => {
   it('start: a page without a usable URL', async () => {
     expect(await h.job.start({ tabId: TAB, url: '' })).toMatchObject({
@@ -399,6 +436,7 @@ describe('errors at each step', () => {
       h.translate.impl = async (cues) => ({
         cues: cues.map((c) => ({ ...c })),
         errors: [],
+        diag: '',
         calls: 1,
         failure: { code, message: `failure ${code}` },
       });
@@ -418,7 +456,7 @@ describe('errors at each step', () => {
     h.translate.impl = async (cues, _s, o) => {
       const partial = cues.map((c, i) => (i === 0 ? { ...c, text: 'V1' } : { ...c }));
       o.onProgress?.(1, 2, partial);
-      return { cues: partial, errors: [], calls: 2, failure: { code: 'quota', message: 'HTTP 429' } };
+      return { cues: partial, errors: [], diag: '', calls: 2, failure: { code: 'quota', message: 'HTTP 429' } };
     };
     await h.job.start({ tabId: TAB, url: URL_A });
     await h.job.settled();
@@ -459,7 +497,9 @@ describe('errors at each step', () => {
   });
 
   it('ready shortcut: overlay failure is an error too', async () => {
-    await h.store.putEpisode(episode({ translation: { provider: 'gemini', model: 'm', at: 1, complete: true } }));
+    await h.store.putEpisode(
+      episode({ cues: translated(SCANNED), translation: { provider: 'gemini', model: 'm', at: 1, complete: true } }),
+    );
     h.overlay.impl = async () => {
       throw new JobError('overlay', 'no-video');
     };

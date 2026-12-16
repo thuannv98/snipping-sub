@@ -36,7 +36,7 @@ export interface PopupDeps {
   pickRegion(tabId: number): Promise<RegionPickResult>;
   /** Asks for an optional host permission, e.g. `https://example.com/*`. Must run inside a click. */
   requestOrigin(pattern: string): Promise<boolean>;
-  /** The latest scan diagnostic line (`SCAN_DIAG_KEY`). */
+  /** The latest diagnostic lines: scan (`SCAN_DIAG_KEY`), then translation (`TRANSLATE_DIAG_KEY`). */
   readDiag(): Promise<string | undefined>;
   copyText(text: string): Promise<void>;
   openBench(): void;

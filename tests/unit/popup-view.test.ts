@@ -81,9 +81,10 @@ describe('popupView main button', () => {
     expect(savedState({ ...ep, cues: [cue], translation: { provider: 'g', model: 'm', at: 1, complete: false } })).toBe(
       'scanned',
     );
-    expect(savedState({ ...ep, cues: [cue], translation: { provider: 'g', model: 'm', at: 1, complete: true } })).toBe(
-      'translated',
-    );
+    const done = { provider: 'g', model: 'm', at: 1, complete: true };
+    expect(savedState({ ...ep, cues: [{ ...cue, text: 'Được' }], translation: done })).toBe('translated');
+    // Marked complete by an earlier version with a line missing: offered as Continue translating.
+    expect(savedState({ ...ep, cues: [cue], translation: done })).toBe('scanned');
   });
 
   it('shows Start before the service worker answers', () => {

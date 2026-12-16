@@ -1,6 +1,6 @@
 import { browser } from 'wxt/browser';
 import { t } from '../../lib/i18n';
-import { isJobStateMsg, SCAN_DIAG_KEY } from '../../lib/job-protocol';
+import { isJobStateMsg, SCAN_DIAG_KEY, TRANSLATE_DIAG_KEY } from '../../lib/job-protocol';
 import { testKey } from '../../lib/key-test';
 import type { Reply } from '../../lib/messages';
 import { pickRegion } from '../../lib/region-picker';
@@ -25,8 +25,11 @@ void mountPopup(document.getElementById('app')!, {
   pickRegion,
   requestOrigin: (pattern) => browser.permissions.request({ origins: [pattern] }),
   async readDiag() {
-    const line = (await browser.storage.local.get(SCAN_DIAG_KEY))[SCAN_DIAG_KEY];
-    return typeof line === 'string' && line ? line : undefined;
+    const items = await browser.storage.local.get([SCAN_DIAG_KEY, TRANSLATE_DIAG_KEY]);
+    const lines = [SCAN_DIAG_KEY, TRANSLATE_DIAG_KEY]
+      .map((k) => items[k])
+      .filter((v): v is string => typeof v === 'string' && !!v);
+    return lines.length ? lines.join('\n') : undefined;
   },
   copyText: (text) => navigator.clipboard.writeText(text),
   openBench: () => void browser.tabs.create({ url: browser.runtime.getURL('/bench.html') }),
