@@ -8,18 +8,23 @@ Extension Chrome (Manifest V3, WXT, TypeScript) dịch phụ đề in cứng tr�
 
 ## Trạng thái mã nguồn
 
-Thư mục này là bản thử M0 (phiên bản 0.3.7). Nó chứng minh được từng khâu nhưng chưa phải sản phẩm.
+Mã M1 (phiên bản 0.4.0) nằm trên nhánh `dev_m1`. Mọi khâu đã nối thành một luồng (chọn vùng, quét, dịch, hiện lớp phủ) và qua unit test, e2e trên trang giả lập. Lần chạy đầu trên Douyin thật đã làm (một tập 625 giây ở 4x) và lộ ra lỗi về mốc thời gian, sót câu ngắn, chất lượng dịch: xem cuối bảng. Mã, chú thích và commit viết bằng tiếng Anh; chữ hiện cho người dùng là tiếng Việt, nằm trong `public/_locales/vi/messages.json`.
 
 | Phần | Tệp | Trạng thái |
 | --- | --- | --- |
-| Chụp tab, OCR, gộp câu, lọc dải phụ đề | `entrypoints/offscreen/main.ts` | Chạy được trên Douyin. Logic nằm lẫn với mã chụp hình, chưa có test |
-| Chọn thẻ video, tua nhanh, khoá tốc độ, tự hạ tốc, phát hiện đoạn mất hình | `entrypoints/background.ts` (`pageScan`, `pagePin`, `pageScanStop`) | Chạy được trên Douyin. Có test trên trang giả lập |
-| Gọi mô hình (Gemini, Anthropic, tương thích OpenAI), dịch cả lô, kiểm tra đầu ra | `lib/llm.ts` | Chạy được, chỉ mới gọi từ trang thử |
-| Trang thử dịch | `entrypoints/bench/` | Công cụ đo, không phải tính năng |
-| Popup | `entrypoints/popup/` | Giao diện đo đạc, sẽ viết lại |
-| Lớp phủ bản dịch trên trang | chưa có | Việc chính của M1 |
-| Lưu kết quả theo video | chưa có | M1 |
-| Chế độ thời gian thực và Translator API của Chrome | rải trong `offscreen/main.ts`, `lib/messages.ts`, popup | Đã loại khỏi sản phẩm, cần gỡ |
+| Chụp tab, OCR | `entrypoints/offscreen/main.ts` | Chạy được trên Douyin |
+| Gộp câu, lọc dải phụ đề, lọc nhiễu | `lib/captions.ts`, `lib/band.ts`, `lib/denoise.ts` | Logic thuần, có test trên `fixtures/` |
+| Chọn thẻ video, tua nhanh, khoá tốc độ, tự hạ tốc, phát hiện đoạn mất hình | `lib/page-scan.ts` | Chạy được trên Douyin, có e2e trên trang giả lập |
+| Điều phối quét, dịch, sẵn sàng | `lib/job.ts`, `entrypoints/background.ts` | Chạy được trên Douyin |
+| Dịch cả lô, xử lý lỗi key và hạn mức | `lib/translate.ts`, `lib/llm.ts` | Chạy được với API thật. Chất lượng câu chữ còn cần cải thiện |
+| Lưu kết quả theo video, cài đặt, key | `lib/store.ts` | Có test |
+| Chọn vùng phụ đề trên trang | `entrypoints/region.content/`, `lib/region-picker.ts` | Chạy được trên Douyin |
+| Lớp phủ bản dịch | `entrypoints/overlay.content/`, `lib/overlay.ts` | Hiện được, nhưng mốc thời gian lệch (ra trễ, tắt sớm) |
+| Popup và cài đặt | `entrypoints/popup/` | Viết lại cho người dùng |
+| Trang thử dịch | `entrypoints/bench/` | Công cụ dev, giữ tiếng Việt |
+| Chế độ thời gian thực, Translator API của Chrome, popup đo đạc | | Đã gỡ |
+
+Đang mở sau lần chạy đầu trên Douyin: mốc thời gian của lớp phủ lệch so với phụ đề gốc, một số câu bị sót (đã sửa một nguyên nhân: luật bỏ câu một chữ chỉ đọc một lần), câu dịch còn nặng Hán Việt và chưa trôi chảy.
 
 ## Chạy
 
@@ -69,7 +74,8 @@ Sandbox thường không có: quyền chụp tab thật, WebGPU, mạng tới Hu
 
 - Popup đóng là mọi mã trong popup chết. Việc dài phải nằm ở service worker hoặc offscreen document.
 - Mã luồng của `tabCapture` chỉ xin được ngay sau cú bấm của người dùng và hết hạn sau vài giây.
-- Chụp tab làm tab mất tiếng, phải nối tiếng lại qua `AudioContext`.
+- Chụp tab làm tab mất tiếng. Lúc quét thì không cần tiếng, nên không nối lại; tab có lại tiếng khi luồng chụp được đóng (quét xong hoặc bấm dừng).
+- Quét chỉ chụp khung khi vùng phụ đề thay đổi, nên số lần đọc của một câu không phản ánh câu hiện bao lâu. Đừng dựa vào số lần đọc để lọc nhiễu.
 - Douyin có nhiều thẻ `<video>` (video tải sẵn). Chọn thẻ nằm dưới vùng phụ đề, không chọn thẻ đầu tiên.
 - Douyin tự đặt `playbackRate` về 1. Phải chặn trong thế giới JavaScript của trang (`world: 'MAIN'`).
 - Tua nhanh hơn tốc độ tải làm trình phát khựng và mất hình cả khối. Tool đã tự hạ tốc theo vùng đệm.
