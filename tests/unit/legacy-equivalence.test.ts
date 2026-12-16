@@ -19,9 +19,14 @@ import { syntheticReadings, type SyntheticReading } from '../support/synthetic-r
  * hashes were regenerated. Counts, band values and segments dropped by the band did not change, nor did the recall
  * cases. The A-09 noise filter (lib/denoise.ts) is a separate step and is not applied here.
  *
- * After the first Douyin run, the vote tie rule was narrowed (the shorter reading wins
- * only when the longer has characters inserted in the middle). Text changed in some scan cases, so their hashes were
- * regenerated; counts did not change.
+ * After the first Douyin run, the vote tie rule was narrowed (the shorter reading wins only when the longer has
+ * characters inserted in the middle). Text changed in some scan cases, so their hashes were regenerated; counts did
+ * not change.
+ *
+ * Then the watermarks learned over the scan were dropped from the readings before the band filter rebuilds the lines
+ * (WatermarkFilter.isWatermark). In the cases with the watermark filter on, the final line count fell (152 to 105 in
+ * the worst case, mostly stray characters and watermark text glued to lines) while every line of the baseline was
+ * still found, checked with compareToBaseline at the time. First-pass counts did not change.
  *
  * To regenerate after another deliberate change: UPDATE_GOLDEN=1 npx vitest run tests/unit/legacy-equivalence.test.ts
  */
@@ -65,7 +70,10 @@ function runScan(readings: SyntheticReading[], videoEnd: number, dropWatermark: 
     lines.feed(readingText(kept), r.vt);
   }
   const firstPass = lines.close(videoEnd);
-  const band = refineByBand(readings, videoEnd);
+  const clean = dropWatermark
+    ? readings.map((r) => ({ ...r, items: r.items.filter((it) => !watermark.isWatermark(it.text)) }))
+    : readings;
+  const band = refineByBand(clean, videoEnd);
   return { firstPass, captions: band ? band.captions : firstPass, dropped: band?.dropped ?? 0, band };
 }
 

@@ -229,8 +229,13 @@ async function scanOcrLoop(): Promise<void> {
     }
   }
   scan.captions = scan.lines.close(scan.videoEnd);
+  // The band filter rebuilds the lines from the raw readings, so drop the watermarks from them first, using
+  // everything the watermark filter learned over the whole scan (the first lines were read before it learned).
+  const readings = s.dropWatermark
+    ? scan.readings.map((r) => ({ vt: r.vt, items: r.items.filter((it) => !watermark.isWatermark(it.text)) }))
+    : scan.readings;
   // Rebuild the lines from the subtitle band only. With too little text to find a band, keep the first pass.
-  const band = refineByBand(scan.readings, scan.videoEnd);
+  const band = refineByBand(readings, scan.videoEnd);
   if (band) {
     scan.captions = band.captions;
     scan.droppedByBand += band.dropped;

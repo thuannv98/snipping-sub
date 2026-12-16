@@ -13,10 +13,10 @@
       "sha": "7de21199903caa0c"
     },
     "final": {
-      "count": 100,
-      "sha": "14007bc4c1873316"
+      "count": 97,
+      "sha": "d4e1fd26ccce8acb"
     },
-    "droppedByBand": 505,
+    "droppedByBand": 0,
     "band": {
       "centre": 0.6997364028763481,
       "tol": 0.35785375902894884
@@ -59,8 +59,8 @@
       "sha": "41964a2dace47372"
     },
     "final": {
-      "count": 152,
-      "sha": "4f8e99a1ec7cd20e"
+      "count": 105,
+      "sha": "143586d681caf2f3"
     },
     "droppedByBand": 0,
     "band": {
@@ -82,10 +82,10 @@
       "sha": "dec6e9ea9ab820f9"
     },
     "final": {
-      "count": 108,
-      "sha": "4995fc798e352673"
+      "count": 104,
+      "sha": "207f6409a7e8679e"
     },
-    "droppedByBand": 533,
+    "droppedByBand": 0,
     "band": {
       "centre": 0.6996031024057138,
       "tol": 0.3597801386704668
@@ -128,8 +128,8 @@
       "sha": "4a84fdcc930794e2"
     },
     "final": {
-      "count": 156,
-      "sha": "f8f6875d590edfe5"
+      "count": 112,
+      "sha": "ce00bc8cb9e6e463"
     },
     "droppedByBand": 0,
     "band": {
@@ -151,10 +151,10 @@
       "sha": "2e47cdec5ab10f66"
     },
     "final": {
-      "count": 94,
-      "sha": "abcb91f47426e76f"
+      "count": 91,
+      "sha": "d08300aaf9275d93"
     },
-    "droppedByBand": 544,
+    "droppedByBand": 0,
     "band": {
       "centre": 0.69960306991913,
       "tol": 0.3586829646024853
@@ -197,8 +197,8 @@
       "sha": "c7bd425bf9c138ab"
     },
     "final": {
-      "count": 151,
-      "sha": "046003266f02863b"
+      "count": 98,
+      "sha": "b28ccceeb331415f"
     },
     "droppedByBand": 0,
     "band": {
@@ -220,10 +220,10 @@
       "sha": "90aae7391a076a6d"
     },
     "final": {
-      "count": 92,
-      "sha": "5d42559990f3abfb"
+      "count": 91,
+      "sha": "f1368e7627814f36"
     },
-    "droppedByBand": 534,
+    "droppedByBand": 0,
     "band": {
       "centre": 0.6997339522559791,
       "tol": 0.35903724560514094
@@ -266,8 +266,8 @@
       "sha": "c0241732863f4349"
     },
     "final": {
-      "count": 160,
-      "sha": "370e2f9e8f48bf70"
+      "count": 125,
+      "sha": "58cb3a689ed202dc"
     },
     "droppedByBand": 0,
     "band": {
@@ -289,10 +289,10 @@
       "sha": "2d33db18b59c4118"
     },
     "final": {
-      "count": 99,
-      "sha": "122b4eac6b4cb4f2"
+      "count": 97,
+      "sha": "9e0cfd990092251a"
     },
-    "droppedByBand": 529,
+    "droppedByBand": 0,
     "band": {
       "centre": 0.6999286117547339,
       "tol": 0.3592518539400771
@@ -335,8 +335,8 @@
       "sha": "4f5064912282a203"
     },
     "final": {
-      "count": 136,
-      "sha": "63ebe6cf5ce57d0b"
+      "count": 97,
+      "sha": "930000f1dac00886"
     },
     "droppedByBand": 0,
     "band": {
@@ -359,9 +359,9 @@
     },
     "final": {
       "count": 90,
-      "sha": "f1a3b62b3c78e3d2"
+      "sha": "fdba734dd4b5123c"
     },
-    "droppedByBand": 542,
+    "droppedByBand": 0,
     "band": {
       "centre": 0.6997032260596526,
       "tol": 0.3606349686300382
@@ -404,8 +404,8 @@
       "sha": "395a188e2b3f6055"
     },
     "final": {
-      "count": 127,
-      "sha": "d2ca6d7a27791c27"
+      "count": 94,
+      "sha": "2a080f879469cdae"
     },
     "droppedByBand": 0,
     "band": {
@@ -430,7 +430,7 @@
       "count": 72,
       "sha": "02f136877c87c0c7"
     },
-    "droppedByBand": 538,
+    "droppedByBand": 0,
     "band": {
       "centre": 0.7004539830015635,
       "tol": 0.359055967759341
@@ -473,8 +473,8 @@
       "sha": "f7d81defbe04ab64"
     },
     "final": {
-      "count": 108,
-      "sha": "fe57a271c558ab25"
+      "count": 107,
+      "sha": "02879a267f58e337"
     },
     "droppedByBand": 0,
     "band": {
