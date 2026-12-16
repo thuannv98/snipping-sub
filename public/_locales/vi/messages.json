@@ -256,7 +256,7 @@
     "description": "Label of the scan rate choice."
   },
   "scanRate4": {
-    "message": "4x (chậm hơn, ít sót câu hơn)",
+    "message": "4x (chậm hơn, dùng khi 8x bị sót câu)",
     "description": "Scan rate option."
   },
   "scanRate8": {

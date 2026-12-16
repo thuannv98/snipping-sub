@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Caption } from '../../lib/captions';
-import { denoiseCaptions, dropLoneReads, mergeRepeats } from '../../lib/denoise';
+import { denoiseCaptions, mergeRepeats } from '../../lib/denoise';
 import { compareToBaseline } from '../../lib/recall';
 import { loadScanFixture, runAt } from '../support/fixtures';
 
@@ -33,18 +33,13 @@ describe('mergeRepeats', () => {
   });
 });
 
-describe('dropLoneReads', () => {
-  it('drops a one-character line read once, keeps it read twice, keeps longer lines read once', () => {
-    expect(dropLoneReads([cap(0, 1, '元', 1), cap(1, 2, '好', 2), cap(2, 3, '结账', 1)])).toEqual([
-      cap(1, 2, '好', 2),
-      cap(2, 3, '结账', 1),
-    ]);
-  });
-});
-
 describe('denoiseCaptions', () => {
-  it('merges before dropping: a one-character line broken in two keeps both reads', () => {
+  it('merges a one-character line broken in two', () => {
     expect(denoiseCaptions([cap(0, 0.5, '好', 1), cap(0.6, 1, '好', 1)])).toEqual([cap(0, 1, '好', 2)]);
+  });
+
+  it('keeps a one-character line read once: on a still background a real reply is read only once', () => {
+    expect(denoiseCaptions([cap(10, 11, '好', 1)])).toEqual([cap(10, 11, '好', 1)]);
   });
 });
 
@@ -52,17 +47,17 @@ describe('denoiseCaptions on the real scans in fixtures/', () => {
   const v037 = loadScanFixture('scan-0.3.7-4x-8x-16x.txt');
   const v036 = loadScanFixture('scan-0.3.6-1x-4x-8x-16x.txt');
 
-  it('drops the line 元 from the 8x run of 0.3.7 and still matches all 55 lines of the 4x baseline', () => {
+  // Known cost of keeping one-character lines read once: the stray 元 of the 8x run stays as one extra line.
+  it('keeps the stray 元 of the 8x run of 0.3.7 and still matches all 55 lines of the 4x baseline', () => {
     const run = runAt(v037, 8).captions;
     expect(run.filter((c) => c.text === '元')).toEqual([{ start: 131.8, end: 132.4, reads: 1, text: '元' }]);
     const out = denoiseCaptions(run);
-    expect(out.map((c) => c.text)).not.toContain('元');
-    expect(out).toHaveLength(run.length - 1);
+    expect(out).toEqual(run);
     const recall = compareToBaseline(runAt(v037, 4).captions, out);
-    expect({ found: recall.found, total: recall.total, extra: recall.extra }).toEqual({
+    expect({ found: recall.found, total: recall.total, extra: recall.extra.map((c) => c.text) }).toEqual({
       found: 55,
       total: 55,
-      extra: [],
+      extra: ['元'],
     });
   });
 

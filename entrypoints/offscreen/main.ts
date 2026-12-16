@@ -238,7 +238,7 @@ async function scanOcrLoop(): Promise<void> {
       `Band filter: subtitle band at ${(band.centre * 100).toFixed(0)}% of region height, tolerance ${(band.tolerance * 100).toFixed(0)}%, dropped ${scan.droppedByBand} segments outside the band`,
     );
   }
-  // Drop the noise only visible on the whole list: lines broken by a missed frame, stray characters read once.
+  // Fix the noise only visible on the whole list: lines broken in two by a missed frame.
   const before = scan.captions.length;
   scan.captions = denoiseCaptions(scan.captions);
   log(`Noise filter: ${before} lines in, ${scan.captions.length} out`);
