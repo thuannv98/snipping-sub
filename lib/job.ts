@@ -4,10 +4,11 @@
 //     ^                │              │            │
 //     └──── stop ──────┴──────────────┴────────────┘      any step ──failure──> error ──start──> ...
 //
-// Start shortcuts, from what the store already holds for the episode:
+// Start shortcuts, from what the store already holds for the episode (mode `auto`):
 //   complete translation          -> ready (overlay shown, nothing rescanned or retranslated)
 //   scanned cues, incomplete text -> translating
 //   nothing                       -> scanning
+// Mode `retranslate` drops the saved translation and translates the scanned cues again; mode `rescan` scans again.
 //
 // The scan result is saved before translating, and translation progress after every batch, so a translation error or
 // a stop never forces a rescan. The state lives in chrome.storage.session (through `deps.session`) so a service worker
@@ -15,7 +16,7 @@
 //
 // No `chrome` here: every side effect goes through JobDeps, so the machine is unit-tested with fakes.
 
-import type { JobErrorCode } from './job-protocol';
+import type { JobErrorCode, StartMode } from './job-protocol';
 import type { OverlayCuesMsg } from './overlay-protocol';
 import { episodeKey as keyOfUrl, type Store } from './store';
 import type { TranslateOptions, TranslateResult } from './translate';
@@ -75,6 +76,7 @@ export interface JobDeps {
 export interface JobStartInput {
   tabId: number;
   url: string;
+  mode?: StartMode;
 }
 
 export interface Job {
@@ -97,10 +99,20 @@ export interface Job {
   settled(): Promise<void>;
 }
 
-/** What `start` does for an episode, given what the store holds. Pure. */
-export function planStart(episode: Episode | undefined): 'ready' | 'translating' | 'scanning' {
-  if (!episode || !episode.cues.length) return 'scanning';
+/** What `start` does for an episode, given what the store holds and the mode asked for. Pure. */
+export function planStart(
+  episode: Episode | undefined,
+  mode: StartMode = 'auto',
+): 'ready' | 'translating' | 'scanning' {
+  if (mode === 'rescan' || !episode || !episode.cues.length) return 'scanning';
+  if (mode === 'retranslate') return 'translating';
   return episode.translation?.complete ? 'ready' : 'translating';
+}
+
+/** The episode with its translation dropped, scanned cues kept. Pure. */
+export function withoutTranslation(episode: Episode): Episode {
+  const { translation: _t, ...rest } = episode;
+  return { ...rest, cues: episode.cues.map(({ text: _x, ...c }) => c) };
 }
 
 /** Keeps the earlier translation of a cue when the new run has none for it (not reached, or failed). Pure. */
@@ -242,6 +254,7 @@ export function createJob(deps: JobDeps): Job {
       cues: episode.cues,
       region: ctx.region,
       cueLeadSeconds: ctx.settings.cueLeadSeconds,
+      episodeKey: ctx.key,
     });
     check(r);
     await set({ phase: 'ready', tabId: ctx.tabId, episodeKey: ctx.key, progress: 1 });
@@ -260,7 +273,7 @@ export function createJob(deps: JobDeps): Job {
     }
   }
 
-  async function start({ tabId, url }: JobStartInput): Promise<JobState> {
+  async function start({ tabId, url, mode = 'auto' }: JobStartInput): Promise<JobState> {
     await current();
     if (run) return state!;
     const ctrl = new AbortController();
@@ -282,8 +295,9 @@ export function createJob(deps: JobDeps): Job {
       ]);
       if (!region) throw new JobError('no-region', 'No subtitle region saved for this site');
       check(r);
-      first = planStart(episode);
-      ctx = { tabId, url, key, region, settings, episode };
+      first = planStart(episode, mode);
+      const base = episode && first === 'translating' && mode === 'retranslate' ? withoutTranslation(episode) : episode;
+      ctx = { tabId, url, key, region, settings, episode: base };
     } catch (e) {
       if (run === r) run = null;
       if (e instanceof Stopped) return state!;

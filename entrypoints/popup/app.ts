@@ -8,13 +8,21 @@
 // popup only ever learns whether a key exists.
 
 import { t, type MessageKey } from '../../lib/i18n';
-import type { JobRequest } from '../../lib/job-protocol';
+import type { JobRequest, StartMode } from '../../lib/job-protocol';
 import { keyTestMessageKey, type KeyTestOutcome } from '../../lib/key-test';
 import { PRESETS } from '../../lib/llm';
 import type { Reply } from '../../lib/messages';
-import { popupView, type ActiveTab, type ErrorAction, type PopupView } from '../../lib/popup-view';
+import {
+  popupView,
+  savedState,
+  type ActiveTab,
+  type ErrorAction,
+  type PopupView,
+  type RedoAction,
+  type SavedState,
+} from '../../lib/popup-view';
 import type { RegionPickResult } from '../../lib/region-protocol';
-import { PROVIDERS, type Provider, type Store } from '../../lib/store';
+import { episodeKey, PROVIDERS, type Provider, type Store } from '../../lib/store';
 import { toLlmProvider } from '../../lib/translate';
 import type { JobState, Settings } from '../../lib/types';
 
@@ -74,6 +82,11 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
   const errorText = el('p', { id: 'error-text' });
   const errorBtn = el('button', { id: 'error-action' });
   const errorBox = el('div', { id: 'error', class: 'error', role: 'alert', hidden: '' }, errorText, errorBtn);
+  const redoBtns: Record<RedoAction, HTMLButtonElement> = {
+    retranslate: el('button', { id: 'retranslate', title: t('actionRetranslateHint') }, t('actionRetranslate')),
+    rescan: el('button', { id: 'rescan', title: t('actionRescanHint') }, t('actionRescan')),
+  };
+  const redoRow = el('div', { id: 'redo', class: 'row', hidden: '' }, redoBtns.retranslate, redoBtns.rescan);
 
   // ---------- Settings ----------
 
@@ -139,16 +152,32 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
     diagStatus,
   );
 
-  root.replaceChildren(el('h1', {}, t('popupTitle')), mainBtn, progress, message, errorBox, settings, diag);
+  root.replaceChildren(el('h1', {}, t('popupTitle')), mainBtn, progress, message, errorBox, redoRow, settings, diag);
 
   // ---------- State ----------
 
   const tab = await deps.activeTab();
+  let tabKey: string | undefined;
+  try {
+    tabKey = tab?.url ? episodeKey(tab.url) : undefined;
+  } catch {
+    tabKey = undefined;
+  }
+  let saved: SavedState = 'none';
+  let lastState: JobState | undefined;
   let view: PopupView = popupView(undefined, tab);
   let errorActionKind: ErrorAction | undefined;
 
+  /** Re-reads what is saved for the tab's video. A run that ends changes it, so this follows every broadcast. */
+  async function refreshSaved(): Promise<void> {
+    saved = tabKey ? savedState(await store.getEpisode(tabKey).catch(() => undefined)) : 'none';
+  }
+
   function render(state: JobState | undefined): void {
-    view = popupView(state, tab);
+    lastState = state;
+    view = popupView(state, tab, saved);
+    redoRow.hidden = !view.redo.length;
+    for (const [kind, btn] of Object.entries(redoBtns)) btn.hidden = !view.redo.includes(kind as RedoAction);
     mainBtn.textContent = t(view.button.label);
     mainBtn.disabled = !view.button.enabled;
     if (view.progress) {
@@ -174,14 +203,18 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
     else render({ phase: 'error', progress: 0, tabId: tab?.id, error: { code: 'internal', message: '' } });
   }
 
+  function start(mode: StartMode): void {
+    if (!tab) return;
+    // Sent straight from the click, with nothing awaited first: tabCapture needs the click's activeTab grant.
+    const req: JobRequest = { to: 'bg', type: 'job-start', tabId: tab.id, url: tab.url };
+    if (mode !== 'auto') req.mode = mode;
+    void deps.sendJob(req).then(applyReply, () => applyReply(undefined));
+  }
+
   mainBtn.addEventListener('click', () => {
     const action = view.button.action;
-    if (action === 'start' && tab) {
-      // Sent straight from the click, with nothing awaited first: tabCapture needs the click's activeTab grant.
-      void deps
-        .sendJob({ to: 'bg', type: 'job-start', tabId: tab.id, url: tab.url })
-        .then(applyReply, () => applyReply(undefined));
-    } else if (action === 'stop') {
+    if (action === 'start') start('auto');
+    else if (action === 'stop') {
       void deps.sendJob({ to: 'bg', type: 'job-stop' }).then(applyReply, () => applyReply(undefined));
     }
   });
@@ -196,6 +229,9 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
       regionStatus.textContent = t('regionUnavailable');
     // cancelled, no-video, save-failed: the page itself told the user.
   }
+
+  redoBtns.retranslate.addEventListener('click', () => start('retranslate'));
+  redoBtns.rescan.addEventListener('click', () => start('rescan'));
 
   // The popup closes as soon as the user clicks the page, so the pick usually outlives it; that is fine.
   repickBtn.addEventListener('click', () => void pick());
@@ -350,6 +386,10 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
         del.addEventListener('click', async () => {
           await store.deleteEpisode(ep.key);
           await renderEpisodes();
+          if (ep.key === tabKey) {
+            await refreshSaved();
+            render(lastState);
+          }
         });
         return el(
           'li',
@@ -373,7 +413,13 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
 
   // ---------- First paint ----------
 
-  deps.onJobState(render);
+  deps.onJobState((state) => {
+    render(state);
+    // A run that just ended may have saved something new for this video.
+    if (state.phase !== 'scanning' && state.phase !== 'translating')
+      void refreshSaved().then(() => lastState === state && render(state));
+  });
+  await refreshSaved();
   render(undefined);
   renderModel();
   const [reply, diagLine, keys] = await Promise.all([

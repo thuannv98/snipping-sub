@@ -2,6 +2,13 @@ import type { TranslateErrorCode } from './translate';
 import type { JobState } from './types';
 
 /**
+ * - `auto`: use what is saved (show a complete translation, finish an incomplete one, scan when nothing is saved).
+ * - `retranslate`: keep the scanned lines, translate them all again.
+ * - `rescan`: scan the video again, then translate. The saved episode is replaced only once the new scan succeeds.
+ */
+export type StartMode = 'auto' | 'retranslate' | 'rescan';
+
+/**
  * Messages between the UI (popup, A-08) and the service worker's job (A-05). The job runs entirely in the service
  * worker, so the popup may close and reopen at any time: on open, send `job-get`, then listen for `job-state`.
  *
@@ -18,6 +25,8 @@ export type JobRequest =
       tabId: number;
       /** Page URL; the SW reads it from the tab when absent. */
       url?: string;
+      /** What to do with data already saved for the episode. Default `auto`: see `StartMode` in lib/job.ts. */
+      mode?: StartMode;
     }
   | { to: 'bg'; type: 'job-stop' }
   | { to: 'bg'; type: 'job-get' };
@@ -69,7 +78,12 @@ export type JobErrorCode =
 
 export function isJobRequest(m: unknown): m is JobRequest {
   const o = m as { to?: unknown; type?: unknown } | null;
-  return o?.to === 'bg' && (o.type === 'job-start' || o.type === 'job-stop' || o.type === 'job-get');
+  if (o?.to !== 'bg') return false;
+  if (o.type === 'job-start') {
+    const mode = (m as { mode?: unknown }).mode;
+    return mode === undefined || mode === 'auto' || mode === 'retranslate' || mode === 'rescan';
+  }
+  return o.type === 'job-stop' || o.type === 'job-get';
 }
 
 export function isJobStateMsg(m: unknown): m is JobStateMsg {

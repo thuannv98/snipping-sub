@@ -213,7 +213,7 @@ describe('full run: idle -> scanning -> translating -> ready', () => {
     expect(h.overlays).toEqual([
       {
         tabId: TAB,
-        msg: { type: 'overlay-cues', cues: ep.cues, region: REGION, cueLeadSeconds: 0.3 },
+        msg: { type: 'overlay-cues', cues: ep.cues, region: REGION, cueLeadSeconds: 0.3, episodeKey: KEY_A },
       },
     ]);
   });
@@ -299,6 +299,48 @@ describe('shortcuts from stored data', () => {
     await h.job.start({ tabId: TAB, url: URL_A });
     await h.job.settled();
     expect(h.phases()).toEqual(['scanning', 'translating', 'ready']);
+  });
+});
+
+describe('redoing saved work', () => {
+  const done = () =>
+    episode({ cues: translated(SCANNED), translation: { provider: 'gemini', model: 'm', at: 1, complete: true } });
+
+  it('plans from the mode', () => {
+    expect(planStart(done(), 'retranslate')).toBe('translating');
+    expect(planStart(done(), 'rescan')).toBe('scanning');
+    expect(planStart(undefined, 'retranslate')).toBe('scanning');
+    expect(planStart(episode({ cues: [] }), 'retranslate')).toBe('scanning');
+  });
+
+  it('retranslate: keeps the scanned cues and translates them all from scratch', async () => {
+    await h.store.putEpisode(done());
+    expect(await h.job.start({ tabId: TAB, url: URL_A, mode: 'retranslate' })).toMatchObject({ phase: 'translating' });
+    await h.job.settled();
+    expect(h.phases()).toEqual(['translating', 'ready']);
+    expect(h.scans).toEqual([]);
+    expect(h.translations[0]!.cues).toEqual(SCANNED.map(({ text: _t, ...c }) => c));
+    const ep = (await h.store.getEpisode(KEY_A))!;
+    expect(ep.cues.map((c) => c.text)).toEqual(['V1', 'V2', 'V3']);
+    expect(ep.translation).toMatchObject({ complete: true, at: 1_000 });
+  });
+
+  it('rescan: scans again over a complete translation, then translates', async () => {
+    await h.store.putEpisode(done());
+    expect(await h.job.start({ tabId: TAB, url: URL_A, mode: 'rescan' })).toMatchObject({ phase: 'scanning' });
+    await h.job.settled();
+    expect(h.phases()).toEqual(['scanning', 'translating', 'ready']);
+    expect(h.scans).toHaveLength(1);
+    expect((await h.store.getEpisode(KEY_A))!.scannedAt).toBe(1_000);
+  });
+
+  it('rescan stopped midway: the saved episode is untouched', async () => {
+    const saved = done();
+    await h.store.putEpisode(saved);
+    h.scan.impl = (_req, hooks) => untilAborted(hooks.signal, () => {});
+    await h.job.start({ tabId: TAB, url: URL_A, mode: 'rescan' });
+    await h.job.stop();
+    expect(await h.store.getEpisode(KEY_A)).toEqual(saved);
   });
 });
 

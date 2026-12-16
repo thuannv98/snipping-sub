@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { fileURLToPath } from 'node:url';
-import type { OverlayMsg, OverlayReply } from '../../lib/overlay-protocol';
+import type { OverlayCuesMsg, OverlayMsg, OverlayReply } from '../../lib/overlay-protocol';
 import type { Cue, RegionFrac } from '../../lib/types';
 import { startServer, type MockServer } from './helpers';
 
@@ -127,6 +127,9 @@ async function openWithOverlay(page: Page, server: MockServer, noFrameCallback =
     w.chrome = {
       runtime: {
         id: 'test-extension',
+        // The service worker's answer to overlay-lookup: tests set `__saved` (URL -> cues message).
+        sendMessage: async (m: { type?: string; url?: string }) =>
+          m.type === 'overlay-lookup' ? (w.__saved?.[m.url!] ?? null) : undefined,
         onMessage: {
           addListener: (fn: any) => listeners.push(fn),
           removeListener: (fn: any) => listeners.splice(listeners.indexOf(fn), 1),
@@ -194,7 +197,7 @@ function boxes(page: Page, region: RegionFrac) {
   }, region);
 }
 
-const cuesMsg = (cueLeadSeconds = 0, cues = CUES): OverlayMsg => ({
+const cuesMsg = (cueLeadSeconds = 0, cues = CUES): OverlayCuesMsg => ({
   type: 'overlay-cues',
   cues,
   region: REGION,
@@ -376,6 +379,33 @@ test.describe('translation overlay', () => {
       expect(await page.locator('[data-hardsub-overlay]').count()).toBe(0);
     }
     expect(await send(page, { type: 'overlay-remove' })).toEqual({ ok: true }); // removing twice is harmless
+  });
+
+  test('follows the page to another video and back without a reload', async ({ page }) => {
+    const home = new URL(server.url);
+    const key = home.origin + home.pathname;
+    await seekPaused(page, 4.6);
+    expect(await send(page, { ...cuesMsg(), episodeKey: key })).toEqual({ ok: true });
+    await expect.poll(() => shown(page)).toBe('line 2');
+
+    // Another video, nothing saved for it: the old cues go away.
+    await page.evaluate(() => history.pushState(null, '', '/other-video'));
+    await expect.poll(() => shown(page), { timeout: 3000 }).toBe('');
+    expect(await page.locator('[data-hardsub-overlay]').count()).toBe(0);
+
+    // Back on the first video: its saved translation comes back from the service worker.
+    await page.evaluate(([url, msg]) => ((window as any).__saved = { [url]: msg }), [
+      home.href,
+      {
+        ...cuesMsg(
+          0,
+          CUES.map((c) => ({ ...c, text: `saved ${c.source}` })),
+        ),
+        episodeKey: key,
+      },
+    ] as const);
+    await page.evaluate((path) => history.pushState(null, '', path), home.pathname);
+    await expect.poll(() => shown(page), { timeout: 3000 }).toBe('saved source 2');
   });
 
   test('reports when there is no video to draw on', async ({ page }) => {

@@ -62,7 +62,7 @@ describe('popup main button', () => {
     ['idle', 'actionScanAndTranslate', true],
     ['scanning', 'actionStop', true],
     ['translating', 'actionStop', true],
-    ['ready', 'actionReady', false],
+    ['ready', 'actionScanAndTranslate', true],
     ['error', 'actionScanAndTranslate', true],
   ];
   for (const [phase, label, enabled] of cases)
@@ -127,6 +127,72 @@ describe('popup main button', () => {
     expect($<HTMLDetailsElement>('#settings').open).toBe(false);
     $<HTMLButtonElement>('#error-action').click();
     expect($<HTMLDetailsElement>('#settings').open).toBe(true);
+  });
+});
+
+describe('popup with a saved episode', () => {
+  const saved = (complete: boolean): Episode => ({
+    key: 'douyin:7412345678901234567',
+    url: TAB.url,
+    site: 'https://www.douyin.com',
+    scannedAt: 1,
+    videoSeconds: 60,
+    scanRate: 8,
+    holes: [],
+    cues: [{ start: 0, end: 1, source: '好', text: 'Được' }],
+    translation: { provider: 'gemini', model: 'm', at: 1, complete },
+  });
+
+  it('shows the saved translation again from the main button', async () => {
+    const h = harness({ phase: 'ready', tabId: TAB.id, episodeKey: 'douyin:7412345678901234567', progress: 1 });
+    await h.deps.store.putEpisode(saved(true));
+    await mount(h);
+    expect($('#main').textContent).toBe('actionShowTranslation');
+    expect($<HTMLButtonElement>('#main').disabled).toBe(false);
+    $<HTMLButtonElement>('#main').click();
+    await flush();
+    expect(h.sent.at(-1)).toEqual({ to: 'bg', type: 'job-start', tabId: TAB.id, url: TAB.url });
+  });
+
+  it('sends retranslate and rescan with their mode', async () => {
+    const h = harness();
+    await h.deps.store.putEpisode(saved(false));
+    await mount(h);
+    expect($('#main').textContent).toBe('actionContinueTranslation');
+    expect($('#redo').hidden).toBe(false);
+    $<HTMLButtonElement>('#retranslate').click();
+    await flush();
+    expect(h.sent.at(-1)).toEqual({ to: 'bg', type: 'job-start', tabId: TAB.id, url: TAB.url, mode: 'retranslate' });
+    h.emit({ phase: 'idle', progress: 0 });
+    $<HTMLButtonElement>('#rescan').click();
+    await flush();
+    expect(h.sent.at(-1)).toEqual({ to: 'bg', type: 'job-start', tabId: TAB.id, url: TAB.url, mode: 'rescan' });
+  });
+
+  it('goes back to Scan and translate when the saved episode is deleted', async () => {
+    const h = harness();
+    await h.deps.store.putEpisode(saved(true));
+    await mount(h);
+    expect($('#main').textContent).toBe('actionShowTranslation');
+    $<HTMLButtonElement>('#episodes .delete').click();
+    await flush();
+    await flush();
+    expect($('#main').textContent).toBe('actionScanAndTranslate');
+    expect($('#redo').hidden).toBe(true);
+  });
+
+  it('hides the redo buttons when nothing is saved, and while a run is active', async () => {
+    const h = harness();
+    await mount(h);
+    expect($('#redo').hidden).toBe(true);
+    await h.deps.store.putEpisode(saved(true));
+    h.emit({ phase: 'scanning', tabId: TAB.id, progress: 0.1 });
+    expect($('#redo').hidden).toBe(true);
+    h.emit({ phase: 'ready', tabId: TAB.id, episodeKey: 'douyin:7412345678901234567', progress: 1 });
+    await flush();
+    await flush();
+    expect($('#redo').hidden).toBe(false);
+    expect($('#main').textContent).toBe('actionShowTranslation');
   });
 });
 

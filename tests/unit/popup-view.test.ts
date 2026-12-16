@@ -2,7 +2,14 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { classifyKeyTestError, keyTestMessageKey, resolveBaseUrl, type KeyTestOutcome } from '../../lib/key-test';
 import { LlmError } from '../../lib/llm';
-import { errorAction, errorMessageKey, isSameTarget, JOB_ERROR_CODES, popupView } from '../../lib/popup-view';
+import {
+  errorAction,
+  errorMessageKey,
+  isSameTarget,
+  JOB_ERROR_CODES,
+  popupView,
+  savedState,
+} from '../../lib/popup-view';
 import { DEFAULT_SETTINGS } from '../../lib/store';
 import type { JobPhase, JobState } from '../../lib/types';
 
@@ -23,7 +30,7 @@ describe('popupView main button', () => {
     ['idle', 'actionScanAndTranslate', true, 'start'],
     ['scanning', 'actionStop', true, 'stop'],
     ['translating', 'actionStop', true, 'stop'],
-    ['ready', 'actionReady', false, 'none'],
+    ['ready', 'actionScanAndTranslate', true, 'start'],
     ['error', 'actionScanAndTranslate', true, 'start'],
   ];
   for (const [phase, label, enabled, action] of cases)
@@ -35,7 +42,48 @@ describe('popupView main button', () => {
   it('uses the agreed Vietnamese labels', () => {
     expect(vi('actionScanAndTranslate')).toBe('Quét và dịch');
     expect(vi('actionStop')).toBe('Dừng');
-    expect(vi('actionReady')).toBe('Đã sẵn sàng');
+    expect(vi('actionShowTranslation')).toBe('Hiện bản dịch');
+    expect(vi('actionContinueTranslation')).toBe('Dịch tiếp');
+    expect(vi('actionRetranslate')).toBe('Dịch lại');
+    expect(vi('actionRescan')).toBe('Quét lại');
+  });
+
+  it('names the start button after what is saved for the video', () => {
+    expect(popupView(state('idle'), TAB, 'none').button.label).toBe('actionScanAndTranslate');
+    expect(popupView(state('idle'), TAB, 'scanned').button.label).toBe('actionContinueTranslation');
+    expect(popupView(state('idle'), TAB, 'translated').button.label).toBe('actionShowTranslation');
+  });
+
+  it('keeps the button live when ready, so a reloaded page can show the translation again', () => {
+    const v = popupView(state('ready'), TAB, 'translated');
+    expect(v.button).toEqual({ label: 'actionShowTranslation', enabled: true, action: 'start' });
+    expect(v.message?.key).toBe('phaseReady');
+  });
+
+  it('offers redo buttons only when something is saved and nothing runs', () => {
+    expect(popupView(state('idle'), TAB, 'none').redo).toEqual([]);
+    expect(popupView(state('idle'), TAB, 'scanned').redo).toEqual(['retranslate', 'rescan']);
+    expect(popupView(state('ready'), TAB, 'translated').redo).toEqual(['retranslate', 'rescan']);
+    expect(popupView(state('error', { error: { code: 'quota', message: '' } }), TAB, 'translated').redo).toEqual([
+      'retranslate',
+      'rescan',
+    ]);
+    expect(popupView(state('scanning'), TAB, 'translated').redo).toEqual([]);
+    expect(popupView(undefined, undefined, 'translated').redo).toEqual([]);
+  });
+
+  it('reads a stored episode as a saved state', () => {
+    const ep = { key: KEY, url: TAB.url, site: '', scannedAt: 1, videoSeconds: 1, scanRate: 8, holes: [] };
+    const cue = { start: 0, end: 1, source: '好' };
+    expect(savedState(undefined)).toBe('none');
+    expect(savedState({ ...ep, cues: [] })).toBe('none');
+    expect(savedState({ ...ep, cues: [cue] })).toBe('scanned');
+    expect(savedState({ ...ep, cues: [cue], translation: { provider: 'g', model: 'm', at: 1, complete: false } })).toBe(
+      'scanned',
+    );
+    expect(savedState({ ...ep, cues: [cue], translation: { provider: 'g', model: 'm', at: 1, complete: true } })).toBe(
+      'translated',
+    );
   });
 
   it('shows Start before the service worker answers', () => {

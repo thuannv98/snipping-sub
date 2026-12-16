@@ -4,10 +4,22 @@
 import type { JobErrorCode } from './job-protocol';
 import type { MessageKey } from './i18n';
 import { episodeKey } from './store';
-import type { JobState } from './types';
+import type { Episode, JobState } from './types';
 
 /** What clicking the main button does. */
-export type MainAction = 'start' | 'stop' | 'none';
+export type MainAction = 'start' | 'stop';
+
+/** A run that redoes part of the work already saved (`StartMode` in lib/job-protocol.ts). */
+export type RedoAction = 'retranslate' | 'rescan';
+
+/** What is saved for the video in the active tab. */
+export type SavedState = 'none' | 'scanned' | 'translated';
+
+/** Reads an episode from the store as a SavedState. */
+export function savedState(episode: Episode | undefined): SavedState {
+  if (!episode?.cues.length) return 'none';
+  return episode.translation?.complete ? 'translated' : 'scanned';
+}
 
 /** Extra button shown under an error message. */
 export type ErrorAction = 'pick-region' | 'open-settings';
@@ -24,6 +36,8 @@ export interface PopupView {
   /** Status line under the button. Substitutions in `subs`. */
   message?: { key: MessageKey; subs: string[] };
   error?: { key: MessageKey; action?: ErrorAction };
+  /** Buttons that redo saved work, shown when no run is active and something is saved. */
+  redo: RedoAction[];
 }
 
 const ERROR_MESSAGES: Record<JobErrorCode, MessageKey> = {
@@ -83,13 +97,27 @@ export function isSameTarget(state: JobState, tab: ActiveTab | undefined): boole
   return !state.episodeKey || !key || state.episodeKey === key;
 }
 
-const START: PopupView['button'] = { label: 'actionScanAndTranslate', enabled: true, action: 'start' };
+const START_LABELS: Record<SavedState, MessageKey> = {
+  none: 'actionScanAndTranslate',
+  scanned: 'actionContinueTranslation',
+  translated: 'actionShowTranslation',
+};
 
 /**
- * The popup for `state` (undefined until the service worker answers) and the active tab (undefined when the tab has
- * no usable page). Only one run exists at a time, so a running job shows Stop whichever tab the popup opened on.
+ * The popup for `state` (undefined until the service worker answers), the active tab (undefined when the tab has
+ * no usable page) and what is saved for its video. Only one run exists at a time, so a running job shows Stop
+ * whichever tab the popup opened on.
+ *
+ * The main button always starts in `auto` mode, which uses what is saved: it shows a saved translation again (after a
+ * page reload, say), finishes an incomplete one, or scans. Redoing saved work is left to the `redo` buttons.
  */
-export function popupView(state: JobState | undefined, tab: ActiveTab | undefined): PopupView {
+export function popupView(
+  state: JobState | undefined,
+  tab: ActiveTab | undefined,
+  saved: SavedState = 'none',
+): PopupView {
+  const START: PopupView['button'] = { label: START_LABELS[saved], enabled: true, action: 'start' };
+  const redo: RedoAction[] = tab && saved !== 'none' ? ['retranslate', 'rescan'] : [];
   const percent = (p: number) => String(Math.round(Math.min(1, Math.max(0, p || 0)) * 100));
   switch (state?.phase) {
     case 'scanning':
@@ -99,23 +127,21 @@ export function popupView(state: JobState | undefined, tab: ActiveTab | undefine
         button: { label: 'actionStop', enabled: true, action: 'stop' },
         progress: { label, value: Math.min(1, Math.max(0, state.progress || 0)) },
         message: { key: label, subs: [percent(state.progress)] },
+        redo: [],
       };
     }
     case 'ready':
-      if (isSameTarget(state, tab))
-        return {
-          button: { label: 'actionReady', enabled: false, action: 'none' },
-          message: { key: 'phaseReady', subs: [] },
-        };
+      // Still clickable: after a page reload the overlay is gone, and this brings it back.
+      if (isSameTarget(state, tab)) return { button: START, message: { key: 'phaseReady', subs: [] }, redo };
       break;
     case 'error':
       // An error with no tab (e.g. a restarted worker that lost track) is shown wherever the popup opens.
       if (state.tabId === undefined || isSameTarget(state, tab)) {
         const code = state.error?.code ?? 'internal';
-        return { button: START, error: { key: errorMessageKey(code), action: errorAction(code) } };
+        return { button: START, error: { key: errorMessageKey(code), action: errorAction(code) }, redo };
       }
       break;
   }
-  if (!tab) return { button: { ...START, enabled: false }, message: { key: 'noTab', subs: [] } };
-  return { button: START };
+  if (!tab) return { button: { ...START, enabled: false }, message: { key: 'noTab', subs: [] }, redo };
+  return { button: START, redo };
 }

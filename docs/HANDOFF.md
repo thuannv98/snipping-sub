@@ -19,17 +19,20 @@ Mã M1 (phiên bản 0.4.0) nằm trên nhánh `dev_m1`. Mọi khâu đã nối 
 | Dịch cả lô, xử lý lỗi key và hạn mức | `lib/translate.ts`, `lib/llm.ts` | Chạy được với API thật. Chất lượng câu chữ còn cần cải thiện |
 | Lưu kết quả theo video, cài đặt, key | `lib/store.ts` | Có test |
 | Chọn vùng phụ đề trên trang | `entrypoints/region.content/`, `lib/region-picker.ts` | Chạy được trên Douyin |
-| Lớp phủ bản dịch | `entrypoints/overlay.content/`, `lib/overlay.ts` | Hiện được. Lệch nhịp sau phút 4:30 ở lần chạy đầu, đã sửa nguyên nhân, chờ người kiểm |
-| Popup và cài đặt | `entrypoints/popup/` | Viết lại cho người dùng |
+| Lớp phủ bản dịch | `entrypoints/overlay.content/`, `lib/overlay.ts`, `lib/overlay-follow.ts` | Đúng nhịp trên Douyin. Theo URL khi trang đổi video không tải lại: chờ người kiểm |
+| Popup và cài đặt | `entrypoints/popup/` | Có Hiện bản dịch, Dịch lại, Quét lại: chờ người kiểm |
 | Trang thử dịch | `entrypoints/bench/` | Công cụ dev, giữ tiếng Việt |
 | Chế độ thời gian thực, Translator API của Chrome, popup đo đạc | | Đã gỡ |
 
-Sau lần chạy đầu trên Douyin (chờ người kiểm lại):
+Sau hai lần chạy trên Douyin:
 
-- Lớp phủ lệch nhịp từ khoảng phút 4:30: mô hình dịch trả bản dịch lệch một số thứ tự, vì giữa các câu thật có nhiều câu chỉ chứa watermark (`人推荐>`). Nguyên nhân: bộ lọc dải phụ đề dựng lại câu từ dữ liệu chưa lọc watermark. Đã sửa.
-- Câu một chữ (`好`) bị sót: luật bỏ câu một chữ chỉ đọc một lần đã gỡ. Có thể còn sót nếu chữ quá nhỏ so với vùng nên không kích hoạt chụp khung.
+- Lớp phủ lệch nhịp từ khoảng phút 4:30: mô hình dịch trả bản dịch lệch một số thứ tự, vì giữa các câu thật có nhiều câu chỉ chứa watermark (`人推荐>`). Nguyên nhân: bộ lọc dải phụ đề dựng lại câu từ dữ liệu chưa lọc watermark. Đã sửa, người dùng xác nhận hết trễ.
 - Câu dịch nặng Hán Việt: câu lệnh đã dặn dùng trật tự từ tiếng Việt. Người dùng thấy ổn.
-- Chưa có nút quét lại một tập đã lưu.
+- **Còn mở, để sau:** vẫn mất một số câu ngắn 1 đến 2 chữ (`好`, `可以`...). Luật bỏ câu một chữ chỉ đọc một lần đã gỡ, nên nghi chỗ chụp khung: chỉ chụp khi vùng đổi đủ nhiều (trung bình sai khác trên ảnh xám 64x16 lớn hơn 4), chữ ít quá có thể không vượt ngưỡng. Hướng thử: đếm số điểm ảnh đổi thay vì trung bình, hoặc chụp định kỳ dù không đổi. Cần mốc thật của vài câu bị mất để đối chiếu.
+- `两日后` ra tiếng Anh ("Two days later"); bộ kiểm đầu ra chưa bắt tiếng Anh.
+- Trước đây lớp phủ không biết trang đã đổi video (Douyin đổi video không tải lại trang): bản dịch cũ chạy tiếp trên video mới, quay lại tập đã dịch thì không hiện, và nút popup kẹt ở "Đã sẵn sàng" nên không làm lại được. Đã sửa: lớp phủ theo URL, nút chính thành "Hiện bản dịch", thêm "Dịch lại" và "Quét lại". Chờ người kiểm.
+- Sau khi tải lại trang, bản dịch không tự hiện: phải bấm "Hiện bản dịch". Tự hiện sẽ cần quyền chạy script trên cả trang Douyin, chưa xin (quy tắc 5).
+- "Quét lại" quét từ chỗ đang xem đến hết video, như lần quét đầu. Bản cũ chỉ bị thay khi quét xong.
 
 ## Chạy
 

@@ -3,11 +3,16 @@ import { browser } from 'wxt/browser';
 import { createJob, JobError, type Job } from '../lib/job';
 import { isJobRequest, JOB_STATE_KEY, type JobRequest, type JobStateMsg } from '../lib/job-protocol';
 import type { Reply, VideoTimeMsg } from '../lib/messages';
-import type { OverlayCuesMsg, OverlayReply } from '../lib/overlay-protocol';
+import {
+  isOverlayLookupMsg,
+  type OverlayCuesMsg,
+  type OverlayLookupMsg,
+  type OverlayReply,
+} from '../lib/overlay-protocol';
 import { pickRegion } from '../lib/region-picker';
 import { isRegionPickedMsg, shouldResetAfterRegionPick, type RegionPickedMsg } from '../lib/region-protocol';
 import { createScanDriver } from '../lib/scan-driver';
-import { createStore } from '../lib/store';
+import { createStore, episodeKey } from '../lib/store';
 import { translateCues } from '../lib/translate';
 import type { JobState } from '../lib/types';
 
@@ -39,8 +44,30 @@ async function showOverlay(tabId: number, msg: OverlayCuesMsg): Promise<void> {
   if (!reply?.ok) throw new JobError('overlay', `Overlay refused the cues: ${reply ? reply.reason : 'no reply'}`);
 }
 
+const store = createStore(browser.storage.local);
+
+/**
+ * The saved translation for the video at `url`, as an overlay message, or null when there is none. Asked by the overlay
+ * content script when the page changes video without a reload.
+ */
+async function lookupOverlay(url: string): Promise<OverlayCuesMsg | null> {
+  let key: string;
+  try {
+    key = episodeKey(url);
+  } catch {
+    return null;
+  }
+  const [episode, region, settings] = await Promise.all([
+    store.getEpisode(key),
+    store.getRegion(url),
+    store.getSettings(),
+  ]);
+  if (!episode || !region || !episode.cues.some((c) => c.text)) return null;
+  return { type: 'overlay-cues', cues: episode.cues, region, cueLeadSeconds: settings.cueLeadSeconds, episodeKey: key };
+}
+
 const job: Job = createJob({
-  store: createStore(browser.storage.local),
+  store,
   session: {
     load: async () => (await browser.storage.session.get(JOB_STATE_KEY))[JOB_STATE_KEY] as JobState | undefined,
     save: (state) => browser.storage.session.set({ [JOB_STATE_KEY]: state }),
@@ -66,7 +93,7 @@ async function handleJob(msg: JobRequest): Promise<Reply<JobState>> {
     case 'job-start': {
       // No storage read or other wait before this point beyond the tab lookup: tabCapture needs the click's grant.
       const url = msg.url ?? (await browser.tabs.get(msg.tabId)).url ?? '';
-      return { ok: true, data: await job.start({ tabId: msg.tabId, url }) };
+      return { ok: true, data: await job.start({ tabId: msg.tabId, url, mode: msg.mode }) };
     }
   }
 }
@@ -78,29 +105,39 @@ export default defineBackground(() => {
   browser.commands.onCommand.addListener((command, tab) => {
     if (command === 'pick-region' && tab?.id !== undefined) void pickRegion(tab.id);
   });
-  browser.runtime.onMessage.addListener((msg: VideoTimeMsg | JobRequest | RegionPickedMsg, sender, sendResponse) => {
-    if (isRegionPickedMsg(msg)) {
-      // A region was just picked in a tab (the popup may already be closed). If that tab's last run failed for want
-      // of a region, go back to idle so the popup offers "Scan and translate" again.
-      const tabId = sender.tab?.id;
-      void job
-        .get()
-        .then((state) => (shouldResetAfterRegionPick(state, tabId, msg.result) ? job.stop() : undefined))
-        .catch(() => {});
-      return;
-    }
-    if (msg?.to !== 'bg') return;
-    if (msg.type === 'vt') {
-      // Video clock from the page: forward to offscreen, no reply needed.
-      scanDriver.onVideoTime(msg);
-      void browser.runtime.sendMessage({ ...msg, to: 'offscreen' }).catch(() => {});
-      return;
-    }
-    if (isJobRequest(msg)) {
-      handleJob(msg)
-        .then(sendResponse)
-        .catch((e) => sendResponse({ ok: false, error: e instanceof Error ? e.message : String(e) }));
-      return true; // reply asynchronously
-    }
-  });
+  browser.runtime.onMessage.addListener(
+    (msg: VideoTimeMsg | JobRequest | RegionPickedMsg | OverlayLookupMsg, sender, sendResponse) => {
+      if (isRegionPickedMsg(msg)) {
+        // A region was just picked in a tab (the popup may already be closed). If that tab's last run failed for want
+        // of a region, go back to idle so the popup offers "Scan and translate" again.
+        const tabId = sender.tab?.id;
+        void job
+          .get()
+          .then((state) => (shouldResetAfterRegionPick(state, tabId, msg.result) ? job.stop() : undefined))
+          .catch(() => {});
+        return;
+      }
+      if (msg?.to !== 'bg') return;
+      if (isOverlayLookupMsg(msg)) {
+        // Only the overlay content script, running in a tab, asks this.
+        if (sender.tab?.id === undefined) return;
+        lookupOverlay(msg.url)
+          .then(sendResponse)
+          .catch(() => sendResponse(null));
+        return true;
+      }
+      if (msg.type === 'vt') {
+        // Video clock from the page: forward to offscreen, no reply needed.
+        scanDriver.onVideoTime(msg);
+        void browser.runtime.sendMessage({ ...msg, to: 'offscreen' }).catch(() => {});
+        return;
+      }
+      if (isJobRequest(msg)) {
+        handleJob(msg)
+          .then(sendResponse)
+          .catch((e) => sendResponse({ ok: false, error: e instanceof Error ? e.message : String(e) }));
+        return true; // reply asynchronously
+      }
+    },
+  );
 });

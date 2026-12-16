@@ -16,6 +16,11 @@ export interface OverlayCuesMsg {
   region: RegionFrac;
   /** Show each cue this many seconds earlier than its scanned time (`Settings.cueLeadSeconds`). */
   cueLeadSeconds: number;
+  /**
+   * The episode these cues belong to (`episodeKey` in lib/store.ts). When the page moves to another video without a
+   * reload, the content script hides the cues of this one and asks for the new one's (`OverlayLookupMsg`).
+   */
+  episodeKey?: string;
 }
 
 /** Remove the overlay: no element or page listener is left. A later `overlay-cues` creates it again. */
@@ -27,6 +32,22 @@ export type OverlayMsg = OverlayCuesMsg | OverlayRemoveMsg;
 
 /** What the content script answers. `ok: false` with `reason: 'no-video'` when no visible video was found. */
 export type OverlayReply = { ok: true } | { ok: false; reason: 'no-video' | 'bad-message' };
+
+/**
+ * Content script -> service worker, when the page URL now names another episode than the one shown (a site that
+ * changes video without a reload). Reply: the `OverlayCuesMsg` for that episode, or null when nothing translated is
+ * saved for it.
+ */
+export interface OverlayLookupMsg {
+  to: 'bg';
+  type: 'overlay-lookup';
+  url: string;
+}
+
+export function isOverlayLookupMsg(m: unknown): m is OverlayLookupMsg {
+  const o = m as { to?: unknown; type?: unknown; url?: unknown } | null;
+  return o?.to === 'bg' && o.type === 'overlay-lookup' && typeof o.url === 'string';
+}
 
 export function isOverlayMsg(m: unknown): m is OverlayMsg {
   const t = (m as { type?: unknown } | null)?.type;

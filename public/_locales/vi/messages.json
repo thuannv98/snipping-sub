@@ -47,9 +47,29 @@
     "message": "Dừng",
     "description": "Main popup button while scanning or translating."
   },
-  "actionReady": {
-    "message": "Đã sẵn sàng",
-    "description": "Main popup button (disabled) when the translation is showing on this video."
+  "actionShowTranslation": {
+    "message": "Hiện bản dịch",
+    "description": "Main popup button when a complete translation is saved for this video: show it on the video again."
+  },
+  "actionContinueTranslation": {
+    "message": "Dịch tiếp",
+    "description": "Main popup button when the video is scanned but the translation is missing or unfinished."
+  },
+  "actionRetranslate": {
+    "message": "Dịch lại",
+    "description": "Popup button: keep the scanned lines and translate them all again."
+  },
+  "actionRescan": {
+    "message": "Quét lại",
+    "description": "Popup button: scan the video again from the current position, then translate."
+  },
+  "actionRescanHint": {
+    "message": "Quét lại từ chỗ đang xem đến hết video, rồi dịch. Bản cũ chỉ bị thay khi quét xong.",
+    "description": "Tooltip of the rescan button."
+  },
+  "actionRetranslateHint": {
+    "message": "Giữ các câu đã quét, dịch lại toàn bộ.",
+    "description": "Tooltip of the retranslate button."
   },
   "phaseScanning": {
     "message": "Đang quét phụ đề: $1%",
@@ -60,7 +80,7 @@
     "description": "Progress text while translating. $1 is a percentage."
   },
   "phaseReady": {
-    "message": "Bản dịch đang hiện trên video. Bấm phát để xem.",
+    "message": "Bản dịch đã sẵn sàng. Bấm phát để xem, nếu không thấy thì bấm Hiện bản dịch.",
     "description": "Shown when the job is ready on this tab."
   },
   "busyHint": {
