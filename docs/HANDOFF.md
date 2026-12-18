@@ -10,7 +10,7 @@ Extension Chrome (Manifest V3, WXT, TypeScript) dịch phụ đề in cứng tr�
 
 Mã M1 (phiên bản 0.4.0) nằm trên nhánh `dev_m1`. M1 đã nghiệm thu ngày 18/12/2026: tác giả xem trọn ba tập của ba phim trên Douyin ở 8x, kết quả ở mục "Kết quả đo đến nay" của `docs/SPEC.md`. Các lỗi gặp trước nghiệm thu và những việc còn theo dõi ở cuối bảng.
 
-Mã M2 nằm trên nhánh `dev_m2`, chia việc theo `docs/ISSUES-M2.md`. Các việc B-01 đến B-08, B-10 và phần thuần của B-11 đã có mã và test trên trang giả lập; mọi phần cần Douyin thật vẫn **chờ người kiểm**. Mã, chú thích và commit viết bằng tiếng Anh; chữ hiện cho người dùng là tiếng Việt, nằm trong `public/_locales/vi/messages.json`.
+Mã M2 nằm trên nhánh `dev_m2`, chia việc theo `docs/ISSUES-M2.md`. Các việc B-01 đến B-08, B-10 và B-11 đã có mã và test trên trang giả lập; mọi phần cần Douyin thật vẫn **chờ người kiểm**. Mã, chú thích và commit viết bằng tiếng Anh; chữ hiện cho người dùng là tiếng Việt, nằm trong `public/_locales/vi/messages.json`.
 
 | Phần | Tệp | Trạng thái |
 | --- | --- | --- |
@@ -43,6 +43,7 @@ Sau hai lần chạy trên Douyin:
 - Sau khi tải lại trang, bản dịch không tự hiện: phải bấm "Hiện bản dịch". B-07 thêm lựa chọn "Tự hiện bản dịch trên trang này" trong popup: xin quyền cho đúng origin đó khi người dùng bấm, rồi đăng ký lớp phủ cho origin ấy (`lib/autoshow.ts`). Gỡ trong Cài đặt. **Chờ người kiểm** trên Douyin.
 - Trước đây lớp phủ biến mất khi xem toàn màn hình. B-08: khi trình phát vào toàn màn hình, lớp phủ chuyển vào bên trong phần tử toàn màn hình, thoát thì chuyển về (`lib/overlay-host.ts`); sửa câu vẫn dùng được, ô sửa đang mở thì đi theo. Giới hạn: nếu trang cho chính thẻ `<video>` toàn màn hình (nút toàn màn hình của trình phát mặc định) thì không vẽ được gì lên trên, lớp phủ hiện lại khi thoát. Phím F11 của trình duyệt và "toàn màn hình trong trang" chỉ đổi cỡ, lớp phủ theo được. **Chờ người kiểm** trên Douyin: cả nút toàn màn hình của trang lẫn phím tắt.
 - "Quét lại" quét từ chỗ đang xem đến hết video, như lần quét đầu. Bản cũ chỉ bị thay khi quét xong.
+- Lồng tiếng bản đầu (B-11): bật bằng ô "Lồng tiếng" trong popup hoặc phím Alt+Shift+D, mặc định tắt. Content script lớp phủ đọc bản dịch bằng `speechSynthesis` của trang với giọng tiếng Việt (ưu tiên Linh), theo bộ lập lịch `lib/dub.ts`; phần nối với video, giọng và âm lượng ở `lib/dub-driver.ts`. Hạ tiếng video trong lúc đọc (hệ số trong Cài đặt, mặc định 0,25), trả đúng âm lượng cũ khi tắt hoặc gỡ lớp phủ. Dòng chẩn đoán "Dub: ..." nằm cùng các dòng chẩn đoán khác. Chrome chặn `speechSynthesis.speak` trên trang chưa có cú bấm hay phím nào của người dùng (lỗi `not-allowed`, trừ khi trang được phép tự phát có tiếng): khi đó lớp phủ báo "bấm vào video một lần" và đọc tiếp sau cú bấm. Không dùng `chrome.tts`, không xin quyền mới. **Chờ người kiểm** trên Douyin (bảng ở mục B-11 của `docs/ISSUES-M2.md`).
 
 ## Chạy
 

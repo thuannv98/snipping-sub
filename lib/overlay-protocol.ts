@@ -22,6 +22,101 @@ export interface OverlayCuesMsg {
    * reload, the content script hides the cues of this one and asks for the new one's (`OverlayLookupMsg`).
    */
   episodeKey?: string;
+  /** Dubbing options (B-11), so a page that shows cues by itself (auto-show, a video change) dubs as the user chose. */
+  dub?: DubOptions;
+}
+
+/** Dubbing options (B-11), stored by the service worker (`Store.getDubOptions`). */
+export interface DubOptions {
+  /** Read the translation aloud. Default off. */
+  on: boolean;
+  /** Video volume while a line is read, as a fraction of the user's volume (0..1). */
+  duck: number;
+}
+
+/** Turn dubbing on or off in the tab, or change its options (B-11). Reply: `DubStatus`. */
+export interface OverlayDubMsg {
+  type: 'overlay-dub';
+  dub: DubOptions;
+}
+
+/** What the content script answers to `OverlayDubMsg`. */
+export interface DubStatus {
+  /** Dubbing is on now. False when asked off, or when it could not start (`reason`). */
+  on: boolean;
+  /** Why it could not start: no Vietnamese voice installed, or no speechSynthesis at all. */
+  reason?: 'no-voice' | 'no-synth';
+  /** Name and language of the voice in use. */
+  voice?: string;
+  /** An overlay with cues is up, so there is something to read now. */
+  overlay: boolean;
+  /**
+   * The page has had a user click or key press (navigator.userActivation.hasBeenActive). Chrome refuses
+   * speechSynthesis.speak on a page that has not, unless its media engagement lets it autoplay with sound.
+   */
+  activation: boolean;
+}
+
+export function isOverlayDubMsg(m: unknown): m is OverlayDubMsg {
+  const o = m as { type?: unknown; dub?: Partial<DubOptions> } | null;
+  return (
+    o?.type === 'overlay-dub' &&
+    typeof o.dub === 'object' &&
+    o.dub !== null &&
+    typeof o.dub.on === 'boolean' &&
+    Number.isFinite(o.dub.duck)
+  );
+}
+
+/** Content script -> service worker: the dubbing diagnostic line (B-11), stored under `DUB_DIAG_KEY`. No reply. */
+export interface DubDiagMsg {
+  to: 'bg';
+  type: 'dub-diag';
+  line: string;
+}
+
+export function isDubDiagMsg(m: unknown): m is DubDiagMsg {
+  const o = m as { to?: unknown; type?: unknown; line?: unknown } | null;
+  return o?.to === 'bg' && o.type === 'dub-diag' && typeof o.line === 'string';
+}
+
+/** `chrome.storage.local` item holding the latest dubbing diagnostic line, shown with the other diagnostic lines. */
+export const DUB_DIAG_KEY = 'dubDiag';
+
+/**
+ * Popup -> service worker: change the dubbing options (B-11) and apply them to tab `tabId`. Turning on injects the
+ * overlay script there (the popup's activeTab grant). Reply: `DubSetReply`.
+ */
+export interface DubSetMsg {
+  to: 'bg';
+  type: 'dub-set';
+  tabId: number;
+  on?: boolean;
+  duck?: number;
+}
+
+export function isDubSetMsg(m: unknown): m is DubSetMsg {
+  const o = m as { to?: unknown; type?: unknown; tabId?: unknown; on?: unknown; duck?: unknown } | null;
+  return (
+    o?.to === 'bg' &&
+    o.type === 'dub-set' &&
+    typeof o.tabId === 'number' &&
+    (o.on === undefined || typeof o.on === 'boolean') &&
+    (o.duck === undefined || Number.isFinite(o.duck))
+  );
+}
+
+/**
+ * - `on`: reading now. `no-overlay`: on, but there is no translation on the video yet.
+ * - `off`: off. `no-voice`: could not turn on, no Vietnamese voice (stored off again).
+ * - `unavailable`: the tab could not be reached (a page extensions cannot run on).
+ */
+export interface DubSetReply {
+  on: boolean;
+  result: 'on' | 'no-overlay' | 'off' | 'no-voice' | 'unavailable';
+  voice?: string;
+  /** See `DubStatus.activation`. */
+  activation?: boolean;
 }
 
 /** Remove the overlay: no element or page listener is left. A later `overlay-cues` creates it again. */

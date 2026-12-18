@@ -9,6 +9,7 @@
 //   apiKey:<provider>      string
 //   translate.batchSize    number (advanced; absent means DEFAULT_BATCH_SIZE in lib/translate.ts)
 //   translate.cast         false when the character table (B-05) is turned off (advanced; absent means on)
+//   dub.v1                 DubOptions: dubbing on or off and the duck factor (B-11; absent means off, 0.25)
 //
 // One item per episode (rather than one big array) keeps each write small and lets the service worker and the
 // popup write different episodes at the same time without one overwriting the other. There is no separate index:
@@ -17,6 +18,8 @@
 //
 // API keys sit under their own items. Only getKey returns one, and no error thrown here contains one.
 
+import { clampDuck, DEFAULT_DUCK } from './dub-driver';
+import type { DubOptions } from './overlay-protocol';
 import type { Episode, RegionFrac, Settings } from './types';
 
 /** The subset of chrome.storage.StorageArea the store uses. `browser.storage.local` satisfies it. */
@@ -52,6 +55,10 @@ const KEY_PREFIX = 'apiKey:';
 // Kept outside Settings: lib/types.ts is the shared data contract and stays unchanged in M2.
 const BATCH_SIZE_ITEM = 'translate.batchSize';
 const CAST_ITEM = 'translate.cast';
+const DUB_ITEM = 'dub.v1';
+
+/** Dubbing defaults (B-11): off, video at a quarter of the user's volume while a line is read. */
+export const DEFAULT_DUB: Readonly<DubOptions> = Object.freeze({ on: false, duck: DEFAULT_DUCK });
 
 /** Bounds of the advanced batch size setting (lines per translation call). */
 export const BATCH_SIZE_MIN = 10;
@@ -117,6 +124,11 @@ export interface Store {
   /** Whether to generate and send a character table before translating (B-05). Default true. */
   getCastEnabled(): Promise<boolean>;
   putCastEnabled(on: boolean): Promise<void>;
+
+  /** Dubbing options (B-11). */
+  getDubOptions(): Promise<DubOptions>;
+  /** Merges `patch` (duck clamped to 0..1) and returns the result. */
+  putDubOptions(patch: Partial<DubOptions>): Promise<DubOptions>;
 
   getKey(provider: Provider): Promise<string | undefined>;
   /** Stores the trimmed key; an empty key removes it. */
@@ -206,6 +218,17 @@ export function createStore(area: StorageArea, maxEpisodes = MAX_EPISODES): Stor
       else await area.set({ [CAST_ITEM]: false });
     },
 
+    async getDubOptions() {
+      return sanitizeDub((await area.get(DUB_ITEM))[DUB_ITEM]);
+    },
+
+    async putDubOptions(patch) {
+      const current = sanitizeDub((await area.get(DUB_ITEM))[DUB_ITEM]);
+      const next = sanitizeDub({ ...current, ...patch });
+      await area.set({ [DUB_ITEM]: next });
+      return next;
+    },
+
     async getKey(provider) {
       const item = KEY_PREFIX + checkProvider(provider);
       const key = (await area.get(item))[item];
@@ -224,6 +247,11 @@ export function createStore(area: StorageArea, maxEpisodes = MAX_EPISODES): Stor
       }
     },
   };
+}
+
+function sanitizeDub(v: unknown): DubOptions {
+  const o = isObject(v) ? v : {};
+  return { on: o.on === true, duck: typeof o.duck === 'number' ? clampDuck(o.duck) : DEFAULT_DUCK };
 }
 
 function clampBatchSize(n: number): number {

@@ -11,6 +11,7 @@ import { createAutoshow } from '../../lib/autoshow';
 import type { JobRequest } from '../../lib/job-protocol';
 import { testKey } from '../../lib/key-test';
 import type { Reply } from '../../lib/messages';
+import type { DubOptions, DubSetReply } from '../../lib/overlay-protocol';
 import { createStore, MemoryStorage } from '../../lib/store';
 import type { Episode, JobPhase, JobState } from '../../lib/types';
 import { FakePermissions, FakeScripting } from '../support/fake-autoshow';
@@ -49,7 +50,12 @@ function harness(initial: JobState = { phase: 'idle', progress: 0 }, storage = n
     copyText: vi.fn(async () => {}),
     openBench: vi.fn(),
     testKey: vi.fn(testKey),
-    shortcut: async () => 'Alt+Shift+R',
+    shortcut: async (command) => (command === 'toggle-dub' ? 'Alt+Shift+D' : 'Alt+Shift+R'),
+    setDub: vi.fn(async (_tabId: number, patch: Partial<DubOptions>): Promise<DubSetReply> =>
+      patch.on === false
+        ? { on: false, result: 'off' }
+        : { on: true, result: 'on', voice: 'Linh (vi-VN)', activation: true },
+    ),
     autoshow: createAutoshow({ permissions, scripting, storage }),
   };
   document.body.innerHTML = '<div id="app"></div>';
@@ -490,10 +496,12 @@ describe('popup leftovers from the measurement UI', () => {
   it('has no region percent inputs and no Translator test buttons', async () => {
     const h = harness();
     await mount(h);
-    // Number fields: the advanced batch size (B-03) and the control scan length (B-01, Diagnostics).
+    // Number fields: the advanced batch size (B-03), the control scan length (B-01, Diagnostics) and the dubbing
+    // volume factor (B-11).
     expect([...document.querySelectorAll('input[type="number"]')].map((e) => e.id).sort()).toEqual([
       'batch-size',
       'control-seconds',
+      'dub-duck',
     ]);
     for (const id of ['x', 'y', 'w', 'h', 'scanSeconds', 'scanToBench', 'bench'])
       expect(document.getElementById(id)).toBe(null);
@@ -581,5 +589,61 @@ describe('popup auto-show (B-07)', () => {
     await mount(h);
     h.emit({ phase: 'ready', tabId: 7, progress: 1 });
     expect($('#autoshow-on').hidden).toBe(true);
+  });
+});
+
+describe('popup dubbing toggle (B-11)', () => {
+  it('starts off, shows the shortcut, and turns on for the active tab', async () => {
+    const h = harness();
+    await mount(h);
+    const box = $<HTMLInputElement>('#dub');
+    expect(box.checked).toBe(false);
+    expect($('#dub-shortcut').textContent).toBe('dubShortcut');
+    box.checked = true;
+    box.dispatchEvent(new Event('change'));
+    await flush();
+    expect(h.deps.setDub).toHaveBeenCalledWith(TAB.id, { on: true });
+    expect($('#dub-status').textContent).toBe('dubOn');
+    expect(box.checked).toBe(true);
+  });
+
+  it('says how to install a voice when there is none, and unticks the box', async () => {
+    const h = harness();
+    h.deps.setDub = vi.fn(async () => ({ on: false, result: 'no-voice' as const }));
+    await mount(h);
+    const box = $<HTMLInputElement>('#dub');
+    box.checked = true;
+    box.dispatchEvent(new Event('change'));
+    await flush();
+    expect($('#dub-status').textContent).toBe('dubNoVoice');
+    expect(box.checked).toBe(false);
+  });
+
+  it('warns that a click on the page may be needed, and when there is no translation on it yet', async () => {
+    const h = harness();
+    h.deps.setDub = vi.fn(async () => ({ on: true, result: 'no-overlay' as const, activation: false }));
+    await mount(h);
+    const box = $<HTMLInputElement>('#dub');
+    box.checked = true;
+    box.dispatchEvent(new Event('change'));
+    await flush();
+    expect($('#dub-status').textContent).toBe('dubNoOverlay dubNeedsClick');
+  });
+
+  it('shows the stored choice and stores the duck factor, clamped; applies it at once when dubbing is on', async () => {
+    const storage = new MemoryStorage();
+    await createStore(storage).putDubOptions({ on: true, duck: 0.4 });
+    const h = harness(undefined, storage);
+    await mount(h);
+    expect($<HTMLInputElement>('#dub').checked).toBe(true);
+    const duck = $<HTMLInputElement>('#dub-duck');
+    expect(duck.value).toBe('0.4');
+    duck.value = '3';
+    duck.dispatchEvent(new Event('change'));
+    await flush();
+    await flush();
+    expect(duck.value).toBe('1');
+    expect(await h.deps.store.getDubOptions()).toEqual({ on: true, duck: 1 });
+    expect(h.deps.setDub).toHaveBeenCalledWith(TAB.id, { duck: 1 });
   });
 });

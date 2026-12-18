@@ -24,6 +24,7 @@ import type { JobRequest, StartMode } from '../../lib/job-protocol';
 import { keyTestMessageKey, type KeyTestOutcome } from '../../lib/key-test';
 import { PRESETS } from '../../lib/llm';
 import type { Reply } from '../../lib/messages';
+import type { DubOptions, DubSetReply } from '../../lib/overlay-protocol';
 import {
   popupView,
   savedState,
@@ -48,13 +49,18 @@ export interface PopupDeps {
   pickRegion(tabId: number): Promise<RegionPickResult>;
   /** Asks for an optional host permission, e.g. `https://example.com/*`. Must run inside a click. */
   requestOrigin(pattern: string): Promise<boolean>;
-  /** The latest diagnostic lines: scan (`SCAN_DIAG_KEY`), translation (`TRANSLATE_DIAG_KEY`), timing (`TIMING_DIAG_KEY`). */
+  /**
+   * The latest diagnostic lines: scan (`SCAN_DIAG_KEY`), translation (`TRANSLATE_DIAG_KEY`), timing
+   * (`TIMING_DIAG_KEY`), dubbing (`DUB_DIAG_KEY`).
+   */
   readDiag(): Promise<string | undefined>;
   copyText(text: string): Promise<void>;
   openBench(): void;
   testKey(settings: Settings, apiKey: string | undefined): Promise<KeyTestOutcome>;
-  /** The key combination bound to region picking, if any. */
-  shortcut(): Promise<string | undefined>;
+  /** The key combination bound to a manifest command (`pick-region`, `toggle-dub`), if any. */
+  shortcut(command: string): Promise<string | undefined>;
+  /** Dubbing (B-11): store the change and apply it on the active tab, through the service worker. Call from the click. */
+  setDub(tabId: number, patch: Partial<DubOptions>): Promise<DubSetReply>;
   /** Auto-show after a reload (B-07). `grant` must be called straight from the click. */
   autoshow: Pick<Autoshow, 'list' | 'grant' | 'revoke'>;
   /** Control scans (B-01). Without it the Diagnostics section has no control scan tools. */
@@ -104,6 +110,17 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
   };
   const redoRow = el('div', { id: 'redo', class: 'row', hidden: '' }, redoBtns.retranslate, redoBtns.rescan);
   const autoshowBtn = el('button', { id: 'autoshow-on', hidden: '' }, t('autoshowOffer'));
+  // Dubbing (B-11): read the translation aloud.
+  const dubInput = el('input', { id: 'dub', type: 'checkbox' });
+  const dubShortcut = el('p', { id: 'dub-shortcut', class: 'status' });
+  const dubStatus = el('p', { id: 'dub-status', class: 'status', 'aria-live': 'polite' });
+  const dubBox = el(
+    'div',
+    { id: 'dub-box' },
+    el('label', { class: 'check' }, dubInput, t('dubToggle')),
+    dubStatus,
+    dubShortcut,
+  );
   const autoshowStatus = el('p', { id: 'autoshow-status', class: 'status', 'aria-live': 'polite' });
   // Asked before a rescan drops lines the user edited on the overlay (B-06).
   const rescanWarnText = el('p', { id: 'rescan-warning' });
@@ -153,6 +170,7 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
     placeholder: String(DEFAULT_BATCH_SIZE),
   });
   const castInput = el('input', { id: 'cast', type: 'checkbox' });
+  const duckInput = el('input', { id: 'dub-duck', type: 'number', min: '0', max: '1', step: '0.05' });
   const repickBtn = el('button', { id: 'repick' }, t('actionRepickRegion'));
   const shortcutHint = el('p', { id: 'shortcut', class: 'status' });
   const regionStatus = el('p', { id: 'region-status', class: 'status' });
@@ -174,6 +192,8 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
     el('p', { class: 'status' }, t('settingsBatchSizeHint', String(DEFAULT_BATCH_SIZE))),
     el('label', { class: 'check' }, castInput, t('settingsCast')),
     el('p', { class: 'status' }, t('settingsCastHint')),
+    el('label', {}, t('settingsDuck'), duckInput),
+    el('p', { class: 'status' }, t('settingsDuckHint')),
     el('div', { class: 'field' }, el('span', {}, t('settingsRegion')), repickBtn, shortcutHint, regionStatus),
     el('h2', {}, t('episodesTitle')),
     episodesList,
@@ -233,6 +253,7 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
     autoshowBtn,
     autoshowStatus,
     rescanAsk,
+    dubBox,
     settings,
     diag,
   );
@@ -488,6 +509,37 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
 
   castInput.addEventListener('change', () => void store.putCastEnabled(castInput.checked));
 
+  // ---------- Dubbing behaviour ----------
+
+  function showDub(reply: DubSetReply): void {
+    dubInput.checked = reply.on;
+    let text = '';
+    if (reply.result === 'on') text = t('dubOn', reply.voice ?? '');
+    else if (reply.result === 'no-overlay') text = t('dubNoOverlay');
+    else if (reply.result === 'no-voice') text = t('dubNoVoice');
+    else if (reply.result === 'unavailable') text = t('dubUnavailable');
+    if (reply.on && reply.activation === false) text += ' ' + t('dubNeedsClick');
+    dubStatus.textContent = text.trim();
+  }
+
+  function sendDub(patch: Partial<DubOptions>): void {
+    if (!tab) return void (dubStatus.textContent = t('dubUnavailable'));
+    // Nothing awaited first: the service worker injects the overlay with the activeTab grant.
+    void deps.setDub(tab.id, patch).then(showDub, () => showDub({ on: false, result: 'unavailable' }));
+  }
+
+  dubInput.addEventListener('change', () => sendDub({ on: dubInput.checked }));
+  dubInput.disabled = !tab;
+
+  duckInput.addEventListener('change', async () => {
+    const raw = Number(duckInput.value);
+    const duck = Number.isFinite(raw) ? Math.min(1, Math.max(0, raw)) : undefined;
+    const kept = duck === undefined ? await store.getDubOptions() : await store.putDubOptions({ duck });
+    duckInput.value = String(kept.duck);
+    // Applies at once where dubbing runs; stored only when it is off.
+    if (kept.on && tab) sendDub({ duck: kept.duck });
+  });
+
   async function renderEpisodes(): Promise<void> {
     const episodes = await store.listEpisodes();
     if (!episodes.length) {
@@ -623,19 +675,25 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
   await refreshSaved();
   render(undefined);
   renderModel();
-  const [reply, diagLine, keys] = await Promise.all([
+  const [reply, diagLine, keys, dubKeys] = await Promise.all([
     deps.sendJob({ to: 'bg', type: 'job-get' }).catch(() => undefined),
     deps.readDiag(),
-    deps.shortcut().catch(() => undefined),
+    deps.shortcut('pick-region').catch(() => undefined),
+    deps.shortcut('toggle-dub').catch(() => undefined),
     renderKeyState(),
     renderEpisodes(),
     renderAutoshow(),
     store.getBatchSize().then((n) => void (batchInput.value = n === undefined ? '' : String(n))),
     store.getCastEnabled().then((on) => void (castInput.checked = on)),
+    store.getDubOptions().then((d) => {
+      dubInput.checked = d.on;
+      duckInput.value = String(d.duck);
+    }),
     deps.controlScans ? renderControl() : undefined,
   ]);
   if (reply?.ok) render(reply.data);
   diagText.textContent = diagLine || t('diagEmpty');
   diagCopyBtn.disabled = !diagLine;
   shortcutHint.textContent = keys ? t('regionShortcut', keys) : '';
+  dubShortcut.textContent = dubKeys ? t('dubShortcut', dubKeys) : '';
 }

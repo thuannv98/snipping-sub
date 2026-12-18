@@ -30,6 +30,11 @@ export default defineConfig({
         suggested_key: { default: 'Alt+Shift+R' },
         description: '__MSG_commandPickRegion__',
       },
+      // Turn dubbing (B-11) on or off on the active tab.
+      'toggle-dub': {
+        suggested_key: { default: 'Alt+Shift+D' },
+        description: '__MSG_commandToggleDub__',
+      },
     },
   },
 });

@@ -46,6 +46,14 @@ export interface Overlay {
    * video. 'fullscreen-video' means the video element itself is fullscreen, where nothing can be drawn over it.
    */
   readonly spot: HostSpot;
+  /** The cue list drawn, sorted, with the user's edits (read by the dubbing driver, B-11). A new array on change. */
+  readonly cues: readonly Cue[];
+  readonly cueLeadSeconds: number;
+  /**
+   * Show a short message in place of the line (B-11: dubbing on or off, no voice, blocked by Chrome), even while the
+   * translation is hidden. Gone after `ms` (0: until replaced or cleared with null) or on a click.
+   */
+  notice(text: string | null, ms?: number): void;
   /** Remove every element, listener, observer and frame callback this overlay added. Safe to call twice. */
   destroy(): void;
 }
@@ -146,6 +154,7 @@ const STYLE = `
   cursor: pointer;
 }
 .box.editing { cursor: auto; }
+.box.notice { font-style: italic; font-size: 0.75em !important; }
 .edit {
   box-sizing: border-box;
   display: block;
@@ -173,6 +182,9 @@ export function createOverlay(video: HTMLVideoElement, initial: OverlayOptions, 
   let dead = false;
   let current = -2; // index of the cue last looked up; -2 forces a lookup
   let text = '';
+  /** Message shown in place of the line (`notice`), or ''. */
+  let notice = '';
+  let noticeTimer = 0;
   /** The open edit: the cue as it was, and whether the video was playing before we paused it. */
   let editing: { cue: Cue; wasPlaying: boolean; input: HTMLInputElement } | null = null;
 
@@ -190,7 +202,7 @@ export function createOverlay(video: HTMLVideoElement, initial: OverlayOptions, 
   const moveTo = fixedPlacer(host);
 
   const place = () => {
-    if (dead || !visible || !text) return;
+    if (dead || !(notice || editing || (visible && text))) return;
     const v = video.getBoundingClientRect();
     const fontPx = Math.round(Math.min(32, Math.max(14, v.height * 0.045)));
     box.style.fontSize = `${fontPx}px`;
@@ -201,7 +213,7 @@ export function createOverlay(video: HTMLVideoElement, initial: OverlayOptions, 
   };
 
   const render = () => {
-    const show = visible && (!!text || !!editing);
+    const show = !!notice || (visible && (!!text || !!editing));
     host.style.display = show ? 'block' : 'none';
     if (show) place();
   };
@@ -215,8 +227,24 @@ export function createOverlay(video: HTMLVideoElement, initial: OverlayOptions, 
     const next = i >= 0 ? (cues[i]!.text ?? '') : '';
     if (next === text) return;
     text = next;
-    box.textContent = text;
+    paint();
+  };
+
+  /** Put the notice or the line into the box (not while the edit field is in it). */
+  const paint = () => {
+    if (editing) return;
+    box.classList.toggle('notice', !!notice);
+    box.textContent = notice || text;
     render();
+  };
+
+  const setNotice = (message: string | null, ms = 3000) => {
+    if (dead) return;
+    if (noticeTimer) win.clearTimeout(noticeTimer);
+    noticeTimer = 0;
+    notice = message ?? '';
+    if (notice && ms > 0) noticeTimer = win.setTimeout(() => setNotice(null), ms);
+    paint();
   };
 
   // Frame loop: one read per presented frame, or per animation frame where requestVideoFrameCallback is missing.
@@ -283,7 +311,9 @@ export function createOverlay(video: HTMLVideoElement, initial: OverlayOptions, 
   /** Clicks on the line: open the editor. Pointer events stop here, so the page does not also act on them. */
   const onBoxPointer = (e: Event) => {
     e.stopPropagation();
-    if (e.type === 'click' && !editing) startEdit();
+    if (e.type !== 'click' || editing) return;
+    if (notice) setNotice(null);
+    else startEdit();
   };
   const BOX_EVENTS = ['pointerdown', 'pointerup', 'mousedown', 'mouseup', 'click', 'dblclick'] as const;
   for (const type of BOX_EVENTS) box.addEventListener(type, onBoxPointer);
@@ -300,6 +330,7 @@ export function createOverlay(video: HTMLVideoElement, initial: OverlayOptions, 
 
   const startEdit = (): boolean => {
     if (dead || editing || !visible || !text || current < 0) return false;
+    if (notice) setNotice(null);
     const cue = cues[current]!;
     const wasPlaying = !video.paused && !video.ended;
     const width = box.offsetWidth;
@@ -381,7 +412,7 @@ export function createOverlay(video: HTMLVideoElement, initial: OverlayOptions, 
     text = '';
     current = -2;
     update();
-    render();
+    paint();
     if (resume && wasPlaying && video.paused) void video.play().catch(() => {});
   };
 
@@ -396,6 +427,7 @@ export function createOverlay(video: HTMLVideoElement, initial: OverlayOptions, 
   const destroy = () => {
     if (dead) return;
     finishEdit(false, false);
+    if (noticeTimer) win.clearTimeout(noticeTimer);
     dead = true;
     for (const type of BOX_EVENTS) box.removeEventListener(type, onBoxPointer);
     if (rvfc) (video as any).cancelVideoFrameCallback?.(handle);
@@ -436,6 +468,13 @@ export function createOverlay(video: HTMLVideoElement, initial: OverlayOptions, 
     get spot() {
       return tracker.spot;
     },
+    get cues() {
+      return cues;
+    },
+    get cueLeadSeconds() {
+      return lead;
+    },
+    notice: setNotice,
     destroy,
   };
 }

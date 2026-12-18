@@ -295,3 +295,9 @@ Xem năm tập trên Douyin, trong đó một tập trên 15 phút, có tải l�
 | Lỗi dịch | Dòng chẩn đoán của lượt dịch nếu có lô bị cắt hoặc 503 |
 
 **Xong khi:** cả năm tập không phải bấm lại lần nào ngoài lần bấm đầu, và bảng trên được chép vào `docs/SPEC.md`.
+
+---
+
+## TODO, chưa xếp lịch
+
+- **Đổi mô hình mặc định.** `gemini-3.1-flash-lite` (mặc định trong `lib/store.ts`) có thể bị ngừng sớm nhất ngày 7/5/2027; Google nêu `gemini-3.5-flash-lite` là bản thay thế (xem mục B-10 của `docs/SPEC.md`). Tác giả hoãn quyết định ngày 18/12/2026.

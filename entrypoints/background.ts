@@ -12,9 +12,18 @@ import {
 } from '../lib/job-protocol';
 import type { Reply, VideoTimeMsg } from '../lib/messages';
 import {
+  DUB_DIAG_KEY,
+  isDubDiagMsg,
+  isDubSetMsg,
   isOverlayEditMsg,
   isOverlayLookupMsg,
+  type DubDiagMsg,
+  type DubOptions,
+  type DubSetMsg,
+  type DubSetReply,
+  type DubStatus,
   type OverlayCuesMsg,
+  type OverlayDubMsg,
   type OverlayEditMsg,
   type OverlayLookupMsg,
   type OverlayReply,
@@ -43,9 +52,14 @@ function updateKeepAlive(state: JobState): void {
   }
 }
 
-async function showOverlay(tabId: number, msg: OverlayCuesMsg): Promise<void> {
+function injectOverlay(tabId: number) {
+  return browser.scripting.executeScript({ target: { tabId }, files: ['/content-scripts/overlay.js'] });
+}
+
+async function showOverlay(tabId: number, cues: OverlayCuesMsg): Promise<void> {
+  const msg: OverlayCuesMsg = { ...cues, dub: await store.getDubOptions() };
   try {
-    await browser.scripting.executeScript({ target: { tabId }, files: ['/content-scripts/overlay.js'] });
+    await injectOverlay(tabId);
   } catch (e) {
     throw new JobError(
       'overlay',
@@ -79,13 +93,50 @@ async function lookupOverlay(url: string): Promise<OverlayCuesMsg | null> {
   } catch {
     return null;
   }
-  const [episode, region, settings] = await Promise.all([
+  const [episode, region, settings, dub] = await Promise.all([
     store.getEpisode(key),
     store.getRegion(url),
     store.getSettings(),
+    store.getDubOptions(),
   ]);
   if (!episode || !region || !episode.cues.some((c) => c.text)) return null;
-  return { type: 'overlay-cues', cues: episode.cues, region, cueLeadSeconds: settings.cueLeadSeconds, episodeKey: key };
+  const { cueLeadSeconds } = settings;
+  return { type: 'overlay-cues', cues: episode.cues, region, cueLeadSeconds, episodeKey: key, dub };
+}
+
+/** Sends dubbing options to the overlay script in `tabId`; undefined when it is not there. */
+async function sendDub(tabId: number, dub: DubOptions): Promise<DubStatus | undefined> {
+  const msg: OverlayDubMsg = { type: 'overlay-dub', dub };
+  return (await browser.tabs.sendMessage(tabId, msg).catch(() => undefined)) as DubStatus | undefined;
+}
+
+/**
+ * Dubbing (B-11), from the popup or the `toggle-dub` shortcut: store the choice and apply it. Turning on injects the
+ * overlay script into `tabId` (granted by the click or the shortcut through activeTab), which also shows the saved
+ * translation there. Turning off or changing the volume factor reaches every tab where the script runs.
+ */
+async function setDub(tabId: number, patch: Partial<DubOptions>): Promise<DubSetReply> {
+  const dub = await store.putDubOptions(patch);
+  if (!dub.on) {
+    const tabs = await browser.tabs.query({}).catch(() => []);
+    await Promise.all(tabs.map((tab) => (tab.id === undefined ? undefined : sendDub(tab.id, dub))));
+    return { on: false, result: 'off' };
+  }
+  try {
+    await injectOverlay(tabId);
+  } catch {
+    return { on: true, result: 'unavailable' };
+  }
+  const status = await sendDub(tabId, dub);
+  if (!status) return { on: true, result: 'unavailable' };
+  if (!status.on) {
+    // No voice: keep the stored choice off, so other pages do not try again and the popup shows it off.
+    await store.putDubOptions({ on: false });
+    return { on: false, result: status.reason === 'no-voice' ? 'no-voice' : 'unavailable' };
+  }
+  const reply: DubSetReply = { on: true, result: status.overlay ? 'on' : 'no-overlay', activation: status.activation };
+  if (status.voice) reply.voice = status.voice;
+  return reply;
 }
 
 /** Saves lines edited on the overlay (B-06), one at a time. */
@@ -149,10 +200,22 @@ export default defineBackground(() => {
   browser.runtime.onStartup.addListener(() => void autoshow.reconcile().catch(() => {}));
   // Keyboard shortcut (manifest `commands`): pick the subtitle region on the tab it was pressed in.
   browser.commands.onCommand.addListener((command, tab) => {
-    if (command === 'pick-region' && tab?.id !== undefined) void pickRegion(tab.id);
+    if (tab?.id === undefined) return;
+    if (command === 'pick-region') void pickRegion(tab.id);
+    if (command === 'toggle-dub') {
+      const tabId = tab.id;
+      void store
+        .getDubOptions()
+        .then((d) => setDub(tabId, { on: !d.on }))
+        .catch(() => {});
+    }
   });
   browser.runtime.onMessage.addListener(
-    (msg: VideoTimeMsg | JobRequest | RegionPickedMsg | OverlayLookupMsg | OverlayEditMsg, sender, sendResponse) => {
+    (
+      msg: VideoTimeMsg | JobRequest | RegionPickedMsg | OverlayLookupMsg | OverlayEditMsg | DubSetMsg | DubDiagMsg,
+      sender,
+      sendResponse,
+    ) => {
       if (isRegionPickedMsg(msg)) {
         // A region was just picked in a tab (the popup may already be closed). If that tab's last run failed for want
         // of a region, go back to idle so the popup offers "Scan and translate" again.
@@ -170,6 +233,23 @@ export default defineBackground(() => {
         lookupOverlay(msg.url)
           .then(sendResponse)
           .catch(() => sendResponse(null));
+        return true;
+      }
+      if (isDubDiagMsg(msg)) {
+        if (sender.tab?.id === undefined) return;
+        void browser.storage.local.set({ [DUB_DIAG_KEY]: msg.line }).catch(() => {});
+        return;
+      }
+      if (isDubSetMsg(msg)) {
+        // From the popup only, which has no tab of its own.
+        if (sender.tab) return;
+        const { on, duck } = msg;
+        const patch: Partial<DubOptions> = {};
+        if (on !== undefined) patch.on = on;
+        if (duck !== undefined) patch.duck = duck;
+        setDub(msg.tabId, patch)
+          .then(sendResponse)
+          .catch(() => sendResponse({ on: false, result: 'unavailable' } satisfies DubSetReply));
         return true;
       }
       if (isOverlayEditMsg(msg)) {

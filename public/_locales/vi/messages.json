@@ -482,5 +482,65 @@
   "rescanCancel": {
     "message": "Huỷ",
     "description": "Popup: button that cancels the rescan."
+  },
+  "commandToggleDub": {
+    "message": "Bật hoặc tắt lồng tiếng trên trang đang mở",
+    "description": "Keyboard shortcut description in chrome://extensions/shortcuts (B-11 dubbing)."
+  },
+  "dubToggle": {
+    "message": "Lồng tiếng (đọc bản dịch thành tiếng)",
+    "description": "Popup checkbox that turns dubbing on: the translation is read aloud with the computer's Vietnamese voice."
+  },
+  "dubShortcut": {
+    "message": "Phím tắt: $1",
+    "description": "Popup: the keyboard shortcut that toggles dubbing. $1 is the key combination."
+  },
+  "dubOn": {
+    "message": "Đang lồng tiếng bằng giọng $1.",
+    "description": "Popup: dubbing is on. $1 is the voice name and language."
+  },
+  "dubNoOverlay": {
+    "message": "Đã bật. Lồng tiếng bắt đầu khi bản dịch hiện trên video (bấm Hiện bản dịch).",
+    "description": "Popup: dubbing is on, but no translation is shown on the page yet."
+  },
+  "dubNeedsClick": {
+    "message": "Nếu không nghe thấy tiếng, bấm vào video một lần: Chrome chỉ cho trang phát tiếng đọc sau khi bạn đã bấm vào trang.",
+    "description": "Popup: the page has had no click yet, and Chrome may block speech until it has."
+  },
+  "dubNoVoice": {
+    "message": "Máy chưa có giọng đọc tiếng Việt nên chưa bật được. Cài một giọng rồi khởi động lại Chrome. macOS: Cài đặt hệ thống → Trợ năng → Nội dung được đọc → Giọng hệ thống → Quản lý giọng → Tiếng Việt (ví dụ Linh). Windows: Cài đặt → Thời gian và ngôn ngữ → Giọng nói → Thêm giọng → Tiếng Việt.",
+    "description": "Popup: dubbing could not start because no Vietnamese voice is installed; how to install one."
+  },
+  "dubUnavailable": {
+    "message": "Không bật được lồng tiếng trên trang này.",
+    "description": "Popup: the page could not be reached (a page extensions cannot run on)."
+  },
+  "dubNoticeOn": {
+    "message": "Lồng tiếng: bật",
+    "description": "Short message on the video overlay: dubbing turned on."
+  },
+  "dubNoticeOff": {
+    "message": "Lồng tiếng: tắt",
+    "description": "Short message on the video overlay: dubbing turned off."
+  },
+  "dubNoticeNoVoice": {
+    "message": "Lồng tiếng: máy chưa có giọng đọc tiếng Việt. Mở popup của extension để xem cách cài.",
+    "description": "Message on the video overlay: no Vietnamese voice installed."
+  },
+  "dubNoticeNoSynth": {
+    "message": "Lồng tiếng: trình duyệt này không có chức năng đọc thành tiếng.",
+    "description": "Message on the video overlay: the browser has no speech synthesis."
+  },
+  "dubNoticeBlocked": {
+    "message": "Lồng tiếng: Chrome chưa cho trang này phát tiếng đọc. Bấm vào video một lần.",
+    "description": "Message on the video overlay: Chrome blocked speech until the user clicks the page."
+  },
+  "settingsDuck": {
+    "message": "Âm lượng video khi đang đọc (0 đến 1)",
+    "description": "Settings label: video volume while a dubbed line is read, as a fraction of the user's volume."
+  },
+  "settingsDuckHint": {
+    "message": "Mặc định 0,25: tiếng video còn một phần tư trong lúc đọc, đọc xong thì trả lại như cũ.",
+    "description": "Settings hint for the dubbing volume factor."
   }
 }

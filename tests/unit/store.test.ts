@@ -236,6 +236,19 @@ describe('character table toggle (B-05, advanced)', () => {
   });
 });
 
+describe('dubbing options (B-11)', () => {
+  it('defaults to off at 0.25, merges patches and clamps the duck factor', async () => {
+    const storage = new MemoryStorage();
+    const store = createStore(storage);
+    expect(await store.getDubOptions()).toEqual({ on: false, duck: 0.25 });
+    expect(await store.putDubOptions({ on: true })).toEqual({ on: true, duck: 0.25 });
+    expect(await store.putDubOptions({ duck: 1.7 })).toEqual({ on: true, duck: 1 });
+    expect(await store.putDubOptions({ duck: -1 })).toEqual({ on: true, duck: 0 });
+    await storage.set({ 'dub.v1': { on: 'yes', duck: 'loud' } });
+    expect(await store.getDubOptions()).toEqual({ on: false, duck: 0.25 });
+  });
+});
+
 describe('API keys', () => {
   it('stores keys per provider, trimmed, and removes a key set to empty', async () => {
     const store = createStore(new MemoryStorage());

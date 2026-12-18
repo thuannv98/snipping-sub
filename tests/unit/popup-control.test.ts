@@ -66,6 +66,7 @@ async function mount(opts: { initial?: JobState; control?: boolean; withEpisode?
     openBench: () => {},
     testKey,
     shortcut: async () => undefined,
+    setDub: async () => ({ on: false, result: 'off' }),
     controlScans,
     autoshow: createAutoshow({ permissions: new FakePermissions(), scripting: new FakeScripting(), storage: area }),
   };

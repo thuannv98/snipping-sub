@@ -5,6 +5,7 @@ import { createControlStore } from '../../lib/control-scan';
 import { isJobStateMsg, SCAN_DIAG_KEY, TRANSLATE_DIAG_KEY } from '../../lib/job-protocol';
 import { testKey } from '../../lib/key-test';
 import type { Reply } from '../../lib/messages';
+import { DUB_DIAG_KEY, type DubSetMsg, type DubSetReply } from '../../lib/overlay-protocol';
 import { pickRegion } from '../../lib/region-picker';
 import { createStore } from '../../lib/store';
 import { TIMING_DIAG_KEY } from '../../lib/timing';
@@ -28,7 +29,7 @@ void mountPopup(document.getElementById('app')!, {
   pickRegion,
   requestOrigin: (pattern) => browser.permissions.request({ origins: [pattern] }),
   async readDiag() {
-    const keys = [SCAN_DIAG_KEY, TRANSLATE_DIAG_KEY, TIMING_DIAG_KEY];
+    const keys = [SCAN_DIAG_KEY, TRANSLATE_DIAG_KEY, TIMING_DIAG_KEY, DUB_DIAG_KEY];
     const items = await browser.storage.local.get(keys);
     const lines = keys.map((k) => items[k]).filter((v): v is string => typeof v === 'string' && !!v);
     return lines.length ? lines.join('\n') : undefined;
@@ -37,9 +38,13 @@ void mountPopup(document.getElementById('app')!, {
   openBench: () => void browser.tabs.create({ url: browser.runtime.getURL('/bench.html') }),
   testKey,
   controlScans: createControlStore(browser.storage.local),
-  async shortcut() {
+  async shortcut(command) {
     const commands = await browser.commands.getAll();
-    return commands.find((c) => c.name === 'pick-region')?.shortcut || undefined;
+    return commands.find((c) => c.name === command)?.shortcut || undefined;
+  },
+  setDub(tabId, patch) {
+    const msg: DubSetMsg = { to: 'bg', type: 'dub-set', tabId, ...patch };
+    return browser.runtime.sendMessage(msg) as Promise<DubSetReply>;
   },
   autoshow: createAutoshow({
     permissions: browser.permissions,
