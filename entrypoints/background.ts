@@ -1,5 +1,6 @@
 import { defineBackground } from 'wxt/utils/define-background';
 import { browser } from 'wxt/browser';
+import { createAutoshow } from '../lib/autoshow';
 import { createJob, JobError, type Job } from '../lib/job';
 import {
   isJobRequest,
@@ -51,6 +52,16 @@ async function showOverlay(tabId: number, msg: OverlayCuesMsg): Promise<void> {
 }
 
 const store = createStore(browser.storage.local);
+
+/**
+ * Auto-show (B-07): the overlay registered per origin the user granted from the popup. The popup grants and revokes;
+ * the service worker keeps the registrations in line with the permissions (lib/autoshow.ts).
+ */
+const autoshow = createAutoshow({
+  permissions: browser.permissions,
+  scripting: browser.scripting,
+  storage: browser.storage.local,
+});
 
 /**
  * The saved translation for the video at `url`, as an overlay message, or null when there is none. Asked by the overlay
@@ -112,6 +123,11 @@ async function handleJob(msg: JobRequest): Promise<Reply<JobState>> {
 export default defineBackground(() => {
   // A worker restarted mid-run picks up where the session state says it was.
   void job.resume();
+  // A permission taken away in chrome://extensions: stop injecting there. After a browser start or an extension
+  // update, put back registrations that did not survive and drop those whose permission is gone.
+  browser.permissions.onRemoved.addListener((p) => void autoshow.permissionsRemoved(p.origins ?? []).catch(() => {}));
+  browser.runtime.onInstalled.addListener(() => void autoshow.reconcile().catch(() => {}));
+  browser.runtime.onStartup.addListener(() => void autoshow.reconcile().catch(() => {}));
   // Keyboard shortcut (manifest `commands`): pick the subtitle region on the tab it was pressed in.
   browser.commands.onCommand.addListener((command, tab) => {
     if (command === 'pick-region' && tab?.id !== undefined) void pickRegion(tab.id);

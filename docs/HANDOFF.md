@@ -33,7 +33,7 @@ Sau hai lần chạy trên Douyin:
 - **Đang theo dõi:** lần "Dịch tiếp" sau đó, luồng trả lời của Gemini 3.5 Flash-Lite đứt giữa chừng không kèm lý do (65/104 câu), lô gửi lại bị HTTP 503 cả ba lần nên lượt dịch dừng ở 148/187. Nghi phía máy chủ quá tải, không phải nội dung hay hết token. Đề xuất chưa làm: thử lại lâu hơn khi 503 (2, 6, 15, 30 giây), giảm cỡ lô xuống khoảng 60 câu. Chờ thêm dữ liệu rồi mới quyết.
 - `两日后` ra tiếng Anh ("Two days later"); bộ kiểm đầu ra chưa bắt tiếng Anh.
 - Trước đây lớp phủ không biết trang đã đổi video (Douyin đổi video không tải lại trang): bản dịch cũ chạy tiếp trên video mới, quay lại tập đã dịch thì không hiện, và nút popup kẹt ở "Đã sẵn sàng" nên không làm lại được. Đã sửa: lớp phủ theo URL, nút chính thành "Hiện bản dịch", thêm "Dịch lại" và "Quét lại". Người dùng đã kiểm.
-- Sau khi tải lại trang, bản dịch không tự hiện: phải bấm "Hiện bản dịch". Tự hiện sẽ cần quyền chạy script trên cả trang Douyin, chưa xin (quy tắc 5).
+- Sau khi tải lại trang, bản dịch không tự hiện: phải bấm "Hiện bản dịch". B-07 thêm lựa chọn "Tự hiện bản dịch trên trang này" trong popup: xin quyền cho đúng origin đó khi người dùng bấm, rồi đăng ký lớp phủ cho origin ấy (`lib/autoshow.ts`). Gỡ trong Cài đặt. **Chờ người kiểm** trên Douyin.
 - "Quét lại" quét từ chỗ đang xem đến hết video, như lần quét đầu. Bản cũ chỉ bị thay khi quét xong.
 
 ## Chạy

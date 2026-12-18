@@ -7,6 +7,7 @@
 // written to the store and never read back into the page: the key field is always emptied after a save, and the
 // popup only ever learns whether a key exists.
 
+import { autoshowOrigin, type Autoshow } from '../../lib/autoshow';
 import { t, type MessageKey } from '../../lib/i18n';
 import type { JobRequest, StartMode } from '../../lib/job-protocol';
 import { keyTestMessageKey, type KeyTestOutcome } from '../../lib/key-test';
@@ -43,6 +44,8 @@ export interface PopupDeps {
   testKey(settings: Settings, apiKey: string | undefined): Promise<KeyTestOutcome>;
   /** The key combination bound to region picking, if any. */
   shortcut(): Promise<string | undefined>;
+  /** Auto-show after a reload (B-07). `grant` must be called straight from the click. */
+  autoshow: Pick<Autoshow, 'list' | 'grant' | 'revoke'>;
 }
 
 const PROVIDER_LABELS: Record<Provider, MessageKey> = {
@@ -87,6 +90,8 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
     rescan: el('button', { id: 'rescan', title: t('actionRescanHint') }, t('actionRescan')),
   };
   const redoRow = el('div', { id: 'redo', class: 'row', hidden: '' }, redoBtns.retranslate, redoBtns.rescan);
+  const autoshowBtn = el('button', { id: 'autoshow-on', hidden: '' }, t('autoshowOffer'));
+  const autoshowStatus = el('p', { id: 'autoshow-status', class: 'status', 'aria-live': 'polite' });
 
   // ---------- Settings ----------
 
@@ -120,6 +125,7 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
   const shortcutHint = el('p', { id: 'shortcut', class: 'status' });
   const regionStatus = el('p', { id: 'region-status', class: 'status' });
   const episodesList = el('ul', { id: 'episodes', class: 'episodes' });
+  const autoshowList = el('ul', { id: 'autoshow-sites', class: 'episodes' });
 
   const settings = el(
     'details',
@@ -135,6 +141,8 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
     el('div', { class: 'field' }, el('span', {}, t('settingsRegion')), repickBtn, shortcutHint, regionStatus),
     el('h2', {}, t('episodesTitle')),
     episodesList,
+    el('h2', {}, t('autoshowSitesTitle')),
+    autoshowList,
   );
 
   // ---------- Diagnostics ----------
@@ -152,7 +160,18 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
     diagStatus,
   );
 
-  root.replaceChildren(el('h1', {}, t('popupTitle')), mainBtn, progress, message, errorBox, redoRow, settings, diag);
+  root.replaceChildren(
+    el('h1', {}, t('popupTitle')),
+    mainBtn,
+    progress,
+    message,
+    errorBox,
+    redoRow,
+    autoshowBtn,
+    autoshowStatus,
+    settings,
+    diag,
+  );
 
   // ---------- State ----------
 
@@ -167,6 +186,9 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
   let lastState: JobState | undefined;
   let view: PopupView = popupView(undefined, tab);
   let errorActionKind: ErrorAction | undefined;
+  /** The tab's https origin, where auto-show can be offered. */
+  const tabOrigin = autoshowOrigin(tab?.url);
+  let autoshowOrigins: string[] = [];
 
   /** Re-reads what is saved for the tab's video. A run that ends changes it, so this follows every broadcast. */
   async function refreshSaved(): Promise<void> {
@@ -186,6 +208,10 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
     } else progress.hidden = true;
     message.textContent = view.message ? t(view.message.key, ...view.message.subs) : '';
     if (state?.phase === 'scanning' || state?.phase === 'translating') message.textContent += ' ' + t('busyHint');
+    // Offered once the tab's video has a translation to show, on a site where auto-show is not on yet.
+    const ready = saved === 'translated' || (state?.phase === 'ready' && view.message?.key === 'phaseReady');
+    autoshowBtn.hidden = !tabOrigin || !ready || autoshowOrigins.includes(tabOrigin);
+    if (tabOrigin) autoshowBtn.title = t('autoshowOfferHint', new URL(tabOrigin).host);
     errorBox.hidden = !view.error;
     errorText.textContent = view.error ? t(view.error.key) : '';
     errorActionKind = view.error?.action;
@@ -401,6 +427,43 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
     );
   }
 
+  // ---------- Auto-show behaviour ----------
+
+  async function renderAutoshow(): Promise<void> {
+    autoshowOrigins = await deps.autoshow.list().catch(() => []);
+    if (!autoshowOrigins.length) {
+      autoshowList.replaceChildren(el('li', { class: 'empty' }, t('autoshowSitesEmpty')));
+    } else {
+      autoshowList.replaceChildren(
+        ...autoshowOrigins.map((origin) => {
+          const del = el('button', { class: 'delete', 'data-origin': origin }, t('autoshowRemove'));
+          del.addEventListener('click', async () => {
+            await deps.autoshow.revoke(origin).catch(() => {});
+            if (origin === tabOrigin) autoshowStatus.textContent = '';
+            await renderAutoshow();
+          });
+          return el('li', {}, el('span', { class: 'ep-key', title: origin }, new URL(origin).host), del);
+        }),
+      );
+    }
+    render(lastState);
+  }
+
+  autoshowBtn.addEventListener('click', () => {
+    if (!tabOrigin) return;
+    // Nothing awaited before the call: the permission prompt needs the click.
+    void deps.autoshow
+      .grant(tabOrigin)
+      .then(
+        (on) => t(on ? 'autoshowOn' : 'autoshowDenied', new URL(tabOrigin).host),
+        () => t('autoshowFailed'),
+      )
+      .then(async (text) => {
+        autoshowStatus.textContent = text;
+        await renderAutoshow();
+      });
+  });
+
   // ---------- Diagnostics behaviour ----------
 
   diagCopyBtn.addEventListener('click', async () => {
@@ -428,6 +491,7 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
     deps.shortcut().catch(() => undefined),
     renderKeyState(),
     renderEpisodes(),
+    renderAutoshow(),
   ]);
   if (reply?.ok) render(reply.data);
   diagText.textContent = diagLine || t('diagEmpty');

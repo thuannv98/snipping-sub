@@ -1,4 +1,5 @@
 import { browser } from 'wxt/browser';
+import { createAutoshow } from '../../lib/autoshow';
 import { t } from '../../lib/i18n';
 import { isJobStateMsg, SCAN_DIAG_KEY, TRANSLATE_DIAG_KEY } from '../../lib/job-protocol';
 import { testKey } from '../../lib/key-test';
@@ -38,4 +39,9 @@ void mountPopup(document.getElementById('app')!, {
     const commands = await browser.commands.getAll();
     return commands.find((c) => c.name === 'pick-region')?.shortcut || undefined;
   },
+  autoshow: createAutoshow({
+    permissions: browser.permissions,
+    scripting: browser.scripting,
+    storage: browser.storage.local,
+  }),
 });

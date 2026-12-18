@@ -346,5 +346,37 @@
   "commandPickRegion": {
     "message": "Chọn vùng phụ đề trên trang đang mở",
     "description": "Keyboard shortcut description in chrome://extensions/shortcuts."
+  },
+  "autoshowOffer": {
+    "message": "Tự hiện bản dịch trên trang này",
+    "description": "Popup button: ask for access to this site so the saved translation shows by itself after a page reload."
+  },
+  "autoshowOfferHint": {
+    "message": "Cho phép extension chạy trên $1 để bản dịch đã lưu tự hiện khi tải lại trang. Chỉ xin quyền cho trang này.",
+    "description": "Tooltip of the auto-show button. $1 is the site's host."
+  },
+  "autoshowOn": {
+    "message": "Bản dịch đã lưu sẽ tự hiện trên $1.",
+    "description": "Auto-show is on for the site. $1 is the host."
+  },
+  "autoshowDenied": {
+    "message": "Chưa được cấp quyền. Sau khi tải lại trang, bấm Hiện bản dịch như trước.",
+    "description": "The user refused the site access asked for auto-show."
+  },
+  "autoshowFailed": {
+    "message": "Không bật được tự hiện bản dịch. Thử lại sau.",
+    "description": "Turning auto-show on failed after the permission was granted."
+  },
+  "autoshowSitesTitle": {
+    "message": "Trang tự hiện bản dịch",
+    "description": "Settings heading: sites where the saved translation shows by itself."
+  },
+  "autoshowSitesEmpty": {
+    "message": "Chưa có trang nào.",
+    "description": "No site has auto-show on."
+  },
+  "autoshowRemove": {
+    "message": "Gỡ",
+    "description": "Button that turns auto-show off for a site and gives its access back."
   }
 }

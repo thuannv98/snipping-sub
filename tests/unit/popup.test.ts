@@ -7,11 +7,13 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mountPopup, type PopupDeps } from '../../entrypoints/popup/app';
+import { createAutoshow } from '../../lib/autoshow';
 import type { JobRequest } from '../../lib/job-protocol';
 import { testKey } from '../../lib/key-test';
 import type { Reply } from '../../lib/messages';
 import { createStore, MemoryStorage } from '../../lib/store';
 import type { Episode, JobPhase, JobState } from '../../lib/types';
+import { FakePermissions, FakeScripting } from '../support/fake-autoshow';
 
 const SECRET = 'AIzaSy-popup-secret-0123456789';
 const TAB = { id: 7, url: 'https://www.douyin.com/video/7412345678901234567' };
@@ -22,11 +24,15 @@ type Harness = {
   sent: JobRequest[];
   emit: (s: JobState) => void;
   root: HTMLElement;
+  permissions: FakePermissions;
+  scripting: FakeScripting;
 };
 
 function harness(initial: JobState = { phase: 'idle', progress: 0 }, storage = new MemoryStorage()): Harness {
   const sent: JobRequest[] = [];
   let listener: ((s: JobState) => void) | undefined;
+  const permissions = new FakePermissions();
+  const scripting = new FakeScripting();
   const deps: PopupDeps = {
     store: createStore(storage),
     activeTab: async () => TAB,
@@ -44,10 +50,11 @@ function harness(initial: JobState = { phase: 'idle', progress: 0 }, storage = n
     openBench: vi.fn(),
     testKey: vi.fn(testKey),
     shortcut: async () => 'Alt+Shift+R',
+    autoshow: createAutoshow({ permissions, scripting, storage }),
   };
   document.body.innerHTML = '<div id="app"></div>';
   const root = document.getElementById('app')!;
-  return { deps, storage, sent, emit: (s) => listener?.(s), root };
+  return { deps, storage, sent, emit: (s) => listener?.(s), root, permissions, scripting };
 }
 
 async function mount(h: Harness): Promise<void> {
@@ -444,5 +451,80 @@ describe('popup leftovers from the measurement UI', () => {
       // No Vietnamese literals in code: every user string goes through t().
       expect(src).not.toMatch(/[ăâđêôơưạảấầẩẫậắằẳẵặẹẻẽếềểễệỉịọỏốồổỗộớờởỡợụủứừửữựỳỵỷỹ]/i);
     }
+  });
+});
+
+describe('popup auto-show (B-07)', () => {
+  const ORIGIN = 'https://www.douyin.com';
+  const translated: Episode = {
+    key: 'douyin:7412345678901234567',
+    url: TAB.url,
+    site: ORIGIN,
+    scannedAt: 1,
+    videoSeconds: 60,
+    scanRate: 8,
+    holes: [],
+    cues: [{ start: 0, end: 1, source: '好', text: 'Được' }],
+    translation: { provider: 'gemini', model: 'm', at: 1, complete: true },
+  };
+
+  it('is not offered before the episode is translated', async () => {
+    const h = harness();
+    await mount(h);
+    expect($('#autoshow-on').hidden).toBe(true);
+    expect($('#autoshow-sites').textContent).toBe('autoshowSitesEmpty');
+  });
+
+  it('offered when ready; the click asks for this origin only and registers the overlay once', async () => {
+    const h = harness();
+    await h.deps.store.putEpisode(translated);
+    await mount(h);
+    const btn = $<HTMLButtonElement>('#autoshow-on');
+    expect(btn.hidden).toBe(false);
+    btn.click();
+    // The request goes out inside the click, before anything is awaited.
+    expect(h.permissions.requests).toEqual([[`${ORIGIN}/*`]]);
+    await flush();
+    await flush();
+    expect([...h.scripting.scripts.keys()]).toEqual([`autoshow:${ORIGIN}`]);
+    expect($('#autoshow-status').textContent).toBe('autoshowOn');
+    expect(btn.hidden).toBe(true);
+    expect($('#autoshow-sites').textContent).toContain('www.douyin.com');
+  });
+
+  it('denied: nothing registered, the offer stays', async () => {
+    const h = harness();
+    h.permissions.answer = 'deny';
+    await h.deps.store.putEpisode(translated);
+    await mount(h);
+    $<HTMLButtonElement>('#autoshow-on').click();
+    await flush();
+    await flush();
+    expect(h.scripting.scripts.size).toBe(0);
+    expect($('#autoshow-status').textContent).toBe('autoshowDenied');
+    expect($('#autoshow-on').hidden).toBe(false);
+  });
+
+  it('settings list a granted site; removing it drops the registration and the permission', async () => {
+    const h = harness();
+    await h.deps.store.putEpisode(translated);
+    await h.deps.autoshow.grant(ORIGIN);
+    await mount(h);
+    expect($('#autoshow-on').hidden).toBe(true);
+    $<HTMLButtonElement>('#autoshow-sites .delete').click();
+    await flush();
+    await flush();
+    expect(h.scripting.scripts.size).toBe(0);
+    expect(h.permissions.granted.size).toBe(0);
+    expect($('#autoshow-sites').textContent).toBe('autoshowSitesEmpty');
+    expect($('#autoshow-on').hidden).toBe(false);
+  });
+
+  it('not offered on a page that is not https', async () => {
+    const h = harness();
+    h.deps.activeTab = async () => ({ id: 7, url: 'http://127.0.0.1:8080/v' });
+    await mount(h);
+    h.emit({ phase: 'ready', tabId: 7, progress: 1 });
+    expect($('#autoshow-on').hidden).toBe(true);
   });
 });

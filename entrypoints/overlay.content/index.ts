@@ -18,6 +18,10 @@ const FOLLOW_MS = 500;
  *
  * Once it has shown cues, it follows the page URL (lib/overlay-follow.ts): another video hides them and shows that
  * video's saved translation, if any. A full page reload ends the script; clicking the action shows them again.
+ *
+ * Auto-show (B-07, lib/autoshow.ts): on an origin the user granted, the service worker also registers this script to
+ * run on every page load. So on start it asks for the page's saved translation itself (`follower.start`) and draws
+ * nothing, and fetches nothing, when there is none. When injected by a click, the cues sent right after win.
  */
 export default defineContentScript({
   registration: 'runtime',
@@ -45,6 +49,7 @@ export default defineContentScript({
     browser.runtime.onMessage.addListener(onMessage);
     // ctx.setInterval stops by itself when the extension is reloaded.
     ctx.setInterval(() => void follower.tick(), FOLLOW_MS);
+    void follower.start();
     // The extension was reloaded or updated: this copy can no longer talk to it, so clean up fully.
     ctx.onInvalidated(() => {
       browser.runtime.onMessage.removeListener(onMessage);
