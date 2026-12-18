@@ -9,7 +9,8 @@
 //   apiKey:<provider>      string
 //   translate.batchSize    number (advanced; absent means DEFAULT_BATCH_SIZE in lib/translate.ts)
 //   translate.cast         false when the character table (B-05) is turned off (advanced; absent means on)
-//   dub.v1                 DubOptions: dubbing on or off and the duck factor (B-11; absent means off, 0.25)
+//   dub.v1                 DubOptions: dubbing on or off, the duck factor and the base speed (B-11; absent means
+//                          off, 0.25, 1.2; a missing field takes its default)
 //
 // One item per episode (rather than one big array) keeps each write small and lets the service worker and the
 // popup write different episodes at the same time without one overwriting the other. There is no separate index:
@@ -18,6 +19,7 @@
 //
 // API keys sit under their own items. Only getKey returns one, and no error thrown here contains one.
 
+import { clampBaseRate, DEFAULT_BASE_RATE } from './dub';
 import { clampDuck, DEFAULT_DUCK } from './dub-driver';
 import type { DubOptions } from './overlay-protocol';
 import type { Episode, RegionFrac, Settings } from './types';
@@ -57,8 +59,12 @@ const BATCH_SIZE_ITEM = 'translate.batchSize';
 const CAST_ITEM = 'translate.cast';
 const DUB_ITEM = 'dub.v1';
 
-/** Dubbing defaults (B-11): off, video at a quarter of the user's volume while a line is read. */
-export const DEFAULT_DUB: Readonly<DubOptions> = Object.freeze({ on: false, duck: DEFAULT_DUCK });
+/** Dubbing defaults (B-11): off, video at a quarter of the user's volume while a line is read, base speed 1.65 (DEFAULT_BASE_RATE). */
+export const DEFAULT_DUB: Readonly<DubOptions> = Object.freeze({
+  on: false,
+  duck: DEFAULT_DUCK,
+  rate: DEFAULT_BASE_RATE,
+});
 
 /** Bounds of the advanced batch size setting (lines per translation call). */
 export const BATCH_SIZE_MIN = 10;
@@ -251,7 +257,11 @@ export function createStore(area: StorageArea, maxEpisodes = MAX_EPISODES): Stor
 
 function sanitizeDub(v: unknown): DubOptions {
   const o = isObject(v) ? v : {};
-  return { on: o.on === true, duck: typeof o.duck === 'number' ? clampDuck(o.duck) : DEFAULT_DUCK };
+  return {
+    on: o.on === true,
+    duck: typeof o.duck === 'number' ? clampDuck(o.duck) : DEFAULT_DUCK,
+    rate: clampBaseRate(o.rate),
+  };
 }
 
 function clampBatchSize(n: number): number {

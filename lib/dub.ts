@@ -3,20 +3,58 @@ import type { Cue } from './types';
 
 // Dubbing scheduler (B-11): decides which translated line to read aloud, when, and how fast, from the video clock.
 // Pure: no DOM, no chrome, no timers. The content-script driver owns speechSynthesis and feeds this module the
-// video time, the playback rate and the end of each utterance.
+// video time, the playback rate, the end of each utterance and the measured length of finished utterances.
 //
 // Every number below is provisional, to be tuned after listening to a real episode (see B-11 "Chờ người kiểm").
+//
+// Speed model. A line is read at `speed`, a multiple of the voice's rate 1, then multiplied by the video playback
+// rate to get SpeechSynthesisUtterance.rate:
+//
+//   speed = max(base * catchUp, previous speed - RATE_STEP_DOWN)   capped at MAX_SPEECH_SPEED
+//   rate  = speed * playbackRate                                   clamped to the API range
+//
+// - `base` is the user's setting (default DEFAULT_BASE_RATE). Every line is read at least this fast.
+// - `catchUp` (1..MAX_CATCH_UP) speeds a line up so it fits before the next one starts. The cap applies to the
+//   catch-up factor alone, so a faster base still leaves room to catch up; MAX_SPEECH_SPEED bounds the product.
+// - Smoothing: a line may go up at once when it needs to, but after a fast line the next one comes down by at most
+//   RATE_STEP_DOWN, so consecutive lines do not jump between speeds. A silence of RESET_GAP_S or more (or a seek,
+//   a pause) resets to the base.
+// - The reading time of a line is estimated from its syllables and a speech speed in syllables per second. That
+//   speed starts at SYLLABLES_PER_SECOND and is calibrated on the real voice (`calibrate`), fed by the driver.
 
 /**
- * Vietnamese syllables read per second by the OS voice at rate 1. Vietnamese is monosyllabic, so a space-separated
- * word is one syllable. Natural conversational speech runs at about 5 to 6 syllables per second; the macOS voice
- * Linh at rate 1 is a little slower and pauses at punctuation, so 4.5 is a conservative middle. A low value makes
- * lines look longer than they are, which speeds up reading more often than needed; a high value lets lines overrun
- * into the next one and get cut.
+ * Starting estimate of Vietnamese syllables read per second by the OS voice at rate 1. Vietnamese is monosyllabic,
+ * so a space-separated word is one syllable. Natural conversational speech runs at about 5 to 6 syllables per
+ * second; the macOS voice Linh at rate 1 is a little slower and pauses at punctuation, so 4.5 is a conservative
+ * middle. Never measured: `calibrate` replaces it with the measured speed of the voice after a few lines.
  */
 export const SYLLABLES_PER_SECOND = 4.5;
-/** Most a line may be sped up to fit its window. Faster than this, the voice stops being easy to follow. */
+/**
+ * Default base speed (multiple of the voice's rate 1). The first listening test with Linh found rate 1 too slow;
+ * in the second (18/12/2026) the author settled on 1.65. The user can change it in Settings; stored options without
+ * a speed read as this default.
+ *
+ * With this base, MAX_SPEECH_SPEED binds before MAX_CATCH_UP: 1.65 * 1.6 = 2.64 is capped at 2.5, so a line can only
+ * be sped up about 1.52 times over the base (2.5 / 1.65). Lines that would need more are cut or overrun instead.
+ */
+export const DEFAULT_BASE_RATE = 1.65;
+/** Range of the base speed setting. */
+export const MIN_BASE_RATE = 0.8;
+export const MAX_BASE_RATE = 2;
+/**
+ * Most a line may be sped up above the base to fit its window. Applies to the catch-up factor only; MAX_SPEECH_SPEED
+ * may cap it lower (at the default base, to about 1.52).
+ */
 export const MAX_CATCH_UP = 1.6;
+/**
+ * Fastest speed (base times catch-up, before the playback rate) a line is read at. Above about 2.5 times its normal
+ * rate the voice stops being intelligible. Provisional.
+ */
+export const MAX_SPEECH_SPEED = 2.5;
+/** After a fast line, the next one may be at most this much slower (speed units), unless a silence came between. */
+export const RATE_STEP_DOWN = 0.1;
+/** A silence this long (wall seconds) before a line resets its speed to the base: the listener hears a new start. */
+export const RESET_GAP_S = 1.5;
 /** When the next line arrives and the current one has less than this left (wall seconds), finish it first. */
 export const FINISH_THRESHOLD_S = 0.7;
 /**
@@ -32,6 +70,13 @@ export const MIN_WINDOW_S = 0.2;
 export const MIN_UTTERANCE_RATE = 0.1;
 export const MAX_UTTERANCE_RATE = 10;
 
+/** The base speed setting, clamped to its range; anything that is not a number gives the default. */
+export function clampBaseRate(x: unknown): number {
+  return typeof x === 'number' && Number.isFinite(x)
+    ? Math.min(MAX_BASE_RATE, Math.max(MIN_BASE_RATE, x))
+    : DEFAULT_BASE_RATE;
+}
+
 /** Number of syllables to read in a Vietnamese line: whitespace-separated tokens that contain a letter or digit. */
 export function countSyllables(text: string): number {
   let n = 0;
@@ -39,10 +84,84 @@ export function countSyllables(text: string): number {
   return n;
 }
 
-/** Estimated time to read `text` aloud at rate 1, in seconds. */
-export function estimateSpeechSeconds(text: string): number {
-  return countSyllables(text) / SYLLABLES_PER_SECOND;
+/** Estimated time to read `text` aloud at rate 1, in seconds, at `syllablesPerSecond`. */
+export function estimateSpeechSeconds(text: string, syllablesPerSecond = SYLLABLES_PER_SECOND): number {
+  return countSyllables(text) / syllablesPerSecond;
 }
+
+// ---------- Text for the voice ----------
+
+/** Two or more punctuation marks in a row (spaces between allowed), or an ellipsis character on its own. */
+const PUNCT_RUN = /\s*(?:[.…,;:!?。，！？、—–]\s*){2,}|\s*…\s*/gu;
+
+/**
+ * The text handed to the voice for a line (the overlay keeps the original). Voices such as Linh pause long at an
+ * ellipsis and at runs of punctuation, so each run becomes a single mark: `?` or `!` if it has one (the intonation
+ * matters), otherwise a comma inside the line and a period at its end; a run at the very start is dropped. Single
+ * marks, ordinary commas included, are left alone. Spaces are collapsed.
+ */
+export function speechText(text: string): string {
+  const s = text.replace(/\s+/g, ' ').trim();
+  return s
+    .replace(PUNCT_RUN, (run, offset: number) => {
+      const atStart = offset === 0;
+      const atEnd = offset + run.length === s.length;
+      if (atStart) return '';
+      const mark = /[?？]/u.test(run) ? '?' : /[!！]/u.test(run) ? '!' : atEnd ? '.' : ',';
+      return atEnd ? mark : `${mark} `;
+    })
+    .trim();
+}
+
+// ---------- Calibration ----------
+
+/** Range the calibrated speech speed is kept in (syllables per second at rate 1). */
+export const MIN_CALIBRATED_SPS = 2.5;
+export const MAX_CALIBRATED_SPS = 8;
+/** Weight of a new measurement in the moving average. Provisional: about the last 8 lines count. */
+export const CALIBRATION_WEIGHT = 0.25;
+/** Lines shorter than this (syllables) are not measured: start-up latency dominates them. */
+export const MIN_CALIBRATION_SYLLABLES = 3;
+
+export interface Calibration {
+  /** Current estimate of syllables per second at rate 1. */
+  syllablesPerSecond: number;
+  /** Measurements taken into account. */
+  samples: number;
+}
+
+export function createCalibration(): Calibration {
+  return { syllablesPerSecond: SYLLABLES_PER_SECOND, samples: 0 };
+}
+
+export interface SpeechMeasurement {
+  /** The text that was read (as handed to the voice). */
+  text: string;
+  /** Wall seconds from the utterance's `start` event to its `end` event. */
+  seconds: number;
+  /** SpeechSynthesisUtterance.rate it was read at. */
+  rate: number;
+}
+
+/**
+ * Feed one utterance that ended normally (never one that was cancelled or cut: it did not run to its end). Its
+ * speed at rate 1 is `syllables / (seconds * rate)`; the estimate moves toward it by `CALIBRATION_WEIGHT` and stays
+ * within `MIN_CALIBRATED_SPS..MAX_CALIBRATED_SPS`. Short lines and nonsensical measurements are ignored.
+ *
+ * This assumes the voice's speed is proportional to `rate`, which OS voices only roughly are; lines are mostly read
+ * near the base speed, so the error stays small.
+ */
+export function calibrate(cal: Calibration, m: SpeechMeasurement): Calibration {
+  const syllables = countSyllables(m.text);
+  if (syllables < MIN_CALIBRATION_SYLLABLES) return cal;
+  if (!(m.seconds > 0) || !(m.rate > 0) || !Number.isFinite(m.seconds)) return cal;
+  const clamp = (x: number) => Math.min(MAX_CALIBRATED_SPS, Math.max(MIN_CALIBRATED_SPS, x));
+  const sample = clamp(syllables / (m.seconds * m.rate));
+  const next = clamp(cal.syllablesPerSecond + CALIBRATION_WEIGHT * (sample - cal.syllablesPerSecond));
+  return { syllablesPerSecond: next, samples: cal.samples + 1 };
+}
+
+// ---------- Planning ----------
 
 /**
  * The cues dubbing reads: valid times, sorted by start (as `prepareCues`), and only those whose `text` has at least
@@ -62,12 +181,30 @@ export function windowEnd(cues: readonly Cue[], index: number): number {
   return next ? next.start : cues[index]!.end + LAST_CUE_TAIL_S;
 }
 
+/** Settings and measurements the plan depends on, from the driver. */
+export interface DubConfig {
+  /** Base speed, `MIN_BASE_RATE..MAX_BASE_RATE`. Default `DEFAULT_BASE_RATE`. */
+  baseRate?: number;
+  /** Calibrated speech speed at rate 1. Default `SYLLABLES_PER_SECOND`. */
+  syllablesPerSecond?: number;
+}
+
+/** The line read just before, for smoothing. */
+export interface PreviousSpeech {
+  /** Its speed (before the playback rate). */
+  speed: number;
+  /** Wall seconds of silence between its end and the start of this line (0 when it was cut for this one). */
+  gap: number;
+}
+
 export interface UtterancePlan {
-  /** Rate to set on SpeechSynthesisUtterance: catch-up factor times the video playback rate, clamped to the API range. */
+  /** Rate to set on SpeechSynthesisUtterance: `speed` times the video playback rate, clamped to the API range. */
   rate: number;
-  /** Speed-up needed to fit the window, 1 to `MAX_CATCH_UP`. Independent of the playback rate. */
+  /** Speed before the playback rate: base times catch-up, smoothed, at most `MAX_SPEECH_SPEED`. */
+  speed: number;
+  /** Speed-up over the base needed to fit the window, 1 to `MAX_CATCH_UP`. */
   catchUp: number;
-  /** True when the line had to be sped up (catchUp above 1). */
+  /** True when the line is read faster than the base (to fit, or carried over from a fast line). */
   sped: boolean;
   /** Estimated reading time at rate 1, seconds. */
   estimate: number;
@@ -76,40 +213,76 @@ export interface UtterancePlan {
 }
 
 /**
+ * The speed of a line after smoothing: `target` (base times catch-up), but no more than `RATE_STEP_DOWN` below the
+ * previous line's speed unless a silence of `RESET_GAP_S` came between. Never above `MAX_SPEECH_SPEED`.
+ */
+export function smoothSpeed(target: number, previous: PreviousSpeech | null | undefined): number {
+  let speed = target;
+  if (previous && previous.gap < RESET_GAP_S) speed = Math.max(speed, previous.speed - RATE_STEP_DOWN);
+  return Math.min(speed, MAX_SPEECH_SPEED);
+}
+
+/**
  * How fast to read cue `index` when starting it at video time `time`. The window is measured from `time`, not from
  * the cue's start, so a line started late (after a seek, a resume or a queued finish) speeds up to catch up.
  *
- * The playback rate multiplies the result but sits outside the 1.6 cap: on a 2x video the window passes twice as
- * fast in wall time and the voice must be twice as fast just to stay level, so a line that needs 1.3x catch-up is
- * read at 2.6. Only the catch-up factor, which is what the listener hears as "rushed", is capped.
+ * The playback rate multiplies the result but sits outside the caps: on a 2x video the window passes twice as fast
+ * in wall time and the voice must be twice as fast just to stay level. Only the speed the listener hears as
+ * "rushed" (base times catch-up) is capped.
  */
-export function planUtterance(cues: readonly Cue[], index: number, time: number, playbackRate: number): UtterancePlan {
-  const estimate = estimateSpeechSeconds(cues[index]!.text ?? '');
+export function planUtterance(
+  cues: readonly Cue[],
+  index: number,
+  time: number,
+  playbackRate: number,
+  config: DubConfig = {},
+  previous?: PreviousSpeech | null,
+): UtterancePlan {
+  const base = clampBaseRate(config.baseRate ?? DEFAULT_BASE_RATE);
+  const estimate = estimateSpeechSeconds(cues[index]!.text ?? '', config.syllablesPerSecond ?? SYLLABLES_PER_SECOND);
   const window = windowEnd(cues, index) - time;
-  const need = estimate / Math.max(window, MIN_WINDOW_S);
+  const need = estimate / Math.max(window, MIN_WINDOW_S) / base;
   const catchUp = Math.min(Math.max(need, 1), MAX_CATCH_UP);
-  const rate = Math.min(Math.max(catchUp * playbackRate, MIN_UTTERANCE_RATE), MAX_UTTERANCE_RATE);
-  return { rate, catchUp, sped: catchUp > 1, estimate, window };
+  const speed = smoothSpeed(base * catchUp, previous);
+  const rate = Math.min(Math.max(speed * playbackRate, MIN_UTTERANCE_RATE), MAX_UTTERANCE_RATE);
+  return { rate, speed, catchUp, sped: speed > base + 1e-9, estimate, window };
 }
+
+// ---------- Scheduler ----------
 
 /** Counters for the diagnostic line. */
 export interface DubStats {
   /** Utterances started. */
   spoken: number;
-  /** Utterances started faster than rate 1 times the playback rate. */
+  /** Utterances started faster than the base speed. */
   speedups: number;
   /** Utterances cancelled before their end to make room for the next line (not counting seeks and pauses). */
   cuts: number;
   /** Times the next line waited for the current one to finish instead of cutting it. */
   waits: number;
+  /** Sum, least and most of the speeds lines were started at (before the playback rate). */
+  speedSum: number;
+  speedMin: number;
+  speedMax: number;
+  /**
+   * Utterances that ran to their end while their line was still on screen, and the sum and most of how early
+   * (display-clock seconds, i.e. video seconds, before the line's end).
+   */
+  early: number;
+  earlySum: number;
+  earlyMax: number;
 }
 
 export interface Speaking {
   index: number;
+  /** End of its line on the display clock. */
+  end: number;
   /** Video time the utterance started. */
   startedAt: number;
+  /** Estimated reading time at rate 1, seconds. */
   estimate: number;
-  catchUp: number;
+  /** Speed it is read at (before the playback rate). */
+  speed: number;
 }
 
 export interface DubState {
@@ -119,13 +292,18 @@ export interface DubState {
   queued: number | null;
   /** Highest cue index already dealt with (spoken, queued or skipped); -1 after a reset. */
   claimed: number;
+  /** The last line read since the last reset, for smoothing: its speed and the video time it ended. Null after a reset. */
+  last: { speed: number; endedAt: number } | null;
   stats: DubStats;
 }
 
 export type DubCommand =
   /** Stop the voice now (speechSynthesis.cancel()). Always followed by a `speak` in the same step. */
   | { type: 'cancel' }
-  /** Start reading `text` at `rate`. `index` identifies the utterance for `dubSpeechEnded`. */
+  /**
+   * Start reading `text` (already passed through `speechText`) at `rate`. `index` identifies the utterance for
+   * `dubSpeechEnded`.
+   */
   | { type: 'speak'; index: number; text: string; rate: number; sped: boolean };
 
 export interface DubStep {
@@ -141,32 +319,66 @@ export interface DubClock {
 }
 
 export function createDubState(): DubState {
-  return { speaking: null, queued: null, claimed: -1, stats: { spoken: 0, speedups: 0, cuts: 0, waits: 0 } };
+  return {
+    speaking: null,
+    queued: null,
+    claimed: -1,
+    last: null,
+    stats: {
+      spoken: 0,
+      speedups: 0,
+      cuts: 0,
+      waits: 0,
+      speedSum: 0,
+      speedMin: Infinity,
+      speedMax: 0,
+      early: 0,
+      earlySum: 0,
+      earlyMax: 0,
+    },
+  };
 }
 
 /**
  * Forget what is being read, after a seek, pause, video change, edit or turning dubbing off. The driver must call
- * speechSynthesis.cancel() itself. Counters are kept. The next `dubTick` reads the line showing at that moment,
- * even if part of it has already elapsed, as long as it is still on screen (start <= time < end); lines whose end
- * has passed are never read.
+ * speechSynthesis.cancel() itself. Counters are kept; the speed goes back to the base. The next `dubTick` reads the
+ * line showing at that moment, even if part of it has already elapsed, as long as it is still on screen
+ * (start <= time < end); lines whose end has passed are never read.
  */
 export function dubInterrupt(state: DubState): DubState {
-  return { ...state, speaking: null, queued: null, claimed: -1 };
+  return { ...state, speaking: null, queued: null, claimed: -1, last: null };
 }
 
 /**
- * The voice finished (or errored on) utterance `index`. Ignored unless that utterance is the current one: after a
- * cut, speechSynthesis reports the end of the cancelled utterance late, possibly after the next one has started.
- * Call `dubTick` right after, so a queued line starts without waiting for the next clock tick.
+ * The voice finished (or errored on) utterance `index`, at video time `time` (the estimated end when not given).
+ * Ignored unless that utterance is the current one: after a cut, speechSynthesis reports the end of the cancelled
+ * utterance late, possibly after the next one has started. Call `dubTick` right after, so a queued line starts
+ * without waiting for the next clock tick.
+ *
+ * `completed` is false when the utterance did not run to its end (an error, a skipped line); only completed ones with
+ * a measured `time` count in the early-end statistics.
  */
-export function dubSpeechEnded(state: DubState, index: number): DubState {
-  if (state.speaking?.index !== index) return state;
-  return { ...state, speaking: null };
+export function dubSpeechEnded(state: DubState, index: number, time?: number, completed = true): DubState {
+  const sp = state.speaking;
+  if (sp?.index !== index) return state;
+  const measured = time !== undefined && Number.isFinite(time);
+  const endedAt = measured ? time : sp.startedAt + sp.estimate / sp.speed;
+  let { stats } = state;
+  if (completed && measured && time < sp.end) {
+    const margin = sp.end - time;
+    stats = {
+      ...stats,
+      early: stats.early + 1,
+      earlySum: stats.earlySum + margin,
+      earlyMax: Math.max(stats.earlyMax, margin),
+    };
+  }
+  return { ...state, speaking: null, last: { speed: sp.speed, endedAt }, stats };
 }
 
 /** Estimated wall seconds left in the current utterance at video time `time` (negative once it has overrun). */
 function remainingWall(speaking: Speaking, time: number, playbackRate: number): number {
-  const endsAt = speaking.startedAt + speaking.estimate / speaking.catchUp; // video seconds
+  const endsAt = speaking.startedAt + speaking.estimate / speaking.speed; // video seconds
   return (endsAt - time) / playbackRate;
 }
 
@@ -194,20 +406,28 @@ function lastStartedIndex(cues: readonly Cue[], time: number): number {
  * A new line arriving while another is being read is queued if the current one is estimated to end within
  * `FINISH_THRESHOLD_S`, otherwise the current one is cut.
  */
-export function dubTick(cues: readonly Cue[], state: DubState, clock: DubClock): DubStep {
+export function dubTick(cues: readonly Cue[], state: DubState, clock: DubClock, config: DubConfig = {}): DubStep {
   const { time, playbackRate } = clock;
   if (!Number.isFinite(time) || !(playbackRate > 0)) return { state, commands: [] };
 
   let { speaking, queued, claimed } = state;
+  const { last } = state;
   const stats = { ...state.stats };
   const commands: DubCommand[] = [];
 
   const speak = (index: number): void => {
-    const plan = planUtterance(cues, index, time, playbackRate);
-    speaking = { index, startedAt: time, estimate: plan.estimate, catchUp: plan.catchUp };
+    // The line before: the one being cut for this one (no silence), or the last one that ended.
+    const previous: PreviousSpeech | null = speaking
+      ? { speed: speaking.speed, gap: 0 }
+      : last && { speed: last.speed, gap: Math.max(0, time - last.endedAt) / playbackRate };
+    const plan = planUtterance(cues, index, time, playbackRate, config, previous);
+    speaking = { index, end: cues[index]!.end, startedAt: time, estimate: plan.estimate, speed: plan.speed };
     stats.spoken++;
     if (plan.sped) stats.speedups++;
-    commands.push({ type: 'speak', index, text: cues[index]!.text!, rate: plan.rate, sped: plan.sped });
+    stats.speedSum += plan.speed;
+    stats.speedMin = Math.min(stats.speedMin, plan.speed);
+    stats.speedMax = Math.max(stats.speedMax, plan.speed);
+    commands.push({ type: 'speak', index, text: speechText(cues[index]!.text!), rate: plan.rate, sped: plan.sped });
   };
   const cutAndSpeak = (index: number): void => {
     commands.push({ type: 'cancel' });
@@ -243,5 +463,5 @@ export function dubTick(cues: readonly Cue[], state: DubState, clock: DubClock):
     cutAndSpeak(queued);
   }
 
-  return { state: { speaking, queued, claimed, stats }, commands };
+  return { state: { speaking, queued, claimed, last, stats }, commands };
 }

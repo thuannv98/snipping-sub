@@ -1,5 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { fileURLToPath } from 'node:url';
+import { DEFAULT_BASE_RATE } from '../../lib/dub';
+import { tailLevel } from '../../lib/duck';
 import type { DubStatus, OverlayCuesMsg, OverlayDubMsg } from '../../lib/overlay-protocol';
 import type { Cue, RegionFrac } from '../../lib/types';
 import { startServer, type MockServer } from './helpers';
@@ -28,10 +30,32 @@ const CUES: Cue[] = Array.from({ length: 20 }, (_, k) => ({
   text: `dòng số ${k}`,
 }));
 
-/** Installed before any page script: the fake voice. `window.__tts` holds the log. */
+/**
+ * Installed before any page script: the fake voice. `window.__tts` holds the log. Like Chrome, an utterance whose
+ * voice object is not in the current voice list is read with the default voice (Samantha); `voice` in the log is the
+ * voice really heard. `window.__reloadVoices()` replaces the voice objects and fires `voiceschanged`, as Chrome does
+ * when it reloads the list.
+ */
 function fakeSpeech(): void {
   const w = window as any;
-  const log: Array<{ type: 'speak' | 'cancel'; text?: string; rate?: number; at: number; volume?: number }> = [];
+  const log: Array<{
+    type: 'speak' | 'cancel';
+    text?: string;
+    rate?: number;
+    at: number;
+    volume?: number;
+    voice?: string;
+  }> = [];
+  const makeVoices = () => [
+    { name: 'Samantha', lang: 'en-US', localService: true, voiceURI: 'Samantha', default: true },
+    { name: 'Linh', lang: 'vi-VN', localService: true, voiceURI: 'Linh', default: false },
+  ];
+  let voices = makeVoices();
+  const voiceListeners = new Set<() => void>();
+  w.__reloadVoices = () => {
+    voices = makeVoices();
+    for (const fn of voiceListeners) fn();
+  };
   let current: { u: any; timer: ReturnType<typeof setTimeout> } | null = null;
   const video = () => document.getElementById('v') as HTMLVideoElement | null;
   const end = (type: 'onend' | 'onerror', error?: string) => {
@@ -49,27 +73,33 @@ function fakeSpeech(): void {
     voice: unknown = null;
     onend: unknown = null;
     onerror: unknown = null;
+    onstart: unknown = null;
     constructor(text: string) {
       this.text = text;
     }
   };
   const synth = {
     speaking: false,
-    getVoices: () => [
-      { name: 'Samantha', lang: 'en-US', localService: true },
-      { name: 'Linh', lang: 'vi-VN', localService: true },
-    ],
-    addEventListener() {},
-    removeEventListener() {},
+    getVoices: () => voices,
+    addEventListener: (_type: string, fn: () => void) => voiceListeners.add(fn),
+    removeEventListener: (_type: string, fn: () => void) => voiceListeners.delete(fn),
     speak(u: any) {
       // Chrome would queue it behind the current one; the driver must never let that happen.
       if (current) w.__overlaps++;
-      const entry = { type: 'speak' as const, text: u.text, rate: u.rate, at: video()?.currentTime ?? NaN };
+      const heard = voices.includes(u.voice) ? u.voice : voices.find((v) => v.default);
+      const entry = {
+        type: 'speak' as const,
+        text: u.text,
+        rate: u.rate,
+        at: video()?.currentTime ?? NaN,
+        voice: heard?.name,
+      };
       log.push(entry);
       // The volume once the driver has applied the step that started this line.
       queueMicrotask(() => ((entry as any).volume = video()?.volume));
       const ms = ((u.text.split(/\s+/).length / 4.5) * 1000) / u.rate;
       current = { u, timer: setTimeout(() => end('onend'), ms) };
+      setTimeout(() => u.onstart?.({}), 0);
     },
     cancel() {
       log.push({ type: 'cancel', at: video()?.currentTime ?? NaN });
@@ -81,7 +111,17 @@ function fakeSpeech(): void {
   w.__overlaps = 0;
   // Every volume the video goes through.
   w.__volumes = [] as number[];
-  document.addEventListener('volumechange', (e) => w.__volumes.push((e.target as HTMLVideoElement).volume), true);
+  // The same with the video time of each change.
+  w.__volumeLog = [] as Array<{ v: number; t: number }>;
+  document.addEventListener(
+    'volumechange',
+    (e) => {
+      const v = e.target as HTMLVideoElement;
+      w.__volumes.push(v.volume);
+      w.__volumeLog.push({ v: v.volume, t: v.currentTime });
+    },
+    true,
+  );
 }
 
 async function open(page: Page, server: MockServer): Promise<void> {
@@ -122,12 +162,12 @@ function deliver(page: Page, msg: unknown): Promise<unknown> {
   return page.evaluate((m) => (window as any).__deliver(m), msg);
 }
 
-function dub(page: Page, on: boolean, duck = 0.25): Promise<DubStatus> {
-  const msg: OverlayDubMsg = { type: 'overlay-dub', dub: { on, duck } };
+function dub(page: Page, on: boolean, duck = 0.25, rate = DEFAULT_BASE_RATE): Promise<DubStatus> {
+  const msg: OverlayDubMsg = { type: 'overlay-dub', dub: { on, duck, rate } };
   return deliver(page, msg) as Promise<DubStatus>;
 }
 
-type Entry = { type: 'speak' | 'cancel'; text?: string; rate?: number; at: number; volume?: number };
+type Entry = { type: 'speak' | 'cancel'; text?: string; rate?: number; at: number; volume?: number; voice?: string };
 const log = (page: Page) => page.evaluate(() => (window as any).__tts as Entry[]);
 const spoken = async (page: Page) => (await log(page)).filter((e) => e.type === 'speak');
 const volume = (page: Page) => page.evaluate(() => (document.getElementById('v') as HTMLVideoElement).volume);
@@ -165,7 +205,10 @@ test.describe('dubbing (B-11)', () => {
     expect(await deliver(page, cuesMsg)).toEqual({ ok: true });
     // Forget the page's own volume setup (open() sets 0.7).
     await page.evaluate(() => new Promise((r) => setTimeout(r, 50)));
-    await page.evaluate(() => ((window as any).__volumes = []));
+    await page.evaluate(() => {
+      (window as any).__volumes = [];
+      (window as any).__volumeLog = [];
+    });
   });
 
   test('reads each line exactly once during continuous play, ducking the video meanwhile', async ({ page }) => {
@@ -179,8 +222,10 @@ test.describe('dubbing (B-11)', () => {
     const want = CUES.filter((c) => c.start < stoppedAt - 0.1).map((c) => c.text);
     expect(said.map((e) => e.text).slice(0, want.length)).toEqual(want);
     expect(said.length).toBeLessThanOrEqual(want.length + 1);
-    // Read at the playback rate, with the video at a quarter of its volume.
-    expect(said.every((e) => e.rate === 2)).toBe(true);
+    // Read at the base speed times the playback rate (every line fits), by Linh, with the video at a quarter of its
+    // volume.
+    expect(said.every((e) => Math.abs(e.rate! - 2 * DEFAULT_BASE_RATE) < 1e-9)).toBe(true);
+    expect(said.every((e) => e.voice === 'Linh')).toBe(true);
     expect(said.every((e) => Math.abs(e.volume! - 0.7 * 0.25) < 1e-6)).toBe(true);
     // Each line was read while it was on screen.
     for (const e of said) {
@@ -191,6 +236,68 @@ test.describe('dubbing (B-11)', () => {
     expect(await page.evaluate(() => (window as any).__overlaps)).toBe(0);
     // After the pause the volume comes back.
     await expect.poll(() => volume(page)).toBe(0.7);
+  });
+
+  test('keeps the Vietnamese voice when the voice list is reloaded with new objects', async ({ page }) => {
+    await dub(page, true);
+    await play(page, 0);
+    await expect.poll(async () => (await spoken(page)).length).toBe(1);
+    await page.evaluate(() => (window as any).__reloadVoices());
+    await expect.poll(async () => (await spoken(page)).length, { timeout: 5000 }).toBeGreaterThanOrEqual(3);
+    await pause(page);
+    expect((await spoken(page)).map((e) => e.voice)).toEqual((await spoken(page)).map(() => 'Linh'));
+  });
+
+  test('reads ellipses as a short pause, and reports the voice, speeds and calibration', async ({ page }) => {
+    const cues: Cue[] = [
+      { start: 0.5, end: 1.9, source: 'a', text: 'Anh... đi đi' },
+      { start: 2.5, end: 3.9, source: 'b', text: 'Thôi được…' },
+      { start: 4.5, end: 5.9, source: 'c', text: 'dòng số ba' },
+    ];
+    await deliver(page, { ...cuesMsg, cues });
+    await dub(page, true);
+    await play(page, 0.4);
+    await expect.poll(async () => (await spoken(page)).length, { timeout: 8000 }).toBe(3);
+    expect((await spoken(page)).map((e) => e.text)).toEqual(['Anh, đi đi', 'Thôi được.', 'dòng số ba']);
+    await pause(page);
+    await dub(page, false);
+    const diag = await page.evaluate(() => (window as any).__diag as string[]);
+    expect(diag.at(-1)).toMatch(/voice Linh \(vi-VN\); duck 0\.25; base 1\.65, speed avg 1\.65, min 1\.65, max 1\.65/);
+    // The fake voice reads 4.5 syllables a second, so the measured speed stays near it.
+    const sps = Number(/([\d.]+) syllables\/s at rate 1 from (\d+) lines/.exec(diag.at(-1)!)![1]);
+    expect(sps).toBeGreaterThan(3.5);
+    expect(sps).toBeLessThan(5.5);
+  });
+
+  test('holds the tail level across a short gap, fades back after a long one', async ({ page }) => {
+    // Lines 0 and 1 are 0.8 s apart (under HOLD_GAP_S); line 2 comes 2.3 s after line 1.
+    const cues: Cue[] = [
+      { start: 0.5, end: 1.7, source: 'a', text: 'dòng số không' },
+      { start: 2.5, end: 3.7, source: 'b', text: 'dòng số một' },
+      { start: 6, end: 7, source: 'c', text: 'dòng số hai' },
+    ];
+    await deliver(page, { ...cuesMsg, cues });
+    await dub(page, true);
+    await play(page, 0.4, 2);
+    await expect.poll(async () => (await spoken(page)).length, { timeout: 8000 }).toBe(3);
+    await pause(page);
+    const vols = await page.evaluate(() => (window as any).__volumeLog as Array<{ v: number; t: number }>);
+    const tail = 0.7 * tailLevel(0.25);
+    // From the first line to the end of the second: ducked or at the tail, never back up in the gap.
+    const held = vols.filter((e) => e.t >= 0.5 && e.t < 3.7);
+    expect(held.length).toBeGreaterThan(0);
+    expect(held.every((e) => e.v <= tail + 1e-6)).toBe(true);
+    expect(held.some((e) => Math.abs(e.v - tail) < 1e-6)).toBe(true);
+    // After the second line, before the third: a fade back to exactly the user's volume.
+    const gap = vols.filter((e) => e.t >= 3.7 && e.t < 6);
+    expect(gap.some((e) => e.v === 0.7)).toBe(true);
+    expect(gap.length).toBeGreaterThan(2); // in steps, not one jump
+    // The third line ducks again.
+    expect((await spoken(page)).at(-1)!.volume).toBeCloseTo(0.7 * 0.25);
+    await dub(page, false);
+    expect(await volume(page)).toBe(0.7);
+    const diag = await page.evaluate(() => (window as any).__diag as string[]);
+    expect(diag.at(-1)).toMatch(/ended before the line \d+ times/);
   });
 
   test('pause cancels the line at once; playing again reads the line on screen', async ({ page }) => {

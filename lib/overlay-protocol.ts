@@ -32,6 +32,11 @@ export interface DubOptions {
   on: boolean;
   /** Video volume while a line is read, as a fraction of the user's volume (0..1). */
   duck: number;
+  /**
+   * Base reading speed, a multiple of the voice's normal rate (`MIN_BASE_RATE..MAX_BASE_RATE` in lib/dub.ts).
+   * Stored options from before this field read as `DEFAULT_BASE_RATE`; a message without it gets the default too.
+   */
+  rate: number;
 }
 
 /** Turn dubbing on or off in the tab, or change its options (B-11). Reply: `DubStatus`. */
@@ -64,7 +69,8 @@ export function isOverlayDubMsg(m: unknown): m is OverlayDubMsg {
     typeof o.dub === 'object' &&
     o.dub !== null &&
     typeof o.dub.on === 'boolean' &&
-    Number.isFinite(o.dub.duck)
+    Number.isFinite(o.dub.duck) &&
+    (o.dub.rate === undefined || Number.isFinite(o.dub.rate))
   );
 }
 
@@ -93,16 +99,18 @@ export interface DubSetMsg {
   tabId: number;
   on?: boolean;
   duck?: number;
+  rate?: number;
 }
 
 export function isDubSetMsg(m: unknown): m is DubSetMsg {
-  const o = m as { to?: unknown; type?: unknown; tabId?: unknown; on?: unknown; duck?: unknown } | null;
+  const o = m as { to?: unknown; type?: unknown; tabId?: unknown; on?: unknown; duck?: unknown; rate?: unknown } | null;
   return (
     o?.to === 'bg' &&
     o.type === 'dub-set' &&
     typeof o.tabId === 'number' &&
     (o.on === undefined || typeof o.on === 'boolean') &&
-    (o.duck === undefined || Number.isFinite(o.duck))
+    (o.duck === undefined || Number.isFinite(o.duck)) &&
+    (o.rate === undefined || Number.isFinite(o.rate))
   );
 }
 

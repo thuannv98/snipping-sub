@@ -243,10 +243,11 @@ export default defineBackground(() => {
       if (isDubSetMsg(msg)) {
         // From the popup only, which has no tab of its own.
         if (sender.tab) return;
-        const { on, duck } = msg;
+        const { on, duck, rate } = msg;
         const patch: Partial<DubOptions> = {};
         if (on !== undefined) patch.on = on;
         if (duck !== undefined) patch.duck = duck;
+        if (rate !== undefined) patch.rate = rate;
         setDub(msg.tabId, patch)
           .then(sendResponse)
           .catch(() => sendResponse({ on: false, result: 'unavailable' } satisfies DubSetReply));

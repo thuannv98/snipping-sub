@@ -497,11 +497,12 @@ describe('popup leftovers from the measurement UI', () => {
     const h = harness();
     await mount(h);
     // Number fields: the advanced batch size (B-03), the control scan length (B-01, Diagnostics) and the dubbing
-    // volume factor (B-11).
+    // volume factor and base speed (B-11).
     expect([...document.querySelectorAll('input[type="number"]')].map((e) => e.id).sort()).toEqual([
       'batch-size',
       'control-seconds',
       'dub-duck',
+      'dub-rate',
     ]);
     for (const id of ['x', 'y', 'w', 'h', 'scanSeconds', 'scanToBench', 'bench'])
       expect(document.getElementById(id)).toBe(null);
@@ -643,7 +644,37 @@ describe('popup dubbing toggle (B-11)', () => {
     await flush();
     await flush();
     expect(duck.value).toBe('1');
-    expect(await h.deps.store.getDubOptions()).toEqual({ on: true, duck: 1 });
+    expect(await h.deps.store.getDubOptions()).toEqual({ on: true, duck: 1, rate: 1.65 });
     expect(h.deps.setDub).toHaveBeenCalledWith(TAB.id, { duck: 1 });
+  });
+
+  it('shows and stores the base speed, clamped; applies it at once when dubbing is on', async () => {
+    const storage = new MemoryStorage();
+    await createStore(storage).putDubOptions({ on: true, rate: 1.4 });
+    const h = harness(undefined, storage);
+    await mount(h);
+    const rate = $<HTMLInputElement>('#dub-rate');
+    expect(rate.value).toBe('1.4');
+    expect([rate.min, rate.max, rate.step]).toEqual(['0.8', '2', '0.05']);
+    rate.value = '2.6';
+    rate.dispatchEvent(new Event('change'));
+    await flush();
+    await flush();
+    expect(rate.value).toBe('2');
+    expect((await h.deps.store.getDubOptions()).rate).toBe(2);
+    expect(h.deps.setDub).toHaveBeenCalledWith(TAB.id, { rate: 2 });
+  });
+
+  it('stores the base speed without touching the tab when dubbing is off', async () => {
+    const h = harness();
+    await mount(h);
+    const rate = $<HTMLInputElement>('#dub-rate');
+    expect(rate.value).toBe('1.65');
+    rate.value = '1.35';
+    rate.dispatchEvent(new Event('change'));
+    await flush();
+    await flush();
+    expect((await h.deps.store.getDubOptions()).rate).toBe(1.35);
+    expect(h.deps.setDub).not.toHaveBeenCalled();
   });
 });

@@ -9,6 +9,7 @@
 
 import { autoshowOrigin, type Autoshow } from '../../lib/autoshow';
 import { editedCount } from '../../lib/cue-edit';
+import { clampBaseRate, DEFAULT_BASE_RATE, MAX_BASE_RATE, MIN_BASE_RATE } from '../../lib/dub';
 import {
   CONTROL_DEFAULT_SECONDS,
   CONTROL_MAX_SECONDS,
@@ -171,6 +172,14 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
   });
   const castInput = el('input', { id: 'cast', type: 'checkbox' });
   const duckInput = el('input', { id: 'dub-duck', type: 'number', min: '0', max: '1', step: '0.05' });
+  const dubRateInput = el('input', {
+    id: 'dub-rate',
+    type: 'number',
+    min: String(MIN_BASE_RATE),
+    max: String(MAX_BASE_RATE),
+    step: '0.05',
+    placeholder: String(DEFAULT_BASE_RATE),
+  });
   const repickBtn = el('button', { id: 'repick' }, t('actionRepickRegion'));
   const shortcutHint = el('p', { id: 'shortcut', class: 'status' });
   const regionStatus = el('p', { id: 'region-status', class: 'status' });
@@ -194,6 +203,8 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
     el('p', { class: 'status' }, t('settingsCastHint')),
     el('label', {}, t('settingsDuck'), duckInput),
     el('p', { class: 'status' }, t('settingsDuckHint')),
+    el('label', {}, t('settingsDubRate'), dubRateInput),
+    el('p', { class: 'status' }, t('settingsDubRateHint')),
     el('div', { class: 'field' }, el('span', {}, t('settingsRegion')), repickBtn, shortcutHint, regionStatus),
     el('h2', {}, t('episodesTitle')),
     episodesList,
@@ -540,6 +551,17 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
     if (kept.on && tab) sendDub({ duck: kept.duck });
   });
 
+  dubRateInput.addEventListener('change', async () => {
+    const raw = dubRateInput.value.trim();
+    const kept =
+      raw === '' || !Number.isFinite(Number(raw))
+        ? await store.getDubOptions()
+        : await store.putDubOptions({ rate: clampBaseRate(Number(raw)) });
+    dubRateInput.value = String(kept.rate);
+    // Applies from the next line where dubbing runs; stored only when it is off.
+    if (kept.on && tab) sendDub({ rate: kept.rate });
+  });
+
   async function renderEpisodes(): Promise<void> {
     const episodes = await store.listEpisodes();
     if (!episodes.length) {
@@ -688,6 +710,7 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
     store.getDubOptions().then((d) => {
       dubInput.checked = d.on;
       duckInput.value = String(d.duck);
+      dubRateInput.value = String(d.rate);
     }),
     deps.controlScans ? renderControl() : undefined,
   ]);

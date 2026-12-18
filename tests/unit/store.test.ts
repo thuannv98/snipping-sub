@@ -237,15 +237,24 @@ describe('character table toggle (B-05, advanced)', () => {
 });
 
 describe('dubbing options (B-11)', () => {
-  it('defaults to off at 0.25, merges patches and clamps the duck factor', async () => {
+  it('defaults to off at 0.25 and base speed 1.65, merges patches and clamps the duck factor and speed', async () => {
     const storage = new MemoryStorage();
     const store = createStore(storage);
-    expect(await store.getDubOptions()).toEqual({ on: false, duck: 0.25 });
-    expect(await store.putDubOptions({ on: true })).toEqual({ on: true, duck: 0.25 });
-    expect(await store.putDubOptions({ duck: 1.7 })).toEqual({ on: true, duck: 1 });
-    expect(await store.putDubOptions({ duck: -1 })).toEqual({ on: true, duck: 0 });
-    await storage.set({ 'dub.v1': { on: 'yes', duck: 'loud' } });
-    expect(await store.getDubOptions()).toEqual({ on: false, duck: 0.25 });
+    expect(await store.getDubOptions()).toEqual({ on: false, duck: 0.25, rate: 1.65 });
+    expect(await store.putDubOptions({ on: true })).toEqual({ on: true, duck: 0.25, rate: 1.65 });
+    expect(await store.putDubOptions({ duck: 1.7 })).toEqual({ on: true, duck: 1, rate: 1.65 });
+    expect(await store.putDubOptions({ duck: -1 })).toEqual({ on: true, duck: 0, rate: 1.65 });
+    expect(await store.putDubOptions({ rate: 1.45 })).toEqual({ on: true, duck: 0, rate: 1.45 });
+    expect(await store.putDubOptions({ rate: 5 })).toEqual({ on: true, duck: 0, rate: 2 });
+    expect(await store.putDubOptions({ rate: 0.1 })).toEqual({ on: true, duck: 0, rate: 0.8 });
+    await storage.set({ 'dub.v1': { on: 'yes', duck: 'loud', rate: 'fast' } });
+    expect(await store.getDubOptions()).toEqual({ on: false, duck: 0.25, rate: 1.65 });
+  });
+
+  it('reads options stored before the base speed existed with the default speed', async () => {
+    const storage = new MemoryStorage();
+    await storage.set({ 'dub.v1': { on: true, duck: 0.4 } });
+    expect(await createStore(storage).getDubOptions()).toEqual({ on: true, duck: 0.4, rate: 1.65 });
   });
 });
 

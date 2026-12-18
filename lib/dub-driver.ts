@@ -1,12 +1,27 @@
 import {
+  calibrate,
+  clampBaseRate,
+  createCalibration,
   createDubState,
   dubInterrupt,
   dubSpeechEnded,
   dubTick,
   prepareDubCues,
+  type Calibration,
   type DubCommand,
   type DubState,
 } from './dub';
+import {
+  advanceFade,
+  duckStep,
+  duckTarget,
+  FADE_STEPS,
+  RESTORE_FADE_MS,
+  tailLevel,
+  UNDUCKED,
+  type DuckLevel,
+  type ReadLine,
+} from './duck';
 import type { DubOptions, DubStatus } from './overlay-protocol';
 import type { Cue } from './types';
 
@@ -18,11 +33,25 @@ import type { Cue } from './types';
 //   - Seek, pause, rate change, a new source on the video, an edit starting, the overlay going away or another cue
 //     list: speechSynthesis.cancel() and `dubInterrupt`. When the video plays again the next tick reads the line on
 //     screen at that moment.
-//   - Ducking: while a line is read the video volume is the user's volume times `duck`; 0.3 s after the voice goes
-//     quiet it goes back. The user's volume is remembered when dubbing attaches to a video and written back on dub
-//     off, video change and overlay removal. A volume change we did not make is adopted as the user's volume (the
-//     user moved the slider, or the page restored its own setting); made while ducked with no user gesture in the
-//     last seconds, it also counts as a reset by the page in the diagnostic line. It is never fought.
+//   - Ducking follows the line on screen (decisions in lib/duck.ts): the user's volume times `duck` while a line is
+//     read; when the voice ends before its line does, a fade up to the tail level held while the line is on screen
+//     and across gaps shorter than HOLD_GAP_S; then a fade back to the user's volume over RESTORE_FADE_MS, stepped
+//     by timers (FADE_STEPS writes). A new line ducks again at once, also in the middle of a fade. Seek, pause and
+//     rate change stop the voice and fade back the same way (the video is usually silent then; a line on screen
+//     when it plays again ducks at once). Dub off, overlay removal, a video swap and Chrome blocking the voice write
+//     the user's exact volume back at once.
+//     The user's volume is remembered when dubbing attaches to a video. A volume change we did not make (our own
+//     writes, fade steps included, are recognised by the value we last wrote) is adopted as the user's volume: the
+//     user moved the slider, or the page restored its own setting. The volume then stays the user's until the next
+//     line starts. Made while ducked (any level below the user's) with no user gesture in the last seconds, it also
+//     counts as a reset by the page in the diagnostic line. It is never fought.
+//   - Voice: the chosen voice is remembered by voiceURI and name, not by object. Right before each utterance it is
+//     looked up again in speechSynthesis.getVoices() (and on `voiceschanged`): Chrome replaces its voice objects when
+//     it reloads the list, and an utterance whose voice is not in the current list is read with the default voice
+//     (on a Mac, the English Samantha reading Vietnamese). If it is gone another Vietnamese voice is picked; if no
+//     Vietnamese voice is left, dubbing turns off and says so through `notice('no-voice')`.
+//   - Calibration: each utterance that runs to its end is timed from `start` to `end` and fed to `calibrate`, so the
+//     reading-time estimate follows the real voice. Cut and cancelled utterances are not measured.
 //   - Chrome may refuse speechSynthesis.speak on a page the user has not clicked or typed on yet (the utterance fails
 //     with error `not-allowed`). The driver then stops, says so through `notice('blocked')`, and starts again on the
 //     page's next user activation.
@@ -56,6 +85,7 @@ export interface DubVoice {
   name: string;
   lang: string;
   localService?: boolean;
+  voiceURI?: string;
 }
 
 export interface DubUtterance {
@@ -63,6 +93,7 @@ export interface DubUtterance {
   lang: string;
   rate: number;
   voice: DubVoice | null;
+  onstart: ((e: unknown) => void) | null;
   onend: ((e: unknown) => void) | null;
   onerror: ((e: { error?: string }) => void) | null;
 }
@@ -97,16 +128,15 @@ export interface DubDriverDeps {
   /** The diagnostic line, whenever it changes (at most every `REPORT_MS`) and when a dubbing session ends. */
   report(line: string): void;
   /**
-   * Chrome refused to speak (`'blocked'`, lasting until the user clicks the page), or that is over (null). Shown on
-   * the overlay. Other outcomes (no voice, on, off) are in the `DubStatus` that `configure` returns.
+   * Chrome refused to speak (`'blocked'`, lasting until the user clicks the page), or that is over (null); or the
+   * Vietnamese voice disappeared while dubbing ran and dubbing turned off (`'no-voice'`). Shown on the overlay.
+   * Outcomes of turning on (no voice, on, off) are in the `DubStatus` that `configure` returns.
    */
-  notice(kind: 'blocked' | null): void;
+  notice(kind: 'blocked' | 'no-voice' | null): void;
 }
 
 /** Default volume factor while a line is read. Provisional, see B-11 "Chờ người kiểm". */
 export const DEFAULT_DUCK = 0.25;
-/** The video volume comes back this long after the voice goes quiet. */
-export const RESTORE_DELAY_MS = 300;
 /** How long to wait for the voice list when it is still empty (Chrome loads it asynchronously). */
 export const VOICE_WAIT_MS = 2000;
 /** Least time between two diagnostic reports while dubbing runs. */
@@ -126,6 +156,14 @@ export function pickVoice(voices: readonly DubVoice[]): DubVoice | undefined {
   return vi.find((v) => /linh/i.test(v.name)) ?? vi.find((v) => v.localService) ?? vi[0];
 }
 
+/**
+ * True when `a` and `b` are the same voice. Chrome hands out new voice objects when it reloads the list, so voices
+ * are compared by voiceURI (unique per voice) and name, never by identity.
+ */
+export function sameVoice(a: DubVoice, b: DubVoice): boolean {
+  return a.name === b.name && (a.voiceURI ?? '') === (b.voiceURI ?? '') && a.lang === b.lang;
+}
+
 export function clampDuck(x: number): number {
   return Number.isFinite(x) ? Math.min(1, Math.max(0, x)) : DEFAULT_DUCK;
 }
@@ -137,18 +175,46 @@ export interface DubCounters {
   speedups: number;
   cuts: number;
   waits: number;
+  /** Sum, least and most of the speeds lines were started at (before the playback rate). */
+  speedSum: number;
+  speedMin: number;
+  speedMax: number;
+  /** Utterances that ended while their line was still on screen; sum and most of the margin, video seconds. */
+  early: number;
+  earlySum: number;
+  earlyMax: number;
   /** Volume changes we did not make, while ducked and with no recent user gesture. */
   volumeResets: number;
   /** Utterances Chrome refused (`not-allowed`). */
   blocked: number;
 }
 
+export interface DubDiagInfo {
+  /** Voice set on the last utterance, "name (lang)", or undefined before the first one. */
+  voice: string | undefined;
+  duck: number;
+  /** Base speed setting. */
+  base: number;
+  calibration: Calibration;
+}
+
+const fmt = (x: number, digits = 2) => String(Number(x.toFixed(digits)));
+
 /** The diagnostic line (English, for the developer, like the scan and translation lines). Pure. */
-export function formatDubDiag(c: DubCounters, voice: string | undefined, duck: number): string {
+export function formatDubDiag(c: DubCounters, info: DubDiagInfo): string {
+  const speeds = c.spoken
+    ? `speed avg ${fmt(c.speedSum / c.spoken)}, min ${fmt(c.speedMin)}, max ${fmt(c.speedMax)}`
+    : 'speed none';
+  const cal = info.calibration;
+  const early = c.early
+    ? `ended before the line ${c.early} times (avg ${fmt(c.earlySum / c.early)} s, max ${fmt(c.earlyMax)} s of video)`
+    : 'ended before the line 0 times';
   return (
     `Dub: started ${c.spoken} utterances for ${c.total} lines (sped up ${c.speedups}, cut ${c.cuts}, ` +
-    `waited ${c.waits}); page reset the volume ${c.volumeResets} times while ducked; ` +
-    `blocked by Chrome ${c.blocked} times; voice ${voice ?? 'none'}; duck ${duck}.`
+    `waited ${c.waits}); ${early}; page reset the volume ${c.volumeResets} times while ducked; ` +
+    `blocked by Chrome ${c.blocked} times; voice ${info.voice ?? 'none'}; duck ${info.duck}; ` +
+    `base ${info.base}, ${speeds} (before the playback rate); ` +
+    `${fmt(cal.syllablesPerSecond)} syllables/s at rate 1 from ${cal.samples} lines.`
   );
 }
 
@@ -156,7 +222,7 @@ const sameCues = (a: readonly Cue[], b: readonly Cue[]) =>
   a.length === b.length && a.every((c, i) => c.start === b[i]!.start && c.end === b[i]!.end && c.text === b[i]!.text);
 
 export interface DubDriver {
-  /** Apply options: turn on (finding a voice first), off, or change the duck factor. */
+  /** Apply options: turn on (finding a voice first), off, or change the duck factor or the base speed. */
   configure(opts: DubOptions): Promise<DubStatus>;
   /** Read the overlay and the clock now (the frame loop does this by itself; call it after the overlay changes). */
   sync(): void;
@@ -169,7 +235,13 @@ export function createDubDriver(deps: DubDriverDeps): DubDriver {
   const { synth } = deps;
   let on = false;
   let duck = DEFAULT_DUCK;
+  let baseRate = clampBaseRate(undefined);
+  /** The chosen voice, as found in the list when it was chosen. Only its identity is used (`sameVoice`). */
   let voice: DubVoice | undefined;
+  /** "name (lang)" of the voice set on the last utterance. */
+  let lastVoice: string | undefined;
+  /** Measured speech speed of `voice`. */
+  let calibration: Calibration = createCalibration();
   let frame = 0;
 
   // Scheduler.
@@ -191,8 +263,13 @@ export function createDubDriver(deps: DubDriverDeps): DubDriver {
   let userVolume = 1;
   /** The volume we last wrote or adopted; a `volumechange` to anything else was made by someone else. */
   let known = 1;
-  let ducked = false;
-  let restoreTimer = 0;
+  /** Factor of `userVolume` the video is at, and the fade in progress. */
+  let duckLevel: DuckLevel = UNDUCKED;
+  let fadeTimer = 0;
+  /** The line the voice read last, for the tail; null after an interrupt. */
+  let readLine: ReadLine | null = null;
+  /** The user (or the page) set the volume: leave it alone until the next line starts. */
+  let userHold = false;
 
   // Diagnostic.
   let volumeResets = 0;
@@ -204,7 +281,7 @@ export function createDubDriver(deps: DubDriverDeps): DubDriver {
 
   function report(force: boolean): void {
     if (!rawCues) return;
-    const line = formatDubDiag(counters(), voice && `${voice.name} (${voice.lang})`, duck);
+    const line = formatDubDiag(counters(), { voice: lastVoice, duck, base: baseRate, calibration });
     if (line === lastReport) return;
     const now = deps.now();
     if (!force && now - lastReportAt < REPORT_MS) return;
@@ -221,42 +298,68 @@ export function createDubDriver(deps: DubDriverDeps): DubDriver {
     video.volume = v;
   }
 
-  function clearRestore(): void {
-    if (restoreTimer) deps.clearTimeout(restoreTimer);
-    restoreTimer = 0;
+  /** Write the volume for a level; at level 1 exactly the user's volume. */
+  function writeLevel(level: number): void {
+    writeVolume(level === 1 ? userVolume : userVolume * level);
   }
 
-  function duckNow(): void {
-    clearRestore();
-    if (ducked || !video) return;
-    ducked = true;
-    writeVolume(userVolume * duck);
+  function clearFade(): void {
+    if (fadeTimer) deps.clearTimeout(fadeTimer);
+    fadeTimer = 0;
   }
 
+  function scheduleFade(): void {
+    clearFade();
+    fadeTimer = deps.setTimeout(fadeTick, RESTORE_FADE_MS / FADE_STEPS);
+  }
+
+  function fadeTick(): void {
+    fadeTimer = 0;
+    if (!video || !duckLevel.fade) return;
+    duckLevel = advanceFade(duckLevel, deps.now());
+    writeLevel(duckLevel.level);
+    if (duckLevel.fade) scheduleFade();
+  }
+
+  /** Where the volume should be now, from the scheduler and the line on screen. */
+  function currentTarget() {
+    if (userHold) return 'full' as const;
+    return duckTarget(!!state.speaking, readLine, clockTime());
+  }
+
+  /** Move the volume toward where it should be: duck at once, start or keep a fade, or hold. */
+  function updateVolume(): void {
+    if (!video) return;
+    const prev = duckLevel;
+    const next = duckStep(prev, currentTarget(), duck, deps.now());
+    duckLevel = next;
+    if (next.fade) {
+      // A fade just started (or the one running goes on: its timer writes the steps).
+      if (next.fade !== prev.fade) scheduleFade();
+      return;
+    }
+    clearFade();
+    if (next.level !== prev.level || prev.fade) writeLevel(next.level);
+  }
+
+  /** Back to the user's exact volume at once (dub off, overlay gone, another video, blocked). */
   function restoreNow(): void {
-    clearRestore();
-    if (ducked) writeVolume(userVolume);
-    ducked = false;
-  }
-
-  function restoreLater(): void {
-    if (!ducked || restoreTimer) return;
-    restoreTimer = deps.setTimeout(() => {
-      restoreTimer = 0;
-      restoreNow();
-    }, RESTORE_DELAY_MS);
+    clearFade();
+    if (duckLevel.level !== 1 || duckLevel.fade) writeLevel(1);
+    duckLevel = UNDUCKED;
   }
 
   const onVolume = () => {
     if (!video) return;
     const v = video.volume;
-    if (Math.abs(v - known) < 1e-6) return; // ours
+    if (Math.abs(v - known) < 1e-6) return; // ours, fade steps included
     known = v;
-    if (ducked && !deps.userActive()) volumeResets++;
-    // The user (or the page) chose this volume: it is the one to come back to, and this line stays at it.
+    if ((duckLevel.level < 1 || duckLevel.fade) && !deps.userActive()) volumeResets++;
+    // The user (or the page) chose this volume: it is the one to come back to, and it stays until the next line.
     userVolume = v;
-    ducked = false;
-    clearRestore();
+    duckLevel = UNDUCKED;
+    userHold = true;
+    clearFade();
     report(false);
   };
 
@@ -267,32 +370,54 @@ export function createDubDriver(deps: DubDriverDeps): DubDriver {
     if (utterance) synth?.cancel();
     utterance = null;
     state = dubInterrupt(state);
-    restoreLater();
+    readLine = null;
+    updateVolume();
   }
 
+  /** Video time on the scheduler's clock now, or undefined without a video. */
+  const clockTime = (): number | undefined => (video ? video.currentTime + lead : undefined);
+
   function speak(cmd: Extract<DubCommand, { type: 'speak' }>): void {
-    if (!synth || !voice) return;
+    if (!synth) return;
+    const v = currentVoice();
+    if (!v) {
+      // The list is empty for a moment (Chrome reloading it): skip this line rather than let the default voice read
+      // it. `voiceschanged` or the next line will find the voice again.
+      if (synth.getVoices().length === 0) state = dubSpeechEnded(state, cmd.index, clockTime(), false);
+      else noVoiceLeft();
+      return;
+    }
     const u = deps.createUtterance(cmd.text);
-    u.voice = voice;
-    u.lang = voice.lang;
+    u.voice = v;
+    u.lang = v.lang;
     u.rate = cmd.rate;
+    lastVoice = `${v.name} (${v.lang})`;
+    let startedAt: number | undefined;
     const done = (error?: string) => {
       // cancel() reports the end of the utterance it stopped late, after the next one may have started.
       if (utterance !== u) return;
       utterance = null;
       if (error === 'not-allowed') return void onBlocked();
-      state = dubSpeechEnded(state, cmd.index);
+      if (!error && startedAt !== undefined) {
+        calibration = calibrate(calibration, { text: u.text, seconds: (deps.now() - startedAt) / 1000, rate: u.rate });
+      }
+      state = dubSpeechEnded(state, cmd.index, clockTime(), !error);
       sync();
+    };
+    u.onstart = () => {
+      if (utterance === u) startedAt = deps.now();
     };
     u.onend = () => done();
     u.onerror = (e) => done(e?.error ?? 'error');
     utterance = u;
+    readLine = { end: cues[cmd.index]!.end, nextStart: cues[cmd.index + 1]?.start };
+    userHold = false;
     synth.speak(u);
   }
 
   function apply(commands: readonly DubCommand[]): void {
     for (const cmd of commands) {
-      if (blocked) return;
+      if (blocked || !on) return;
       if (cmd.type === 'cancel') {
         utterance = null;
         synth?.cancel();
@@ -317,13 +442,51 @@ export function createDubDriver(deps: DubDriverDeps): DubDriver {
     });
   }
 
+  // ---------- Voice ----------
+
+  /**
+   * The chosen voice as it is in the current list (Chrome may have replaced the objects), or another Vietnamese voice
+   * if it is gone (which then becomes the chosen one). Undefined when the list has no Vietnamese voice.
+   */
+  function currentVoice(): DubVoice | undefined {
+    if (!synth) return undefined;
+    const voices = synth.getVoices();
+    const same = voice && voices.find((v) => sameVoice(v, voice!));
+    if (same) return same;
+    const picked = pickVoice(voices);
+    if (picked) choose(picked);
+    return picked;
+  }
+
+  function choose(v: DubVoice): void {
+    // Another voice speaks at another speed: measure it again.
+    if (!voice || !sameVoice(v, voice)) calibration = createCalibration();
+    voice = v;
+  }
+
+  /** The Vietnamese voice is gone from a non-empty list: turn off and say so. */
+  function noVoiceLeft(): void {
+    if (!on) return;
+    turnOff();
+    deps.notice('no-voice');
+  }
+
+  const onVoicesChanged = () => {
+    if (!on || !synth) return;
+    const voices = synth.getVoices();
+    if (voices.length === 0) return; // still loading
+    if (!currentVoice()) noVoiceLeft();
+  };
+
   // ---------- Video ----------
 
   function attach(v: DubVideo): void {
     video = v;
     userVolume = v.volume;
     known = v.volume;
-    ducked = false;
+    duckLevel = UNDUCKED;
+    readLine = null;
+    userHold = false;
     for (const type of STOP_EVENTS) v.addEventListener(type, interrupt);
     v.addEventListener('volumechange', onVolume);
   }
@@ -373,16 +536,20 @@ export function createDubDriver(deps: DubDriverDeps): DubDriver {
     if (blocked) return;
     const v = src.video;
     if (src.editing || v.paused || v.ended || v.seeking) {
-      if (utterance || state.speaking || state.queued !== null) interrupt();
+      if (utterance || state.speaking || state.queued !== null || readLine) interrupt();
       else state = dubInterrupt(state);
       return;
     }
-    const step = dubTick(cues, state, { time: v.currentTime + lead, playbackRate: v.playbackRate });
+    const step = dubTick(
+      cues,
+      state,
+      { time: v.currentTime + lead, playbackRate: v.playbackRate },
+      { baseRate, syllablesPerSecond: calibration.syllablesPerSecond },
+    );
     state = step.state;
     apply(step.commands);
-    if (blocked) return;
-    if (state.speaking) duckNow();
-    else restoreLater();
+    if (blocked || !on) return;
+    updateVolume();
     report(false);
   }
 
@@ -416,6 +583,7 @@ export function createDubDriver(deps: DubDriverDeps): DubDriver {
   function turnOff(): void {
     if (!on) return;
     on = false;
+    synth?.removeEventListener('voiceschanged', onVoicesChanged);
     if (frame) deps.cancelFrame(frame);
     frame = 0;
     unsubActivation?.();
@@ -439,13 +607,23 @@ export function createDubDriver(deps: DubDriverDeps): DubDriver {
     async configure(opts) {
       const gen = ++generation;
       duck = clampDuck(opts.duck);
+      // Applies from the next line.
+      baseRate = clampBaseRate(opts.rate);
       if (!opts.on) {
         turnOff();
         return status();
       }
       if (on) {
-        // Already on: a new duck factor applies to the line being read too.
-        if (ducked && video) writeVolume(userVolume * duck);
+        // Already on: a new duck factor applies to the line being read (or the tail held) too.
+        if (video && !duckLevel.fade) {
+          const target = currentTarget();
+          const level =
+            target === 'duck' ? duck : target === 'tail' && duckLevel.level < 1 ? tailLevel(duck) : duckLevel.level;
+          if (level !== duckLevel.level) {
+            duckLevel = { level, fade: null };
+            writeLevel(level);
+          }
+        }
         return status();
       }
       if (!synth) return status('no-synth');
@@ -453,8 +631,9 @@ export function createDubDriver(deps: DubDriverDeps): DubDriver {
       // Turned off (or on again) while the voice list loaded: the later call decides.
       if (gen !== generation) return status();
       if (!found) return status('no-voice');
-      voice = found;
+      choose(found);
       on = true;
+      synth.addEventListener('voiceschanged', onVoicesChanged);
       loop();
       return status();
     },

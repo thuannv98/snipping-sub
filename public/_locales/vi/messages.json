@@ -542,5 +542,13 @@
   "settingsDuckHint": {
     "message": "Mặc định 0,25: tiếng video còn một phần tư trong lúc đọc, đọc xong thì trả lại như cũ.",
     "description": "Settings hint for the dubbing volume factor."
+  },
+  "settingsDubRate": {
+    "message": "Tốc độ đọc (0,8 đến 2)",
+    "description": "Settings label: base reading speed for dubbing, a multiple of the voice's normal speed."
+  },
+  "settingsDubRateHint": {
+    "message": "Mặc định 1,65: nhanh hơn giọng thường khá nhiều, hợp để theo kịp lời thoại. Câu dài được đọc nhanh thêm để kịp câu sau.",
+    "description": "Settings hint for the dubbing base speed."
   }
 }

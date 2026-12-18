@@ -6,6 +6,7 @@ import { t } from '../../lib/i18n';
 import { createOverlayController } from '../../lib/overlay';
 import { createEpisodeFollower } from '../../lib/overlay-follow';
 import {
+  type DubOptions,
   isOverlayDubMsg,
   isOverlayMsg,
   type DubDiagMsg,
@@ -103,13 +104,14 @@ export default defineContentScript({
         void Promise.resolve(browser.runtime.sendMessage(msg)).catch(() => {});
       },
       notice(kind) {
-        controller.overlay?.notice(kind ? t('dubNoticeBlocked') : null, 0);
+        if (kind === 'no-voice') controller.overlay?.notice(t('dubNoticeNoVoice'), 8000);
+        else controller.overlay?.notice(kind ? t('dubNoticeBlocked') : null, 0);
       },
     });
     /** Apply dubbing options and tell the user on the overlay what happened. */
-    const setDub = async (dubOn: boolean, duck: number, quiet = false): Promise<DubStatus> => {
+    const setDub = async (opts: DubOptions, quiet = false): Promise<DubStatus> => {
       const was = dub.on;
-      const status = await dub.configure({ on: dubOn, duck });
+      const status = await dub.configure(opts);
       const o = controller.overlay;
       if (status.reason === 'no-voice') o?.notice(t('dubNoticeNoVoice'), 8000);
       else if (status.reason === 'no-synth') o?.notice(t('dubNoticeNoSynth'), 8000);
@@ -119,7 +121,7 @@ export default defineContentScript({
     /** The overlay's `handle`, also applying the dubbing choice that comes with the cues. */
     const handle = (msg: OverlayMsg): OverlayReply => {
       const reply = controller.handle(msg);
-      if (msg.type === 'overlay-cues' && msg.dub) void setDub(msg.dub.on, msg.dub.duck, true);
+      if (msg.type === 'overlay-cues' && msg.dub) void setDub(msg.dub, true);
       dub.sync();
       return reply;
     };
@@ -134,7 +136,7 @@ export default defineContentScript({
     });
     const onMessage = (msg: unknown, _sender: unknown, sendResponse: (r: unknown) => void) => {
       if (isOverlayDubMsg(msg)) {
-        void setDub(msg.dub.on, msg.dub.duck).then(sendResponse);
+        void setDub(msg.dub).then(sendResponse);
         return true;
       }
       if (!isOverlayMsg(msg)) return;

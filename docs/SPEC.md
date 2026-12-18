@@ -152,6 +152,8 @@ Giữ tối đa 50 video, xoá cái quét lâu nhất. Con số tạm, tác gi�
 
 **Các lần chạy trước nghiệm thu** (tập 625 giây và 584 giây, quét 4x) lộ ra bốn lỗi, đều đã sửa trước khi nghiệm thu. Thứ nhất, bản dịch lệch một dòng từ phút 4:30, do dòng chỉ có watermark lọt vào bước dịch. Thứ hai, lớp phủ không theo khi trang đổi video. Thứ ba, không có cách làm lại. Thứ tư, mất 104 câu khi Gemini trả thiếu mà tập vẫn bị coi là dịch xong. Chi tiết ở `docs/HANDOFF.md`.
 
+**Nghe thử lồng tiếng lần hai (18/12/2026, giọng Linh).** Tác giả chọn tốc độ đọc nền 1,65. Giọng Việt hay đọc xong trước câu gốc, tiếng gốc bật to lại ngay nên nghe giật. Đã xử lý bằng cách giữ tiếng gốc ở mức giữa tới hết câu và lên dần về âm lượng cũ; chờ nghe lại.
+
 **Số đo của M0**
 
 Quét ở 8x bắt đủ 55/55 câu của một đoạn 180 giây trong 32 giây, và dịch cả lô 99 câu xong trong một lần gọi. Mọi số đo đều trên MacBook M5 Pro của tác giả, mỗi phép thử một tập phim, chưa lặp lại.
