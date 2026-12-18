@@ -98,7 +98,7 @@ Ba giai đoạn nối tiếp: quét, dịch, phát. Mỗi giai đoạn lưu kế
 **Quét**
 
 1. Tua video ở tốc độ đã chọn, tối đa 8x. Khi phần video đã tải phía trước còn dưới khoảng 1,5 giây thật, tool hạ tốc độ cho vừa sức mạng.
-2. Cứ 33 ms lấy một khung của vùng phụ đề. Khung nào khác khung vừa chụp thì đưa vào hàng đợi OCR, kèm thời điểm theo đồng hồ video.
+2. Cứ 33 ms lấy một khung của vùng phụ đề. Khung có một cụm ô đổi rõ so với khung vừa chụp thì đưa vào hàng đợi OCR, kèm thời điểm theo đồng hồ video. Không thấy đổi thì vẫn chụp ít nhất mỗi 0,5 giây video, trừ khi hàng đợi OCR đang dồn (B-02).
 3. OCR đọc từng khung. Chữ lặp lại cạnh nhiều câu khác nhau (watermark như `人推荐>`, `抖音原创`) bị loại trước, rồi chữ nằm ngoài dải ngang của phụ đề (chữ trong cảnh) bị loại.
 4. Các lần đọc giống nhau từ 70% trở lên được gộp thành một câu. Chữ của câu lấy theo đa số, thời điểm đầu và cuối lấy theo lần đọc đầu và cuối.
 5. Câu một chữ tồn tại dưới 0,4 giây bị bỏ. Không lọc theo số lần đọc: tool chỉ chụp khi vùng phụ đề đổi, nên số lần đọc không nói câu hiện bao lâu.
@@ -106,12 +106,13 @@ Ba giai đoạn nối tiếp: quét, dịch, phát. Mỗi giai đoạn lưu kế
 
 **Dịch**
 
-1. Đánh số các câu, gửi theo lô 150 câu, lô sau kèm 5 câu cuối của lô trước làm ngữ cảnh.
-2. Mô hình trả về các dòng có cùng số thứ tự.
-3. Lô trả thiếu (luồng bị cắt, hoặc thiếu từ 5 câu) được gửi lại phần thiếu theo từng nửa, tối đa hai lần.
-4. Kiểm tra đầu ra: thiếu số nào, dòng nào còn chữ Hán, dòng nào rỗng. Dòng hỏng được gửi lại, tối đa 40 dòng một lần gọi.
-5. Lỗi máy chủ hoặc mạng thì thử lại sau 2 giây và 6 giây. Lỗi do key hoặc hạn mức thì dừng và báo.
-6. Tập chỉ được coi là dịch xong khi mọi câu có bản dịch. Mỗi lượt dịch ghi một dòng chẩn đoán: số lần gọi, lô nào bị cắt và lý do, số câu còn thiếu.
+1. Trước khi dịch, gọi mô hình một lần với toàn bộ chữ gốc để lập bảng nhân vật và cách xưng hô (B-05, tắt được trong cài đặt). Lời gọi này hỏng thì bỏ qua.
+2. Đánh số các câu, gửi theo lô 80 câu (cài đặt nâng cao), lô sau kèm 5 câu cuối của lô trước làm ngữ cảnh, và bảng nhân vật ở đầu mỗi lô.
+3. Mô hình trả về các dòng có cùng số thứ tự.
+4. Lô trả thiếu (luồng bị cắt, hoặc thiếu từ 5 câu) được gửi lại phần thiếu theo từng nửa, tối đa hai lần.
+5. Kiểm tra đầu ra: thiếu số nào, dòng nào còn chữ Hán, dòng nào rỗng, dòng nào ra tiếng Anh (B-04). Dòng hỏng được gửi lại, tối đa 40 dòng một lần gọi.
+6. Lỗi máy chủ hoặc mạng thì thử lại sau 2, 6, 15 và 30 giây; trong lúc chờ, popup đếm ngược. Lô vẫn hỏng thì giữ phần đã có, dịch tiếp các lô sau, rồi quay lại lô hỏng một lượt cuối. Lỗi do key hoặc hạn mức thì dừng và báo. Câu người dùng đã sửa tay không bao giờ được gửi lại (B-06).
+7. Tập chỉ được coi là dịch xong khi mọi câu có bản dịch. Mỗi lượt dịch ghi một dòng chẩn đoán: số lần gọi, lô nào bị cắt và lý do, số câu còn thiếu.
 
 **Phát**
 

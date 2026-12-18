@@ -8,7 +8,9 @@ Extension Chrome (Manifest V3, WXT, TypeScript) dịch phụ đề in cứng tr�
 
 ## Trạng thái mã nguồn
 
-Mã M1 (phiên bản 0.4.0) nằm trên nhánh `dev_m1`. M1 đã nghiệm thu ngày 18/12/2026: tác giả xem trọn ba tập của ba phim trên Douyin ở 8x, kết quả ở mục "Kết quả đo đến nay" của `docs/SPEC.md`. Các lỗi gặp trước nghiệm thu và những việc còn theo dõi ở cuối bảng. Mã, chú thích và commit viết bằng tiếng Anh; chữ hiện cho người dùng là tiếng Việt, nằm trong `public/_locales/vi/messages.json`.
+Mã M1 (phiên bản 0.4.0) nằm trên nhánh `dev_m1`. M1 đã nghiệm thu ngày 18/12/2026: tác giả xem trọn ba tập của ba phim trên Douyin ở 8x, kết quả ở mục "Kết quả đo đến nay" của `docs/SPEC.md`. Các lỗi gặp trước nghiệm thu và những việc còn theo dõi ở cuối bảng.
+
+Mã M2 nằm trên nhánh `dev_m2`, chia việc theo `docs/ISSUES-M2.md`. Các việc B-01 đến B-08, B-10 và phần thuần của B-11 đã có mã và test trên trang giả lập; mọi phần cần Douyin thật vẫn **chờ người kiểm**. Mã, chú thích và commit viết bằng tiếng Anh; chữ hiện cho người dùng là tiếng Việt, nằm trong `public/_locales/vi/messages.json`.
 
 | Phần | Tệp | Trạng thái |
 | --- | --- | --- |
@@ -16,7 +18,12 @@ Mã M1 (phiên bản 0.4.0) nằm trên nhánh `dev_m1`. M1 đã nghiệm thu ng
 | Gộp câu, lọc dải phụ đề, lọc nhiễu | `lib/captions.ts`, `lib/band.ts`, `lib/denoise.ts` | Logic thuần, có test trên `fixtures/` |
 | Chọn thẻ video, tua nhanh, khoá tốc độ, tự hạ tốc, phát hiện đoạn mất hình | `lib/page-scan.ts` | Chạy được trên Douyin, có e2e trên trang giả lập |
 | Điều phối quét, dịch, sẵn sàng | `lib/job.ts`, `entrypoints/background.ts` | Chạy được trên Douyin |
-| Dịch cả lô, xử lý lỗi key và hạn mức | `lib/translate.ts`, `lib/llm.ts` | Chạy được với API thật. Chất lượng câu chữ còn cần cải thiện |
+| Dịch cả lô, xử lý lỗi key và hạn mức | `lib/translate.ts`, `lib/llm.ts` | Chạy được với API thật. M2: chịu được 503 và luồng đứt (B-03), bắt câu ra tiếng Anh (B-04) |
+| Bảng nhân vật trước khi dịch | `lib/cast.ts` | B-05, thử nghiệm, mặc định bật. Chờ người so bật và tắt |
+| Chụp khung khi quét | `lib/snap-trigger.ts` | B-02: chụp khi có cụm ô đổi rõ, và ít nhất mỗi 0,5 giây video. Chờ người đo lại |
+| Đo thời gian, quét đối chứng | `lib/timing.ts`, `lib/control-scan.ts`, `lib/recall.ts` | B-01. Chờ người chạy lượt đối chứng đầu tiên |
+| Sửa câu trên lớp phủ | `lib/overlay.ts`, `lib/cue-edit.ts` | B-06, có e2e. Chờ người kiểm bàn phím và bộ gõ trên Douyin |
+| Tự hiện sau khi tải lại | `lib/autoshow.ts` | B-07, có e2e. Chờ người kiểm |
 | Lưu kết quả theo video, cài đặt, key | `lib/store.ts` | Có test |
 | Chọn vùng phụ đề trên trang | `entrypoints/region.content/`, `lib/region-picker.ts` | Chạy được trên Douyin |
 | Lớp phủ bản dịch | `entrypoints/overlay.content/`, `lib/overlay.ts`, `lib/overlay-follow.ts`, `lib/overlay-host.ts` | Đúng nhịp trên Douyin, theo URL khi trang đổi video không tải lại. Toàn màn hình (B-08) mới có e2e trên trang giả lập |
@@ -28,10 +35,10 @@ Sau hai lần chạy trên Douyin:
 
 - Lớp phủ lệch nhịp từ khoảng phút 4:30: mô hình dịch trả bản dịch lệch một số thứ tự, vì giữa các câu thật có nhiều câu chỉ chứa watermark (`人推荐>`). Nguyên nhân: bộ lọc dải phụ đề dựng lại câu từ dữ liệu chưa lọc watermark. Đã sửa, người dùng xác nhận hết trễ.
 - Câu dịch nặng Hán Việt: câu lệnh đã dặn dùng trật tự từ tiếng Việt. Người dùng thấy ổn.
-- **Còn mở, để sau:** vẫn mất một số câu ngắn 1 đến 2 chữ (`好`, `可以`...). Luật bỏ câu một chữ chỉ đọc một lần đã gỡ, nên nghi chỗ chụp khung: chỉ chụp khi vùng đổi đủ nhiều (trung bình sai khác trên ảnh xám 64x16 lớn hơn 4), chữ ít quá có thể không vượt ngưỡng. Hướng thử: đếm số điểm ảnh đổi thay vì trung bình, hoặc chụp định kỳ dù không đổi. Cần mốc thật của vài câu bị mất để đối chiếu.
+- **B-02 đã sửa theo giả thuyết này, chờ người đo lại bằng lượt đối chứng của B-01.** Trước đó: vẫn mất một số câu ngắn 1 đến 2 chữ (`好`, `可以`...). Luật bỏ câu một chữ chỉ đọc một lần đã gỡ, nên nghi chỗ chụp khung: chỉ chụp khi vùng đổi đủ nhiều (trung bình sai khác trên ảnh xám 64x16 lớn hơn 4), chữ ít quá có thể không vượt ngưỡng. Hướng thử: đếm số điểm ảnh đổi thay vì trung bình, hoặc chụp định kỳ dù không đổi. Cần mốc thật của vài câu bị mất để đối chiếu.
 - Lần chạy thứ ba (tập 584 giây, Gemini 3.5 Flash-Lite): lớp phủ tắt từ giây 120 đến 460. Quét đủ 187 câu, nhưng lô dịch đầu (150 câu) chỉ trả 46 câu rồi dừng, lượt dịch bù gửi cả 104 câu một lần cũng không trả gì, mà tập vẫn bị lưu là "dịch xong". Chưa rõ vì sao mô hình dừng (cắt vì hết token, hay bị chặn), vì lúc đó chưa ghi lý do dừng. Đã sửa: lô bị cắt được gửi lại theo nửa (tối đa hai lần), dịch bù chia 40 câu một lượt, câu chưa có bản dịch giữ tập ở trạng thái "Dịch tiếp" và lần sau chỉ gửi những câu đó, lý do dừng của từng lô ghi vào dòng chẩn đoán dịch (cạnh dòng quét trong popup).
-- **Đang theo dõi:** lần "Dịch tiếp" sau đó, luồng trả lời của Gemini 3.5 Flash-Lite đứt giữa chừng không kèm lý do (65/104 câu), lô gửi lại bị HTTP 503 cả ba lần nên lượt dịch dừng ở 148/187. Nghi phía máy chủ quá tải, không phải nội dung hay hết token. Đề xuất chưa làm: thử lại lâu hơn khi 503 (2, 6, 15, 30 giây), giảm cỡ lô xuống khoảng 60 câu. Chờ thêm dữ liệu rồi mới quyết.
-- `两日后` ra tiếng Anh ("Two days later"); bộ kiểm đầu ra chưa bắt tiếng Anh.
+- **Đang theo dõi:** lần "Dịch tiếp" sau đó, luồng trả lời của Gemini 3.5 Flash-Lite đứt giữa chừng không kèm lý do (65/104 câu), lô gửi lại bị HTTP 503 cả ba lần nên lượt dịch dừng ở 148/187. Nghi phía máy chủ quá tải, không phải nội dung hay hết token. B-03 đã làm: thử lại sau 2, 6, 15, 30 giây, cỡ lô mặc định 80 (cài đặt nâng cao), lô hỏng hẳn được làm lại ở lượt cuối, dòng chẩn đoán ghi kết quả của từng lời gọi. Chờ gặp 503 thật để xác nhận.
+- `两日后` ra tiếng Anh ("Two days later"). B-04 đã thêm lý do `english` vào bộ kiểm đầu ra; dòng bị bắt đi theo đường gửi lại.
 - Trước đây lớp phủ không biết trang đã đổi video (Douyin đổi video không tải lại trang): bản dịch cũ chạy tiếp trên video mới, quay lại tập đã dịch thì không hiện, và nút popup kẹt ở "Đã sẵn sàng" nên không làm lại được. Đã sửa: lớp phủ theo URL, nút chính thành "Hiện bản dịch", thêm "Dịch lại" và "Quét lại". Người dùng đã kiểm.
 - Sau khi tải lại trang, bản dịch không tự hiện: phải bấm "Hiện bản dịch". B-07 thêm lựa chọn "Tự hiện bản dịch trên trang này" trong popup: xin quyền cho đúng origin đó khi người dùng bấm, rồi đăng ký lớp phủ cho origin ấy (`lib/autoshow.ts`). Gỡ trong Cài đặt. **Chờ người kiểm** trên Douyin.
 - Trước đây lớp phủ biến mất khi xem toàn màn hình. B-08: khi trình phát vào toàn màn hình, lớp phủ chuyển vào bên trong phần tử toàn màn hình, thoát thì chuyển về (`lib/overlay-host.ts`); sửa câu vẫn dùng được, ô sửa đang mở thì đi theo. Giới hạn: nếu trang cho chính thẻ `<video>` toàn màn hình (nút toàn màn hình của trình phát mặc định) thì không vẽ được gì lên trên, lớp phủ hiện lại khi thoát. Phím F11 của trình duyệt và "toàn màn hình trong trang" chỉ đổi cỡ, lớp phủ theo được. **Chờ người kiểm** trên Douyin: cả nút toàn màn hình của trang lẫn phím tắt.
@@ -91,8 +98,8 @@ Sandbox thường không có: quyền chụp tab thật, WebGPU, mạng tới Hu
 - Douyin tự đặt `playbackRate` về 1. Phải chặn trong thế giới JavaScript của trang (`world: 'MAIN'`).
 - Tua nhanh hơn tốc độ tải làm trình phát khựng và mất hình cả khối. Tool đã tự hạ tốc theo vùng đệm.
 - Luồng chụp tab mặc định có thể là 4K. Phải giới hạn 1080p và thu ảnh OCR về tối đa 1280 điểm ảnh chiều ngang.
-- Không chờ hình đứng yên khi quét: chụp mọi khung khác khung trước, để bỏ phiếu giữa các lần đọc lo phần còn lại.
-- `lib/llm.ts`: tên mô hình và giá trong `PRESETS` lấy từ trang tổng hợp, chưa đối chiếu trang chính thức. Kiểm lại trước khi hiện giá cho người dùng.
+- Không chờ hình đứng yên khi quét: chụp mọi khung có thay đổi so với khung trước (từ B-02: một cụm ô đổi rõ, xem `lib/snap-trigger.ts`), để bỏ phiếu giữa các lần đọc lo phần còn lại.
+- `lib/llm.ts`: tên mô hình và giá trong `PRESETS` đã đối chiếu trang chính thức ngày 18/12/2026 (B-10, mục cuối của SPEC). Mô hình mặc định `gemini-3.1-flash-lite` có thể bị ngừng sớm nhất ngày 7/5/2027; chưa quyết đổi.
 
 ## Hợp đồng dữ liệu dùng chung
 

@@ -8,7 +8,7 @@ export type Preset = {
   provider: ProviderId;
   model: string;
   baseUrl: string;
-  /** USD per million tokens, taken from price aggregator sites in December 2026. Editable on the bench page. */
+  /** USD per million tokens, checked against the providers' official pricing pages on 18 Dec 2026 (docs/SPEC.md, B-10). Editable on the bench page. */
   priceIn: number;
   priceOut: number;
   /** Pause between two calls (ms). The Gemini free tier limits calls per minute. */
