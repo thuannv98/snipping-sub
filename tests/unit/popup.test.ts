@@ -477,8 +477,11 @@ describe('popup leftovers from the measurement UI', () => {
   it('has no region percent inputs and no Translator test buttons', async () => {
     const h = harness();
     await mount(h);
-    // The only number field is the advanced batch size (B-03).
-    expect([...document.querySelectorAll('input[type="number"]')].map((e) => e.id)).toEqual(['batch-size']);
+    // Number fields: the advanced batch size (B-03) and the control scan length (B-01, Diagnostics).
+    expect([...document.querySelectorAll('input[type="number"]')].map((e) => e.id).sort()).toEqual([
+      'batch-size',
+      'control-seconds',
+    ]);
     for (const id of ['x', 'y', 'w', 'h', 'scanSeconds', 'scanToBench', 'bench'])
       expect(document.getElementById(id)).toBe(null);
     const sources = ['app.ts', 'main.ts', 'index.html'].map((f) =>

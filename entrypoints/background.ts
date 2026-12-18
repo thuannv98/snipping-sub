@@ -2,7 +2,7 @@ import { defineBackground } from 'wxt/utils/define-background';
 import { browser } from 'wxt/browser';
 import { createAutoshow } from '../lib/autoshow';
 import { createEditSaver } from '../lib/cue-edit';
-import { createJob, JobError, type Job } from '../lib/job';
+import { createJob, JobError, type Job, type JobDeps } from '../lib/job';
 import {
   isJobRequest,
   JOB_STATE_KEY,
@@ -21,8 +21,10 @@ import {
 } from '../lib/overlay-protocol';
 import { pickRegion } from '../lib/region-picker';
 import { isRegionPickedMsg, shouldResetAfterRegionPick, type RegionPickedMsg } from '../lib/region-protocol';
+import { createControlStore } from '../lib/control-scan';
 import { createScanDriver } from '../lib/scan-driver';
 import { createStore, episodeKey } from '../lib/store';
+import { createRunTimer, TIMING_DIAG_KEY } from '../lib/timing';
 import { translateCues } from '../lib/translate';
 import type { JobState } from '../lib/types';
 
@@ -89,7 +91,14 @@ async function lookupOverlay(url: string): Promise<OverlayCuesMsg | null> {
 /** Saves lines edited on the overlay (B-06), one at a time. */
 const saveEdit = createEditSaver(store);
 
-const job: Job = createJob({
+// Wall-clock time of each phase (B-01), written next to the scan and translation lines.
+const timer = createRunTimer({
+  now: () => Date.now(),
+  write: (line) => void browser.storage.local.set({ [TIMING_DIAG_KEY]: line }).catch(() => {}),
+});
+const controlScans = createControlStore(browser.storage.local);
+
+const jobDeps: JobDeps = {
   store,
   session: {
     load: async () => (await browser.storage.session.get(JOB_STATE_KEY))[JOB_STATE_KEY] as JobState | undefined,
@@ -110,7 +119,9 @@ const job: Job = createJob({
     return result;
   },
   showOverlay,
-});
+  saveControlScan: (scan) => controlScans.put(scan),
+};
+const job: Job = createJob(timer.wrap(jobDeps));
 
 async function handleJob(msg: JobRequest): Promise<Reply<JobState>> {
   switch (msg.type) {
@@ -120,8 +131,10 @@ async function handleJob(msg: JobRequest): Promise<Reply<JobState>> {
       return { ok: true, data: await job.stop() };
     case 'job-start': {
       // No storage read or other wait before this point beyond the tab lookup: tabCapture needs the click's grant.
+      timer.begin();
       const url = msg.url ?? (await browser.tabs.get(msg.tabId)).url ?? '';
-      return { ok: true, data: await job.start({ tabId: msg.tabId, url, mode: msg.mode }) };
+      const { mode, controlSeconds } = msg;
+      return { ok: true, data: await job.start({ tabId: msg.tabId, url, mode, controlSeconds }) };
     }
   }
 }

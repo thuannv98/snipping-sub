@@ -5,8 +5,10 @@ import type { JobState } from './types';
  * - `auto`: use what is saved (show a complete translation, finish an incomplete one, scan when nothing is saved).
  * - `retranslate`: keep the scanned lines, translate them all again.
  * - `rescan`: scan the video again, then translate. The saved episode is replaced only once the new scan succeeds.
+ * - `control`: control scan (B-01), from the Diagnostics section. 1x with fixed snaps for `controlSeconds`, saved
+ *   apart from the episode (lib/control-scan.ts), never translated. Ends in idle.
  */
-export type StartMode = 'auto' | 'retranslate' | 'rescan';
+export type StartMode = 'auto' | 'retranslate' | 'rescan' | 'control';
 
 /**
  * Messages between the UI (popup, A-08) and the service worker's job (A-05). The job runs entirely in the service
@@ -27,6 +29,8 @@ export type JobRequest =
       url?: string;
       /** What to do with data already saved for the episode. Default `auto`: see `StartMode` in lib/job.ts. */
       mode?: StartMode;
+      /** Mode `control`: video seconds to scan (clamped by `controlSeconds` in lib/control-scan.ts). */
+      controlSeconds?: number;
     }
   | { to: 'bg'; type: 'job-stop' }
   | { to: 'bg'; type: 'job-get' };
@@ -95,7 +99,7 @@ export function isJobRequest(m: unknown): m is JobRequest {
   if (o?.to !== 'bg') return false;
   if (o.type === 'job-start') {
     const mode = (m as { mode?: unknown }).mode;
-    return mode === undefined || mode === 'auto' || mode === 'retranslate' || mode === 'rescan';
+    return mode === undefined || mode === 'auto' || mode === 'retranslate' || mode === 'rescan' || mode === 'control';
   }
   return o.type === 'job-stop' || o.type === 'job-get';
 }

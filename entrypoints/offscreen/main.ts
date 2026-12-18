@@ -191,7 +191,8 @@ function scanTick(): void {
   // Capture every frame that differs from the last capture, without waiting for the image to settle. At 8x a
   // 1-second line lasts only about four ticks, so waiting one or two more is enough to miss short back-to-back lines.
   // A frame caught mid-fade may be misread, but voting across readings filters it out.
-  if (!scan.lastSnapGray || meanDiff(g, scan.lastSnapGray) > DIFF_THRESHOLD) {
+  // A control scan (B-01) ticks every `snapEveryMs` and captures every tick.
+  if (settings?.snapEveryMs || !scan.lastSnapGray || meanDiff(g, scan.lastSnapGray) > DIFF_THRESHOLD) {
     const copy = new OffscreenCanvas(crop.width, crop.height);
     copy.getContext('2d')!.drawImage(crop, 0, 0);
     scan.queue.push({ blob: copy.convertToBlob({ type: 'image/jpeg', quality: 0.92 }), vt: videoNow() });
@@ -255,6 +256,8 @@ async function scanOcrLoop(): Promise<void> {
     requestedRate: scan.requestedRate,
     measuredRate: scanWall > 0 ? Math.round((videoSeconds / scanWall) * 10) / 10 : 0,
     videoSeconds: Math.round(videoSeconds),
+    videoStart: Math.round(scan.videoStart * 10) / 10,
+    videoEnd: Math.round(scan.videoEnd * 10) / 10,
     scanWallSeconds: Math.round(scanWall * 10) / 10,
     ocrWallSeconds: Math.round(((wallEnd - scan.wallStart) / 1000) * 10) / 10,
     frames: scan.frames,
@@ -310,7 +313,7 @@ async function scanStart(streamId: string, s: Settings): Promise<Reply> {
     videoEnd: 0,
   });
   drawCrop();
-  scanTimer = setInterval(scanTick, SCAN_TICK_MS);
+  scanTimer = setInterval(scanTick, s.snapEveryMs || SCAN_TICK_MS);
   void scanOcrLoop();
   // The video page should report its clock almost at once. 8 seconds of silence means the page script is not running.
   const startedAt = scan.wallStart;

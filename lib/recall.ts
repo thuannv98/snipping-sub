@@ -35,3 +35,59 @@ export function pickBaseline<T extends { videoSeconds: number; requestedRate: nu
       .sort((a, b) => a.requestedRate - b.requestedRate)[0] ?? null
   );
 }
+
+/** Timed lines, as stored in episodes and control scans (`Cue`: `source`) or fixtures (`text`). */
+export interface TimedLine {
+  start: number;
+  end: number;
+  text: string;
+}
+
+export interface TimedRecallOptions {
+  /** Seconds of slack around each line when testing for overlap. Fast scans stamp lines 0.1 to 0.5 s late. */
+  slack?: number;
+  /** Only baseline and scan lines that overlap this span [from, to] (seconds) are compared. */
+  window?: [number, number];
+}
+
+/** Default slack for `compareTimed`: covers the 0.1 to 0.5 s lag of fast scans with room to spare. */
+export const TIMED_SLACK_SECONDS = 1;
+
+/** Lines of at most this many characters (spaces ignored) count as short in `shortCount`. */
+export const SHORT_LINE_CHARS = 2;
+
+const overlaps = (a: TimedLine, b: TimedLine, slack: number) => a.start - slack <= b.end && b.start - slack <= a.end;
+
+/**
+ * Like `compareToBaseline`, but a baseline line counts as found only when a similar scan line also overlaps it in
+ * time. Without this, one `好` in the scan would "find" every `好` of the baseline, which hides exactly the short
+ * lines being counted. A scan line may match several baseline lines (a line the baseline split in two).
+ */
+export function compareTimed<T extends TimedLine>(
+  baseline: readonly T[],
+  scan: readonly T[],
+  { slack = TIMED_SLACK_SECONDS, window }: TimedRecallOptions = {},
+): Recall<T> {
+  const inWindow = (x: T, pad = 0) => !window || (x.end >= window[0] - pad && x.start <= window[1] + pad);
+  const base = baseline.filter((x) => inWindow(x));
+  // Scan lines just outside the window can still match a baseline line at its edge (the scan's lag); only those
+  // inside it can count as extra.
+  const lines = scan.filter((x) => inWindow(x, slack));
+  const match = (a: T, b: T) => overlaps(a, b, slack) && similarity(a.text, b.text) >= RECALL_SIMILARITY;
+  const missed = base.filter((b) => !lines.some((c) => match(b, c)));
+  const extra = lines.filter((c) => inWindow(c) && !base.some((b) => match(b, c)));
+  return { found: base.length - missed.length, total: base.length, missed, extra };
+}
+
+/** Characters in a line, spaces ignored (code points, so CJK counts one per character). */
+export function lineLength(text: string): number {
+  return [...text.replace(/\s+/g, '')].length;
+}
+
+/** How many of `lines` are 1 to `SHORT_LINE_CHARS` characters long. */
+export function shortCount(lines: readonly { text: string }[]): number {
+  return lines.filter((l) => {
+    const n = lineLength(l.text);
+    return n >= 1 && n <= SHORT_LINE_CHARS;
+  }).length;
+}

@@ -11,6 +11,8 @@
 // Mode `retranslate` drops the saved translation and translates the scanned cues again; mode `rescan` scans again.
 // Lines the user edited on the overlay (`Cue.edited`, B-06) keep their text through Continue and Retranslate; only a
 // rescan drops them (the popup asks first).
+// Mode `control` (B-01) runs a control scan instead: 1x, fixed snaps, saved through `deps.saveControlScan` and never
+// to the episode, never translated, ending in idle.
 //
 // The scan result is saved before translating, and translation progress after every batch, so a translation error or
 // a stop never forces a rescan. The state lives in chrome.storage.session (through `deps.session`) so a service worker
@@ -21,6 +23,7 @@
 import { keepEdits } from './cue-edit';
 import type { JobErrorCode, JobStatus, StartMode } from './job-protocol';
 import type { OverlayCuesMsg } from './overlay-protocol';
+import { CONTROL_SNAP_MS, controlSeconds as controlSecondsOf, type ControlScan } from './control-scan';
 import { episodeKey as keyOfUrl, type Store } from './store';
 import type { RetryWait, TranslateOptions, TranslateResult } from './translate';
 import type { Cue, Episode, JobState, RegionFrac, Settings } from './types';
@@ -44,6 +47,8 @@ export interface ScanRequest {
   region: RegionFrac;
   /** Requested rate (`Settings.scanRate`). */
   rate: number;
+  /** Control scan (B-01): play at 1x for `seconds` of video, snapping every `snapMs` whether the region changed. */
+  control?: { seconds: number; snapMs: number };
 }
 
 export interface ScanOutcome {
@@ -52,6 +57,12 @@ export interface ScanOutcome {
   /** Measured real rate. */
   scanRate: number;
   holes: Array<[number, number]>;
+  /** Wall-clock seconds measured in the offscreen document: playback, then waiting for the OCR queue (B-01). */
+  wall?: { playSeconds: number; ocrWaitSeconds: number };
+  /** Video clock at the first and last report of the scan. */
+  videoSpan?: [number, number];
+  /** Frames sent to OCR. */
+  frames?: number;
 }
 
 export interface ScanHooks {
@@ -75,6 +86,8 @@ export interface JobDeps {
   translate(cues: readonly Cue[], settings: Settings, options: TranslateOptions): Promise<TranslateResult>;
   /** Inject the overlay into the tab and send it the cues. Throws JobError('overlay') when it cannot show them. */
   showOverlay(tabId: number, msg: OverlayCuesMsg): Promise<void>;
+  /** Saves a control scan (B-01) apart from the episodes. Mode `control` fails without it. */
+  saveControlScan?(scan: ControlScan): Promise<void>;
   now?(): number;
 }
 
@@ -82,6 +95,8 @@ export interface JobStartInput {
   tabId: number;
   url: string;
   mode?: StartMode;
+  /** Mode `control`: video seconds to scan. */
+  controlSeconds?: number;
 }
 
 export interface Job {
@@ -109,7 +124,7 @@ export function planStart(
   episode: Episode | undefined,
   mode: StartMode = 'auto',
 ): 'ready' | 'translating' | 'scanning' {
-  if (mode === 'rescan' || !episode || !episode.cues.length) return 'scanning';
+  if (mode === 'rescan' || mode === 'control' || !episode || !episode.cues.length) return 'scanning';
   if (mode === 'retranslate') return 'translating';
   return isFullyTranslated(episode) ? 'ready' : 'translating';
 }
@@ -214,6 +229,35 @@ export function createJob(deps: JobDeps): Job {
     region: RegionFrac;
     settings: Settings;
     episode: Episode | undefined;
+    control?: { seconds: number; snapMs: number };
+  }
+
+  /** Control scan (B-01): saved apart, the episode untouched, nothing translated. Ends in idle. */
+  async function controlStep(r: Run, ctx: Ctx): Promise<void> {
+    if (!deps.saveControlScan) throw new JobError('internal', 'Control scans cannot be saved here');
+    const out = await deps.scan(
+      { tabId: ctx.tabId, region: ctx.region, rate: 1, control: ctx.control },
+      { signal: r.ctrl.signal, onProgress: (p) => progress(r, p) },
+    );
+    check(r);
+    if (!out.cues.length) throw new JobError('no-cues', 'The control scan read no subtitle line');
+    const [videoStart, videoEnd] = out.videoSpan ?? [
+      Math.min(...out.cues.map((c) => c.start)),
+      Math.max(...out.cues.map((c) => c.end)),
+    ];
+    await deps.saveControlScan({
+      key: ctx.key,
+      url: ctx.url,
+      scannedAt: now(),
+      videoStart,
+      videoEnd,
+      scanRate: out.scanRate,
+      snapMs: ctx.control!.snapMs,
+      frames: out.frames,
+      cues: out.cues.map(({ text: _t, ...c }) => c),
+    });
+    check(r);
+    await set({ phase: 'idle', tabId: ctx.tabId, episodeKey: ctx.key, progress: 0 });
   }
 
   async function scanStep(r: Run, ctx: Ctx): Promise<Episode> {
@@ -305,6 +349,7 @@ export function createJob(deps: JobDeps): Job {
 
   async function body(r: Run, ctx: Ctx, first: 'scanning' | 'translating' | 'ready'): Promise<void> {
     try {
+      if (ctx.control) return await controlStep(r, ctx);
       let episode = ctx.episode;
       if (first === 'scanning') episode = await scanStep(r, ctx);
       if (first !== 'ready') episode = await translateStep(r, ctx, episode!);
@@ -316,7 +361,7 @@ export function createJob(deps: JobDeps): Job {
     }
   }
 
-  async function start({ tabId, url, mode = 'auto' }: JobStartInput): Promise<JobStatus> {
+  async function start({ tabId, url, mode = 'auto', controlSeconds }: JobStartInput): Promise<JobStatus> {
     await current();
     if (run) return state!;
     const ctrl = new AbortController();
@@ -341,6 +386,7 @@ export function createJob(deps: JobDeps): Job {
       first = planStart(episode, mode);
       const base = episode && first === 'translating' && mode === 'retranslate' ? withoutTranslation(episode) : episode;
       ctx = { tabId, url, key, region, settings, episode: base };
+      if (mode === 'control') ctx.control = { seconds: controlSecondsOf(controlSeconds), snapMs: CONTROL_SNAP_MS };
     } catch (e) {
       if (run === r) run = null;
       if (e instanceof Stopped) return state!;

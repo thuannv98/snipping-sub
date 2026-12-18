@@ -11,6 +11,11 @@ export type Settings = {
   ocrMaxWidth: number;
   /** Drop text that repeats across many different lines (watermark). */
   dropWatermark: boolean;
+  /**
+   * Control scan (B-01): snap the region every this many ms whether or not it changed. Absent in normal scans, which
+   * snap only when the region changes.
+   */
+  snapEveryMs?: number;
 };
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -53,6 +58,9 @@ export type ScanResult = {
   /** Measured real rate: video seconds elapsed per wall-clock second. */
   measuredRate: number;
   videoSeconds: number;
+  /** Video clock at the first and last report of the page (seconds, 0.1 s precision). */
+  videoStart?: number;
+  videoEnd?: number;
   scanWallSeconds: number;
   ocrWallSeconds: number;
   frames: number;

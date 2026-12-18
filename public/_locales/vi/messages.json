@@ -367,6 +367,62 @@
     "message": "Mở trang thử dịch",
     "description": "Opens the translation bench page (developer tool)."
   },
+  "controlTitle": {
+    "message": "Quét đối chứng",
+    "description": "Diagnostics subsection heading: the control scan (1x, fixed snaps) used to count missed lines."
+  },
+  "controlHint": {
+    "message": "Quét ở 1x, chụp vùng phụ đề mỗi 100 ms, từ chỗ đang xem. Kết quả lưu riêng, không thay tập đã lưu và không gửi đi dịch.",
+    "description": "Explains the control scan."
+  },
+  "controlSeconds": {
+    "message": "Số giây video cần quét",
+    "description": "Label of the control scan length field, in video seconds."
+  },
+  "controlStart": {
+    "message": "Quét đối chứng",
+    "description": "Button that starts a control scan of the video in the active tab."
+  },
+  "controlCompare": {
+    "message": "So với lượt đối chứng",
+    "description": "Button that compares the saved episode with the control scan of the same video."
+  },
+  "controlCopy": {
+    "message": "Chép kết quả so khớp",
+    "description": "Button that copies the comparison result."
+  },
+  "controlNone": {
+    "message": "Chưa có lượt đối chứng cho video này.",
+    "description": "No control scan saved for the video in the active tab."
+  },
+  "controlSaved": {
+    "message": "Lượt đối chứng: $1 câu, giây $2 đến $3, quét lúc $4.",
+    "description": "Saved control scan. $1 line count, $2 and $3 video times (m:ss.s), $4 date and time."
+  },
+  "controlNoEpisode": {
+    "message": "Chưa có lượt quét thường của video này để so.",
+    "description": "Comparison impossible: no normal scan saved for this video."
+  },
+  "controlNoTab": {
+    "message": "Không có trang video nào đang mở.",
+    "description": "Control scan impossible: no usable tab."
+  },
+  "controlSummary": {
+    "message": "So với lượt đối chứng (giây $1 đến $2): bắt được $3/$4 câu ($5%).",
+    "description": "Comparison result. $1 and $2 video times (m:ss.s), $3 lines found, $4 lines in the control scan, $5 percentage."
+  },
+  "controlMissed": {
+    "message": "Sót $1 câu, trong đó $2 câu dài 1 đến 2 chữ:",
+    "description": "Comparison result: missed lines. $1 count, $2 count of lines 1 to 2 characters long. The list follows."
+  },
+  "controlExtra": {
+    "message": "Có thêm $1 câu không có trong lượt đối chứng:",
+    "description": "Comparison result: lines of the normal scan absent from the control scan. $1 count. The list follows."
+  },
+  "controlPartial": {
+    "message": "Lưu ý: lượt quét thường không phủ hết đoạn đối chứng (bắt đầu muộn hơn hoặc dừng sớm hơn). Câu sót ở hai đầu có thể chỉ vì nằm ngoài đoạn đã quét.",
+    "description": "Warning: the normal scan does not cover the whole control span."
+  },
   "commandPickRegion": {
     "message": "Chọn vùng phụ đề trên trang đang mở",
     "description": "Keyboard shortcut description in chrome://extensions/shortcuts."

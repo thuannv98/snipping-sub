@@ -9,6 +9,16 @@
 
 import { autoshowOrigin, type Autoshow } from '../../lib/autoshow';
 import { editedCount } from '../../lib/cue-edit';
+import {
+  CONTROL_DEFAULT_SECONDS,
+  CONTROL_MAX_SECONDS,
+  CONTROL_MIN_SECONDS,
+  controlReport,
+  controlSeconds,
+  formatControlReport,
+  formatVideoTime,
+  type ControlStore,
+} from '../../lib/control-scan';
 import { t, type MessageKey } from '../../lib/i18n';
 import type { JobRequest, StartMode } from '../../lib/job-protocol';
 import { keyTestMessageKey, type KeyTestOutcome } from '../../lib/key-test';
@@ -38,7 +48,7 @@ export interface PopupDeps {
   pickRegion(tabId: number): Promise<RegionPickResult>;
   /** Asks for an optional host permission, e.g. `https://example.com/*`. Must run inside a click. */
   requestOrigin(pattern: string): Promise<boolean>;
-  /** The latest diagnostic lines: scan (`SCAN_DIAG_KEY`), then translation (`TRANSLATE_DIAG_KEY`). */
+  /** The latest diagnostic lines: scan (`SCAN_DIAG_KEY`), translation (`TRANSLATE_DIAG_KEY`), timing (`TIMING_DIAG_KEY`). */
   readDiag(): Promise<string | undefined>;
   copyText(text: string): Promise<void>;
   openBench(): void;
@@ -47,6 +57,8 @@ export interface PopupDeps {
   shortcut(): Promise<string | undefined>;
   /** Auto-show after a reload (B-07). `grant` must be called straight from the click. */
   autoshow: Pick<Autoshow, 'list' | 'grant' | 'revoke'>;
+  /** Control scans (B-01). Without it the Diagnostics section has no control scan tools. */
+  controlScans?: ControlStore;
 }
 
 const PROVIDER_LABELS: Record<Provider, MessageKey> = {
@@ -172,6 +184,32 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
   const diagCopyBtn = el('button', { id: 'diag-copy' }, t('diagCopy'));
   const benchBtn = el('button', { id: 'open-bench' }, t('diagOpenBench'));
   const diagStatus = el('p', { id: 'diag-status', class: 'status' });
+  // Control scan (B-01): a 1x scan with fixed snaps, saved apart, to count the lines a normal scan misses.
+  const controlStatus = el('p', { id: 'control-status', class: 'status' });
+  const controlSecondsInput = el('input', {
+    id: 'control-seconds',
+    type: 'number',
+    min: String(CONTROL_MIN_SECONDS),
+    max: String(CONTROL_MAX_SECONDS),
+    step: '10',
+    value: String(CONTROL_DEFAULT_SECONDS),
+  });
+  const controlStartBtn = el('button', { id: 'control-start' }, t('controlStart'));
+  const controlCompareBtn = el('button', { id: 'control-compare' }, t('controlCompare'));
+  const controlCopyBtn = el('button', { id: 'control-copy', hidden: '' }, t('controlCopy'));
+  const controlResult = el('pre', { id: 'control-result', hidden: '' });
+  const controlBox = el(
+    'div',
+    { id: 'control' },
+    el('h2', {}, t('controlTitle')),
+    el('p', { class: 'status' }, t('controlHint')),
+    el('label', {}, t('controlSeconds'), controlSecondsInput),
+    el('div', { class: 'row' }, controlStartBtn, controlCompareBtn),
+    controlStatus,
+    controlResult,
+    controlCopyBtn,
+  );
+  controlBox.hidden = !deps.controlScans;
   const diag = el(
     'details',
     { id: 'diag' },
@@ -179,6 +217,7 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
     diagText,
     el('div', { class: 'row' }, diagCopyBtn, benchBtn),
     diagStatus,
+    controlBox,
   );
 
   root.replaceChildren(
@@ -244,6 +283,8 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
     if (view.error?.untranslated) errorText.textContent += ' ' + t('errorLinesLeft', String(view.error.untranslated));
     errorActionKind = view.error?.action;
     errorBtn.hidden = !errorActionKind;
+    // A control scan shares the job (one run at a time): it cannot start while a run is active.
+    controlStartBtn.disabled = !tab || view.button.action === 'stop';
     errorBtn.textContent =
       errorActionKind === 'pick-region'
         ? t('actionPickRegion')
@@ -519,13 +560,60 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
   });
   benchBtn.addEventListener('click', () => deps.openBench());
 
+  async function renderControl(): Promise<void> {
+    const scan = tabKey ? await deps.controlScans?.get(tabKey).catch(() => undefined) : undefined;
+    controlStatus.textContent = scan
+      ? t(
+          'controlSaved',
+          String(scan.cues.length),
+          formatVideoTime(scan.videoStart),
+          formatVideoTime(scan.videoEnd),
+          new Date(scan.scannedAt).toLocaleString(),
+        )
+      : t('controlNone');
+    controlCompareBtn.disabled = !scan;
+  }
+
+  controlStartBtn.addEventListener('click', () => {
+    if (!tab) return void (controlStatus.textContent = t('controlNoTab'));
+    // Sent straight from the click, like the main button: tabCapture needs the click's activeTab grant.
+    const req: JobRequest = {
+      to: 'bg',
+      type: 'job-start',
+      tabId: tab.id,
+      url: tab.url,
+      mode: 'control',
+      controlSeconds: controlSeconds(controlSecondsInput.value),
+    };
+    void deps.sendJob(req).then(applyReply, () => applyReply(undefined));
+  });
+
+  controlCompareBtn.addEventListener('click', async () => {
+    const [scan, episode] = tabKey
+      ? await Promise.all([deps.controlScans?.get(tabKey), store.getEpisode(tabKey)])
+      : [undefined, undefined];
+    controlResult.hidden = false;
+    controlCopyBtn.hidden = true;
+    if (!scan) return void (controlResult.textContent = t('controlNone'));
+    if (!episode?.cues.length) return void (controlResult.textContent = t('controlNoEpisode'));
+    controlResult.textContent = formatControlReport(controlReport(scan, episode), t);
+    controlCopyBtn.hidden = false;
+  });
+
+  controlCopyBtn.addEventListener('click', async () => {
+    await deps.copyText(controlResult.textContent ?? '');
+    controlStatus.textContent = t('diagCopied');
+  });
+
   // ---------- First paint ----------
 
   deps.onJobState((state) => {
     render(state);
     // A run that just ended may have saved something new for this video.
-    if (state.phase !== 'scanning' && state.phase !== 'translating')
+    if (state.phase !== 'scanning' && state.phase !== 'translating') {
       void refreshSaved().then(() => lastState === state && render(state));
+      if (deps.controlScans) void renderControl();
+    }
   });
   await refreshSaved();
   render(undefined);
@@ -538,6 +626,7 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
     renderEpisodes(),
     renderAutoshow(),
     store.getBatchSize().then((n) => void (batchInput.value = n === undefined ? '' : String(n))),
+    deps.controlScans ? renderControl() : undefined,
   ]);
   if (reply?.ok) render(reply.data);
   diagText.textContent = diagLine || t('diagEmpty');

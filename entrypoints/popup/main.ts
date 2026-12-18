@@ -1,11 +1,13 @@
 import { browser } from 'wxt/browser';
 import { createAutoshow } from '../../lib/autoshow';
 import { t } from '../../lib/i18n';
+import { createControlStore } from '../../lib/control-scan';
 import { isJobStateMsg, SCAN_DIAG_KEY, TRANSLATE_DIAG_KEY } from '../../lib/job-protocol';
 import { testKey } from '../../lib/key-test';
 import type { Reply } from '../../lib/messages';
 import { pickRegion } from '../../lib/region-picker';
 import { createStore } from '../../lib/store';
+import { TIMING_DIAG_KEY } from '../../lib/timing';
 import type { JobState } from '../../lib/types';
 import { mountPopup } from './app';
 
@@ -26,15 +28,15 @@ void mountPopup(document.getElementById('app')!, {
   pickRegion,
   requestOrigin: (pattern) => browser.permissions.request({ origins: [pattern] }),
   async readDiag() {
-    const items = await browser.storage.local.get([SCAN_DIAG_KEY, TRANSLATE_DIAG_KEY]);
-    const lines = [SCAN_DIAG_KEY, TRANSLATE_DIAG_KEY]
-      .map((k) => items[k])
-      .filter((v): v is string => typeof v === 'string' && !!v);
+    const keys = [SCAN_DIAG_KEY, TRANSLATE_DIAG_KEY, TIMING_DIAG_KEY];
+    const items = await browser.storage.local.get(keys);
+    const lines = keys.map((k) => items[k]).filter((v): v is string => typeof v === 'string' && !!v);
     return lines.length ? lines.join('\n') : undefined;
   },
   copyText: (text) => navigator.clipboard.writeText(text),
   openBench: () => void browser.tabs.create({ url: browser.runtime.getURL('/bench.html') }),
   testKey,
+  controlScans: createControlStore(browser.storage.local),
   async shortcut() {
     const commands = await browser.commands.getAll();
     return commands.find((c) => c.name === 'pick-region')?.shortcut || undefined;
