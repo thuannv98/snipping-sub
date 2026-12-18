@@ -13,6 +13,7 @@ import {
   type Settings,
   type VideoTimeMsg,
 } from '../../lib/messages';
+import { THUMB_H, THUMB_W, backlogSeconds, snapDecision, toGray } from '../../lib/snap-trigger';
 import { WatermarkFilter } from '../../lib/watermark';
 
 // Manifest V3 forbids loading code from a CDN: point onnxruntime-web at the WASM bundled in the extension.
@@ -52,17 +53,13 @@ async function readText(frame: OffscreenCanvas): Promise<Item[]> {
 const video = document.getElementById('v') as HTMLVideoElement;
 const crop = new OffscreenCanvas(1, 1);
 const cropCtx = crop.getContext('2d', { willReadFrequently: true })!;
-const SMALL_W = 64;
-const SMALL_H = 16;
-const small = new OffscreenCanvas(SMALL_W, SMALL_H);
+const small = new OffscreenCanvas(THUMB_W, THUMB_H);
 const smallCtx = small.getContext('2d', { willReadFrequently: true })!;
 
 let stream: MediaStream | null = null;
 let settings: Settings | null = null;
 let watermark = new WatermarkFilter();
 
-/** Mean per-pixel difference (0 to 255 scale) above which the selected region counts as "changed". */
-const DIFF_THRESHOLD = 4;
 const CJK = /[㐀-鿿]/;
 
 function drawCrop(): boolean {
@@ -88,19 +85,8 @@ function drawCrop(): boolean {
 }
 
 function grayOfCrop(): Uint8Array {
-  smallCtx.drawImage(crop, 0, 0, SMALL_W, SMALL_H);
-  const { data } = smallCtx.getImageData(0, 0, SMALL_W, SMALL_H);
-  const g = new Uint8Array(SMALL_W * SMALL_H);
-  for (let i = 0, j = 0; i < data.length; i += 4, j++) {
-    g[j] = (data[i]! * 77 + data[i + 1]! * 150 + data[i + 2]! * 29) >> 8;
-  }
-  return g;
-}
-
-function meanDiff(a: Uint8Array, b: Uint8Array): number {
-  let s = 0;
-  for (let i = 0; i < a.length; i++) s += Math.abs(a[i]! - b[i]!);
-  return s / a.length;
+  smallCtx.drawImage(crop, 0, 0, THUMB_W, THUMB_H);
+  return toGray(smallCtx.getImageData(0, 0, THUMB_W, THUMB_H).data);
 }
 
 function pct(xs: (number | undefined)[], p: number): number {
@@ -150,6 +136,8 @@ async function stop(): Promise<Reply> {
 
 type Shot = { blob: Promise<Blob>; vt: number };
 const SCAN_TICK_MS = 33;
+/** OCR times kept to estimate the queue backlog (the median of the latest ones). */
+const RECENT_OCR = 20;
 let scanTimer: ReturnType<typeof setInterval> | null = null;
 const scan = {
   active: false,
@@ -161,7 +149,16 @@ const scan = {
   /** Final lines (band and noise filters applied), set when the OCR queue is drained. */
   captions: [] as ScanCaption[],
   lastSnapGray: null as Uint8Array | null,
-  prevTickGray: null as Uint8Array | null,
+  lastSnapVt: null as number | null,
+  /** Snaps by reason (B-02): the region changed, or the minimum cadence fired with no change. */
+  snapsByChange: 0,
+  snapsByCadence: 0,
+  /** Cadence snaps dropped because the OCR queue was long (counted once per stretch of dropped ticks). */
+  cadenceSkipped: 0,
+  cadenceSkipping: false,
+  /** OCR queue length when playback ended, and its estimated wall seconds of work. */
+  queueAtEnd: 0,
+  backlogAtEnd: 0,
   pendingTicks: 0,
   clock: null as { t: number; rate: number; at: number } | null,
   requestedRate: 1,
@@ -188,18 +185,38 @@ function videoNow(): number {
 function scanTick(): void {
   if (!scan.active || !scan.clock || !drawCrop()) return;
   const g = grayOfCrop();
+  const vt = videoNow();
   // Capture every frame that differs from the last capture, without waiting for the image to settle. At 8x a
   // 1-second line lasts only about four ticks, so waiting one or two more is enough to miss short back-to-back lines.
   // A frame caught mid-fade may be misread, but voting across readings filters it out.
-  // A control scan (B-01) ticks every `snapEveryMs` and captures every tick.
-  if (settings?.snapEveryMs || !scan.lastSnapGray || meanDiff(g, scan.lastSnapGray) > DIFF_THRESHOLD) {
+  // "Differs" is decided by lib/snap-trigger.ts (B-02): a cluster of changed cells, so a 1 to 2 character line counts,
+  // plus a snap at least every MAX_SNAP_GAP_SECONDS of video. A control scan (B-01) ticks every `snapEveryMs` and
+  // captures every tick.
+  let snap = true;
+  if (!settings?.snapEveryMs) {
+    const d = snapDecision({
+      gray: g,
+      lastGray: scan.lastSnapGray,
+      w: THUMB_W,
+      h: THUMB_H,
+      vt,
+      lastVt: scan.lastSnapVt,
+      backlog: backlogSeconds(scan.queue.length, scan.ocrMs.slice(-RECENT_OCR)),
+    });
+    snap = d.snap;
+    if (d.reason === 'change') scan.snapsByChange++;
+    else if (d.reason === 'cadence') scan.snapsByCadence++;
+    if (d.reason === 'cadence-skipped' && !scan.cadenceSkipping) scan.cadenceSkipped++;
+    scan.cadenceSkipping = d.reason === 'cadence-skipped';
+  }
+  if (snap) {
     const copy = new OffscreenCanvas(crop.width, crop.height);
     copy.getContext('2d')!.drawImage(crop, 0, 0);
-    scan.queue.push({ blob: copy.convertToBlob({ type: 'image/jpeg', quality: 0.92 }), vt: videoNow() });
+    scan.queue.push({ blob: copy.convertToBlob({ type: 'image/jpeg', quality: 0.92 }), vt });
     scan.frames++;
     scan.lastSnapGray = g;
+    scan.lastSnapVt = vt;
   }
-  scan.prevTickGray = g;
 }
 
 async function scanOcrLoop(): Promise<void> {
@@ -261,6 +278,11 @@ async function scanOcrLoop(): Promise<void> {
     scanWallSeconds: Math.round(scanWall * 10) / 10,
     ocrWallSeconds: Math.round(((wallEnd - scan.wallStart) / 1000) * 10) / 10,
     frames: scan.frames,
+    snapsByChange: scan.snapsByChange,
+    snapsByCadence: scan.snapsByCadence,
+    cadenceSkipped: scan.cadenceSkipped,
+    queueAtEnd: scan.queueAtEnd,
+    backlogAtEnd: Math.round(scan.backlogAtEnd * 10) / 10,
     droppedByBand: scan.droppedByBand,
     pageNote: scan.pageNote,
     ocrP50: pct(scan.ocrMs, 50),
@@ -298,7 +320,13 @@ async function scanStart(streamId: string, s: Settings): Promise<Reply> {
     lines: new CaptionBuilder(),
     captions: [],
     lastSnapGray: null,
-    prevTickGray: null,
+    lastSnapVt: null,
+    snapsByChange: 0,
+    snapsByCadence: 0,
+    cadenceSkipped: 0,
+    cadenceSkipping: false,
+    queueAtEnd: 0,
+    backlogAtEnd: 0,
     pendingTicks: 0,
     clock: null,
     ocrMs: [],
@@ -338,6 +366,8 @@ function scanFinish(): void {
   scan.active = false;
   scan.phase = 'ocr';
   scan.wallScanEnd = performance.now();
+  scan.queueAtEnd = scan.queue.length;
+  scan.backlogAtEnd = backlogSeconds(scan.queue.length, scan.ocrMs.slice(-RECENT_OCR));
   if (scanTimer) clearInterval(scanTimer);
   scanTimer = null;
 }

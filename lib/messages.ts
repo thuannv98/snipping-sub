@@ -64,6 +64,17 @@ export type ScanResult = {
   scanWallSeconds: number;
   ocrWallSeconds: number;
   frames: number;
+  /**
+   * Why frames were snapped (B-02), normal scans only: the region changed, or the minimum cadence fired with no
+   * change. A control scan snaps every tick and leaves both at 0. The first frame is in neither.
+   */
+  snapsByChange: number;
+  snapsByCadence: number;
+  /** Stretches of cadence snaps dropped because the OCR queue was long. */
+  cadenceSkipped: number;
+  /** OCR queue when playback ended: frames waiting, and the estimated wall seconds to read them. */
+  queueAtEnd: number;
+  backlogAtEnd: number;
   /** Text segments dropped for lying outside the subtitle band (watermarks, scene text). */
   droppedByBand: number;
   /** Diagnostic note from the video page: real rate, page rate resets, buffer state. */

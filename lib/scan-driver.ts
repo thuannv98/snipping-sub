@@ -13,6 +13,7 @@ import {
   DEFAULT_SETTINGS as OCR_DEFAULTS,
   type OffscreenMsg,
   type Reply,
+  type ScanResult,
   type ScanState,
   type VideoTimeMsg,
 } from './messages';
@@ -52,6 +53,12 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
     }
     signal.addEventListener('abort', onAbort, { once: true });
   });
+}
+
+/** Snap breakdown and OCR backlog (B-02) for the diagnostic line. */
+function snapNote(res: ScanResult): string {
+  const perSecond = res.videoSeconds > 0 ? (res.frames / res.videoSeconds).toFixed(1) : '0';
+  return `Snaps: ${perSecond} per video second, ${res.snapsByChange} on change, ${res.snapsByCadence} on cadence, ${res.cadenceSkipped} cadence stretches skipped for a long OCR queue; OCR queue at end of playback ${res.queueAtEnd} frames (about ${res.backlogAtEnd} s).`;
 }
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -178,7 +185,7 @@ export function createScanDriver(): ScanDriver {
       const res = st.result;
       if (res) {
         pageNote ||= res.pageNote ?? '';
-        resultNote = ` Result: ${res.captions.length} lines in ${res.videoSeconds} s of video, real ${res.measuredRate}x, ${res.frames} OCR frames, playback ${res.scanWallSeconds} s, OCR done at ${res.ocrWallSeconds} s.`;
+        resultNote = ` Result: ${res.captions.length} lines in ${res.videoSeconds} s of video, real ${res.measuredRate}x, ${res.frames} OCR frames, playback ${res.scanWallSeconds} s, OCR done at ${res.ocrWallSeconds} s. ${snapNote(res)}`;
       }
       if (st.error || !res) {
         await stopPage(tabId, [frameId]);
