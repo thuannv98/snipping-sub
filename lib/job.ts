@@ -9,6 +9,8 @@
 //   scanned cues, incomplete text -> translating
 //   nothing                       -> scanning
 // Mode `retranslate` drops the saved translation and translates the scanned cues again; mode `rescan` scans again.
+// Lines the user edited on the overlay (`Cue.edited`, B-06) keep their text through Continue and Retranslate; only a
+// rescan drops them (the popup asks first).
 //
 // The scan result is saved before translating, and translation progress after every batch, so a translation error or
 // a stop never forces a rescan. The state lives in chrome.storage.session (through `deps.session`) so a service worker
@@ -16,6 +18,7 @@
 //
 // No `chrome` here: every side effect goes through JobDeps, so the machine is unit-tested with fakes.
 
+import { keepEdits } from './cue-edit';
 import type { JobErrorCode, JobStatus, StartMode } from './job-protocol';
 import type { OverlayCuesMsg } from './overlay-protocol';
 import { episodeKey as keyOfUrl, type Store } from './store';
@@ -119,10 +122,14 @@ export function isFullyTranslated(episode: Episode): boolean {
   return !!episode.translation?.complete && episode.cues.every((c) => c.text !== undefined);
 }
 
-/** The episode with its translation dropped, scanned cues kept. Pure. */
+/** The episode with its translation dropped, scanned cues and lines the user edited kept. Pure. */
 export function withoutTranslation(episode: Episode): Episode {
   const { translation: _t, ...rest } = episode;
-  return { ...rest, cues: episode.cues.map(({ text: _x, ...c }) => c) };
+  return { ...rest, cues: episode.cues.map((c) => (c.edited && c.text !== undefined ? c : stripText(c))) };
+}
+
+function stripText({ text: _x, edited: _e, ...c }: Cue): Cue {
+  return c;
 }
 
 /** Keeps the earlier translation of a cue when the new run has none for it (not reached, or failed). Pure. */
@@ -243,13 +250,17 @@ export function createJob(deps: JobDeps): Job {
     let latest = base;
     let saving: Promise<void> = Promise.resolve();
     const save = (cues: Cue[], complete: boolean): Promise<void> => {
-      latest = {
-        ...base,
-        cues: mergeTranslations(base.cues, cues),
-        translation: { provider: settings.provider, model: settings.model, at: now(), complete },
-      };
-      const snapshot = latest;
-      saving = saving.catch(() => {}).then(() => deps.store.putEpisode(snapshot));
+      const translation = { provider: settings.provider, model: settings.model, at: now(), complete };
+      const merged = mergeTranslations(base.cues, cues);
+      latest = { ...base, cues: merged, translation };
+      saving = saving
+        .catch(() => {})
+        .then(async () => {
+          // A line the user edited while this run was going (saved by the service worker) must survive this write.
+          const stored = await deps.store.getEpisode(ctx.key).catch(() => undefined);
+          latest = { ...base, cues: keepEdits(merged, stored?.cues), translation };
+          await deps.store.putEpisode(latest);
+        });
       return saving;
     };
     // Only cues without text are sent: a fresh scan and a retranslate have none, an unfinished run keeps what it has.

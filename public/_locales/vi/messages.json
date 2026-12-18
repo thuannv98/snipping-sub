@@ -68,7 +68,7 @@
     "description": "Tooltip of the rescan button."
   },
   "actionRetranslateHint": {
-    "message": "Giữ các câu đã quét, dịch lại toàn bộ.",
+    "message": "Giữ các câu đã quét, dịch lại toàn bộ. Câu bạn đã sửa tay được giữ nguyên.",
     "description": "Tooltip of the retranslate button."
   },
   "phaseScanning": {
@@ -402,5 +402,21 @@
   "autoshowRemove": {
     "message": "Gỡ",
     "description": "Button that turns auto-show off for a site and gives its access back."
+  },
+  "overlayEditHint": {
+    "message": "Enter: lưu · Esc: huỷ",
+    "description": "Help under the field where the user edits a translated line on the video overlay."
+  },
+  "rescanEditedWarning": {
+    "message": "Tập này có $1 câu bạn đã sửa tay. Quét lại sẽ thay cả tập và mất các câu đã sửa.",
+    "description": "Popup: asked before Rescan when the episode has lines the user edited. $1 = number of edited lines."
+  },
+  "rescanConfirm": {
+    "message": "Vẫn quét lại",
+    "description": "Popup: button that confirms a rescan that will drop edited lines."
+  },
+  "rescanCancel": {
+    "message": "Huỷ",
+    "description": "Popup: button that cancels the rescan."
   }
 }

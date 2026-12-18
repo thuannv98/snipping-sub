@@ -1,8 +1,15 @@
 import { browser } from 'wxt/browser';
 import { defineContentScript } from 'wxt/utils/define-content-script';
+import type { CueEdit, SaveEditResult } from '../../lib/cue-edit';
+import { t } from '../../lib/i18n';
 import { createOverlayController } from '../../lib/overlay';
 import { createEpisodeFollower } from '../../lib/overlay-follow';
-import { isOverlayMsg, type OverlayCuesMsg, type OverlayLookupMsg } from '../../lib/overlay-protocol';
+import {
+  isOverlayMsg,
+  type OverlayCuesMsg,
+  type OverlayEditMsg,
+  type OverlayLookupMsg,
+} from '../../lib/overlay-protocol';
 
 /** How often the page URL is checked for a change of video (sites that change video without a reload). */
 const FOLLOW_MS = 500;
@@ -22,6 +29,10 @@ const FOLLOW_MS = 500;
  * Auto-show (B-07, lib/autoshow.ts): on an origin the user granted, the service worker also registers this script to
  * run on every page load. So on start it asks for the page's saved translation itself (`follower.start`) and draws
  * nothing, and fetches nothing, when there is none. When injected by a click, the cues sent right after win.
+ *
+ * The user can edit the line on screen (B-06: `E` or a click). The edit goes to the service worker, which saves it
+ * into the episode (`overlay-edit`); content scripts do not write the store themselves, so every episode write stays
+ * in one place.
  */
 export default defineContentScript({
   registration: 'runtime',
@@ -30,7 +41,20 @@ export default defineContentScript({
     if (g.__hardsubOverlay) return;
     g.__hardsubOverlay = true;
 
-    const controller = createOverlayController();
+    // Runs only after a user action, so `follower` (declared below) exists by then.
+    const onEdit = async (edit: CueEdit): Promise<boolean> => {
+      const msg: OverlayEditMsg = { to: 'bg', type: 'overlay-edit', url: location.href, edit };
+      const key = follower.episodeKey;
+      if (key) msg.episodeKey = key;
+      const reply = (await browser.runtime.sendMessage(msg)) as SaveEditResult | undefined;
+      if (!reply?.ok) {
+        console.warn('overlay: the edited line was not saved', reply);
+        return false;
+      }
+      follower.edited(edit);
+      return true;
+    };
+    const controller = createOverlayController(document, { onEdit, editHint: t('overlayEditHint') });
     const follower = createEpisodeFollower({
       currentUrl: () => location.href,
       lookup: async (url) => {

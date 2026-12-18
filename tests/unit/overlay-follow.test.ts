@@ -144,6 +144,19 @@ describe('episode follower', () => {
     follower.show(cues(undefined, 'A'));
     expect(shown()).toEqual(['A']);
   });
+
+  it('keeps an edited line for later redraws, and names the episode for the save', async () => {
+    const { h, follower } = harness();
+    expect(follower.episodeKey).toBe(KEY_A); // from the page URL before any cues
+    follower.show(cues(KEY_A, 'A'));
+    expect(follower.episodeKey).toBe(KEY_A);
+    follower.edited({ start: 0, end: 1, source: 'x', text: 'sửa' });
+    follower.edited({ start: 5, end: 6, source: 'nope', text: 'ignored' });
+    h.lost = true;
+    await follower.tick();
+    const last = h.handled.at(-1) as OverlayCuesMsg;
+    expect(last.cues).toEqual([{ start: 0, end: 1, source: 'x', text: 'sửa', edited: true }]);
+  });
 });
 
 describe('episode follower started on page load (auto-show, B-07)', () => {

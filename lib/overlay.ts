@@ -1,3 +1,4 @@
+import { applyCueEdit, findEditedCue, type CueEdit } from './cue-edit';
 import { cueIndexAt, prepareCues } from './cue-lookup';
 import { isOverlayMsg, type OverlayReply } from './overlay-protocol';
 import type { Cue, RegionFrac } from './types';
@@ -14,12 +15,31 @@ export interface OverlayOptions {
   cueLeadSeconds: number;
 }
 
+/** What the overlay does with a line the user edited (B-06). Passed once, at creation. */
+export interface OverlayEditHooks {
+  /**
+   * Called after the user saved a changed line; the overlay already shows it. Resolve false (or reject) when it could
+   * not be saved: the overlay then goes back to the old text.
+   */
+  onEdit?(edit: CueEdit): Promise<boolean> | boolean;
+  /** Short help shown under the edit field (user-facing, so it comes from the locale files). */
+  editHint?: string;
+}
+
 export interface Overlay {
   readonly video: HTMLVideoElement;
   /** Replace any of the options in place (e.g. the translated cue list) and redraw. */
   update(opts: Partial<OverlayOptions>): void;
   /** Show or hide; returns the new visibility. Also bound to the keyboard shortcut (see `isToggleShortcut`). */
   toggle(visible?: boolean): boolean;
+  /**
+   * Turns the line on screen into an edit field and pauses the video (B-06). Enter saves, Esc cancels; then the video
+   * plays again if it was playing. Returns false when no line is showing. Also bound to `E` (see `isEditShortcut`)
+   * and to a click on the line.
+   */
+  edit(): boolean;
+  /** True while the edit field is open. */
+  readonly editing: boolean;
   /** Remove every element, listener, observer and frame callback this overlay added. Safe to call twice. */
   destroy(): void;
 }
@@ -35,6 +55,45 @@ const GAP = 6;
 /** Toggle shortcut: Alt+Shift+T (Option+Shift+T on a Mac). Matched by physical key so the Mac Option layer does not matter. */
 export function isToggleShortcut(e: KeyboardEvent): boolean {
   return e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyT' && !e.repeat;
+}
+
+/** Edit shortcut: E alone. Matched by physical key, so it works whatever the keyboard layout or input method. */
+export function isEditShortcut(e: KeyboardEvent): boolean {
+  return e.code === 'KeyE' && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.repeat && !isComposingKey(e);
+}
+
+/** A key that belongs to an input method composition (Vietnamese Telex/VNI, Chinese pinyin...), not to us. */
+export function isComposingKey(e: KeyboardEvent): boolean {
+  // 229: what Chrome reports for keys an input method takes, sometimes without isComposing set.
+  return e.isComposing || e.keyCode === 229;
+}
+
+const NOT_TYPING_INPUTS = new Set([
+  'button',
+  'checkbox',
+  'color',
+  'file',
+  'image',
+  'radio',
+  'range',
+  'reset',
+  'submit',
+]);
+
+/**
+ * True when the key goes to a field the user types in (input, textarea, select, contenteditable), anywhere on the
+ * event's path, open shadow roots included. Shortcuts must then leave the key alone.
+ */
+export function isTypingTarget(e: Event): boolean {
+  for (const node of e.composedPath()) {
+    const el = node as Partial<HTMLElement> & { tagName?: string; type?: string };
+    if (typeof el.tagName !== 'string') continue;
+    if (el.isContentEditable) return true;
+    const tag = el.tagName.toUpperCase();
+    if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
+    if (tag === 'INPUT' && !NOT_TYPING_INPUTS.has(String(el.type).toLowerCase())) return true;
+  }
+  return false;
 }
 
 /**
@@ -77,10 +136,28 @@ const STYLE = `
   text-align: center;
   white-space: pre-line;
   overflow-wrap: anywhere;
+  pointer-events: auto;
+  cursor: pointer;
 }
+.box.editing { cursor: auto; }
+.edit {
+  box-sizing: border-box;
+  display: block;
+  width: 100%;
+  margin: 0;
+  padding: 0.1em 0.3em;
+  border: 1px solid rgba(255, 255, 255, 0.7);
+  border-radius: 0.2em;
+  background: rgba(0, 0, 0, 0.5);
+  color: #fff;
+  font: inherit;
+  text-align: center;
+  outline: none;
+}
+.hint { display: block; margin-top: 0.2em; font-size: 0.55em; opacity: 0.8; }
 `;
 
-export function createOverlay(video: HTMLVideoElement, initial: OverlayOptions): Overlay {
+export function createOverlay(video: HTMLVideoElement, initial: OverlayOptions, hooks: OverlayEditHooks = {}): Overlay {
   const doc = video.ownerDocument;
   const win = doc.defaultView ?? window;
   let cues = prepareCues(initial.cues);
@@ -90,6 +167,8 @@ export function createOverlay(video: HTMLVideoElement, initial: OverlayOptions):
   let dead = false;
   let current = -2; // index of the cue last looked up; -2 forces a lookup
   let text = '';
+  /** The open edit: the cue as it was, and whether the video was playing before we paused it. */
+  let editing: { cue: Cue; wasPlaying: boolean; input: HTMLInputElement } | null = null;
 
   const host = doc.createElement('div');
   host.setAttribute(OVERLAY_HOST_ATTR, '');
@@ -116,13 +195,14 @@ export function createOverlay(video: HTMLVideoElement, initial: OverlayOptions):
   };
 
   const render = () => {
-    const show = visible && !!text;
+    const show = visible && (!!text || !!editing);
     host.style.display = show ? 'block' : 'none';
     if (show) place();
   };
 
   /** Read the clock and touch the DOM only when the cue changes. */
   const update = () => {
+    if (editing) return; // the edit field stays put until Enter or Esc
     const i = cueIndexAt(cues, video.currentTime + lead);
     if (i === current) return;
     current = i;
@@ -156,23 +236,130 @@ export function createOverlay(video: HTMLVideoElement, initial: OverlayOptions):
       place();
     });
   };
+  const fromEditor = (e: Event) => !!editing && e.composedPath().includes(editing.input);
   const onKey = (e: KeyboardEvent) => {
-    if (!isToggleShortcut(e)) return;
-    e.preventDefault();
-    e.stopPropagation();
-    toggle();
+    if (fromEditor(e)) {
+      // Keys typed in the edit field are ours: keep page shortcuts (space, arrows, F...) from acting on them. The
+      // default action (typing) still happens. Enter and Esc that end an input method composition are left alone.
+      e.stopImmediatePropagation();
+      if (isComposingKey(e)) return;
+      if (e.key === 'Enter' || e.key === 'Escape') {
+        e.preventDefault();
+        // Its keyup comes after the field is gone: keep that from the page too.
+        pendingKeyUp = e.code;
+        finishEdit(e.key === 'Enter');
+      }
+      return;
+    }
+    if (isToggleShortcut(e)) {
+      e.preventDefault();
+      e.stopPropagation();
+      toggle();
+      return;
+    }
+    if (isEditShortcut(e) && !isTypingTarget(e) && startEdit()) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
   };
+  /** The key whose keydown closed the editor, until its keyup. */
+  let pendingKeyUp: string | null = null;
+  /** keyup and keypress from the edit field (and the keyup of the key that closed it), kept from the page. */
+  const onEditorKey = (e: KeyboardEvent) => {
+    if (fromEditor(e)) e.stopImmediatePropagation();
+    else if (e.type === 'keyup' && pendingKeyUp !== null) {
+      if (e.code === pendingKeyUp) e.stopImmediatePropagation();
+      pendingKeyUp = null;
+    }
+  };
+  /** Clicks on the line: open the editor. Pointer events stop here, so the page does not also act on them. */
+  const onBoxPointer = (e: Event) => {
+    e.stopPropagation();
+    if (e.type === 'click' && !editing) startEdit();
+  };
+  const BOX_EVENTS = ['pointerdown', 'pointerup', 'mousedown', 'mouseup', 'click', 'dblclick'] as const;
+  for (const type of BOX_EVENTS) box.addEventListener(type, onBoxPointer);
   const resizeObs = new ResizeObserver(queuePlace);
   resizeObs.observe(video);
   win.addEventListener('resize', queuePlace);
   doc.addEventListener('scroll', queuePlace, { capture: true, passive: true });
   win.addEventListener('keydown', onKey, true);
+  win.addEventListener('keyup', onEditorKey, true);
+  win.addEventListener('keypress', onEditorKey, true);
   // A seek while paused may not present a frame right away; read the clock on these too.
   video.addEventListener('seeked', update);
   video.addEventListener('seeking', update);
 
+  const startEdit = (): boolean => {
+    if (dead || editing || !visible || !text || current < 0) return false;
+    const cue = cues[current]!;
+    const wasPlaying = !video.paused && !video.ended;
+    const width = box.offsetWidth;
+    const input = doc.createElement('input');
+    input.type = 'text';
+    input.className = 'edit';
+    input.value = cue.text ?? '';
+    input.spellcheck = false;
+    input.autocomplete = 'off';
+    if (hooks.editHint) input.setAttribute('aria-label', hooks.editHint);
+    const v = video.getBoundingClientRect();
+    input.style.width = `${Math.round(Math.min(Math.max(100, v.width * 0.9), Math.max(width + 40, v.width * 0.6)))}px`;
+    const parts: Node[] = [input];
+    if (hooks.editHint) {
+      const hint = doc.createElement('span');
+      hint.className = 'hint';
+      hint.textContent = hooks.editHint;
+      parts.push(hint);
+    }
+    editing = { cue, wasPlaying, input };
+    if (wasPlaying) video.pause();
+    box.classList.add('editing');
+    box.replaceChildren(...parts);
+    render();
+    input.focus({ preventScroll: true });
+    const end = input.value.length;
+    input.setSelectionRange(end, end);
+    return true;
+  };
+
+  /** Closes the editor; with `save`, keeps a changed, non-empty line. `resume` plays the video again if we paused it. */
+  const finishEdit = (save: boolean, resume = true) => {
+    if (!editing) return;
+    const { cue, wasPlaying, input } = editing;
+    const value = input.value.trim();
+    editing = null;
+    box.classList.remove('editing');
+    box.replaceChildren();
+    // An empty line would hide the cue for good (nothing left to click), so it counts as a cancel.
+    if (save && value && value !== cue.text) {
+      const edit: CueEdit = { start: cue.start, end: cue.end, source: cue.source, text: value };
+      const next = applyCueEdit(cues, edit);
+      if (next) {
+        cues = next;
+        const undo = () => {
+          const i = findEditedCue(cues, edit);
+          if (dead || i < 0 || cues[i]!.text !== value) return;
+          cues = cues.slice();
+          cues[i] = cue;
+          current = -2;
+          update();
+        };
+        Promise.resolve()
+          .then(() => hooks.onEdit?.(edit) ?? true)
+          .then((ok) => ok || undo(), undo);
+      }
+    }
+    // Draw the line again from the (possibly edited) list.
+    text = '';
+    current = -2;
+    update();
+    render();
+    if (resume && wasPlaying && video.paused) void video.play().catch(() => {});
+  };
+
   const toggle = (want?: boolean) => {
     if (dead) return false;
+    finishEdit(false);
     visible = want ?? !visible;
     render();
     return visible;
@@ -180,7 +367,9 @@ export function createOverlay(video: HTMLVideoElement, initial: OverlayOptions):
 
   const destroy = () => {
     if (dead) return;
+    finishEdit(false, false);
     dead = true;
+    for (const type of BOX_EVENTS) box.removeEventListener(type, onBoxPointer);
     if (rvfc) (video as any).cancelVideoFrameCallback?.(handle);
     else win.cancelAnimationFrame(handle);
     if (placeQueued) win.cancelAnimationFrame(placeQueued);
@@ -188,6 +377,8 @@ export function createOverlay(video: HTMLVideoElement, initial: OverlayOptions):
     win.removeEventListener('resize', queuePlace);
     doc.removeEventListener('scroll', queuePlace, { capture: true });
     win.removeEventListener('keydown', onKey, true);
+    win.removeEventListener('keyup', onEditorKey, true);
+    win.removeEventListener('keypress', onEditorKey, true);
     video.removeEventListener('seeked', update);
     video.removeEventListener('seeking', update);
     host.remove();
@@ -208,6 +399,10 @@ export function createOverlay(video: HTMLVideoElement, initial: OverlayOptions):
       if (opts.region) render();
     },
     toggle,
+    edit: startEdit,
+    get editing() {
+      return !!editing;
+    },
     destroy,
   };
 }
@@ -216,7 +411,7 @@ export function createOverlay(video: HTMLVideoElement, initial: OverlayOptions):
  * Turns overlay messages into overlay actions. One overlay at a time; a new `overlay-cues` updates it in place.
  * The content script entrypoint feeds it from `runtime.onMessage`; the e2e tests call `handle` directly.
  */
-export function createOverlayController(doc: Document = document) {
+export function createOverlayController(doc: Document = document, hooks: OverlayEditHooks = {}) {
   let overlay: Overlay | null = null;
   const remove = () => {
     overlay?.destroy();
@@ -240,7 +435,7 @@ export function createOverlayController(doc: Document = document) {
       remove();
       const target = findVideoTarget({ region: msg.region }, doc);
       if (!target) return { ok: false, reason: 'no-video' };
-      overlay = createOverlay(target.video, opts);
+      overlay = createOverlay(target.video, opts, hooks);
       return { ok: true };
     },
     dispose: remove,

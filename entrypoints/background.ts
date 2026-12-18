@@ -1,6 +1,7 @@
 import { defineBackground } from 'wxt/utils/define-background';
 import { browser } from 'wxt/browser';
 import { createAutoshow } from '../lib/autoshow';
+import { createEditSaver } from '../lib/cue-edit';
 import { createJob, JobError, type Job } from '../lib/job';
 import {
   isJobRequest,
@@ -11,8 +12,10 @@ import {
 } from '../lib/job-protocol';
 import type { Reply, VideoTimeMsg } from '../lib/messages';
 import {
+  isOverlayEditMsg,
   isOverlayLookupMsg,
   type OverlayCuesMsg,
+  type OverlayEditMsg,
   type OverlayLookupMsg,
   type OverlayReply,
 } from '../lib/overlay-protocol';
@@ -83,6 +86,9 @@ async function lookupOverlay(url: string): Promise<OverlayCuesMsg | null> {
   return { type: 'overlay-cues', cues: episode.cues, region, cueLeadSeconds: settings.cueLeadSeconds, episodeKey: key };
 }
 
+/** Saves lines edited on the overlay (B-06), one at a time. */
+const saveEdit = createEditSaver(store);
+
 const job: Job = createJob({
   store,
   session: {
@@ -133,7 +139,7 @@ export default defineBackground(() => {
     if (command === 'pick-region' && tab?.id !== undefined) void pickRegion(tab.id);
   });
   browser.runtime.onMessage.addListener(
-    (msg: VideoTimeMsg | JobRequest | RegionPickedMsg | OverlayLookupMsg, sender, sendResponse) => {
+    (msg: VideoTimeMsg | JobRequest | RegionPickedMsg | OverlayLookupMsg | OverlayEditMsg, sender, sendResponse) => {
       if (isRegionPickedMsg(msg)) {
         // A region was just picked in a tab (the popup may already be closed). If that tab's last run failed for want
         // of a region, go back to idle so the popup offers "Scan and translate" again.
@@ -151,6 +157,19 @@ export default defineBackground(() => {
         lookupOverlay(msg.url)
           .then(sendResponse)
           .catch(() => sendResponse(null));
+        return true;
+      }
+      if (isOverlayEditMsg(msg)) {
+        if (sender.tab?.id === undefined) return;
+        let key = msg.episodeKey;
+        try {
+          key ??= episodeKey(msg.url);
+        } catch {
+          return void sendResponse({ ok: false, reason: 'no-episode' });
+        }
+        saveEdit(key, msg.edit)
+          .then(sendResponse)
+          .catch(() => sendResponse({ ok: false, reason: 'no-episode' }));
         return true;
       }
       if (msg.type === 'vt') {

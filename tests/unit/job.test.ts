@@ -357,6 +357,71 @@ describe('redoing saved work', () => {
   });
 });
 
+describe('lines the user edited (B-06)', () => {
+  const EDITED: Cue = { start: 3, end: 4, source: '再见', text: 'Hẹn gặp lại', edited: true };
+  const withEdit = (complete: boolean) =>
+    episode({
+      cues: [{ ...SCANNED[0]!, text: 'V1' }, EDITED, { ...SCANNED[2]! }],
+      translation: { provider: 'gemini', model: 'm', at: 1, complete },
+    });
+
+  it('retranslate keeps the edited line and sends it as already translated', async () => {
+    await h.store.putEpisode({
+      ...withEdit(true),
+      cues: [{ ...SCANNED[0]!, text: 'V1' }, EDITED, { ...SCANNED[2]!, text: 'V3' }],
+    });
+    await h.job.start({ tabId: TAB, url: URL_A, mode: 'retranslate' });
+    await h.job.settled();
+    expect(h.translations[0]!.cues).toEqual([{ ...SCANNED[0]! }, EDITED, { ...SCANNED[2]! }]);
+    expect(h.translations[0]!.keep).toBe(true);
+    const ep = (await h.store.getEpisode(KEY_A))!;
+    // okTranslate answers every line; the edit still wins.
+    expect(ep.cues.map((c) => c.text)).toEqual(['V1', 'Hẹn gặp lại', 'V3']);
+    expect(ep.cues[1]!.edited).toBe(true);
+    expect(h.overlays.at(-1)!.msg.cues[1]).toEqual(EDITED);
+  });
+
+  it('continue keeps the edited line', async () => {
+    await h.store.putEpisode(withEdit(false));
+    await h.job.start({ tabId: TAB, url: URL_A });
+    await h.job.settled();
+    const ep = (await h.store.getEpisode(KEY_A))!;
+    expect(ep.cues[1]).toEqual(EDITED);
+    expect(ep.cues[2]!.text).toBe('V3');
+  });
+
+  it('an edit saved while the translation runs is not overwritten', async () => {
+    await h.store.putEpisode(episode());
+    const gate = deferred();
+    h.translate.impl = async (cues, _s, o) => {
+      const out = translated(cues);
+      o.onProgress?.(1, 2, out.slice(0, 1).concat(cues.slice(1).map((c) => ({ ...c }))));
+      await gate.promise;
+      o.onProgress?.(2, 2, out);
+      return { cues: out, errors: [], diag: '', calls: 2 };
+    };
+    await h.job.start({ tabId: TAB, url: URL_A });
+    await new Promise((r) => setTimeout(r, 0));
+    // What the service worker does on an overlay-edit, mid-run.
+    const stored = (await h.store.getEpisode(KEY_A))!;
+    await h.store.putEpisode({ ...stored, cues: stored.cues.map((c, i) => (i === 1 ? EDITED : c)) });
+    gate.resolve();
+    await h.job.settled();
+    const ep = (await h.store.getEpisode(KEY_A))!;
+    expect(ep.cues.map((c) => c.text)).toEqual(['V1', 'Hẹn gặp lại', 'V3']);
+    expect(ep.translation?.complete).toBe(true);
+  });
+
+  it('rescan replaces the episode, edits included', async () => {
+    await h.store.putEpisode(withEdit(true));
+    await h.job.start({ tabId: TAB, url: URL_A, mode: 'rescan' });
+    await h.job.settled();
+    const ep = (await h.store.getEpisode(KEY_A))!;
+    expect(ep.cues.some((c) => c.edited)).toBe(false);
+    expect(ep.cues[1]!.text).toBe('V2');
+  });
+});
+
 describe('lines the model left without text', () => {
   it('leave the translation incomplete, and the next start sends only those lines', async () => {
     h.translate.impl = async (cues) => ({

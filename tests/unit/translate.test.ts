@@ -7,6 +7,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import {
   DEFAULT_BATCH_SIZE,
   fromLlmProvider,
+  keepsText,
   REPAIR_MAX_LINES,
   toLlmProvider,
   translateCues,
@@ -519,6 +520,33 @@ describe('busy provider and broken streams (B-03)', () => {
     const r2 = await translateCues(makeCues(240), settings(), options());
     expect(seen).toHaveLength(2);
     expect(r2.failure).toMatchObject({ code: 'provider', status: 404 });
+  });
+});
+
+describe('lines the user edited (B-06)', () => {
+  it('are never sent or changed, with or without keepTranslated', async () => {
+    for (const keepTranslated of [false, true]) {
+      seen = [];
+      const cues = makeCues(6).map((c, k) => ({ ...c, text: `old ${k + 1}` }));
+      cues[2] = { ...cues[2]!, text: 'sửa tay', edited: true };
+      const r = await translateCues(cues, settings(), options({ keepTranslated }));
+      const sent = seen.flatMap((s) => asked(s.user));
+      expect(sent).not.toContain(3);
+      expect(r.cues[2]).toEqual(cues[2]);
+      if (keepTranslated) expect(sent).toEqual([]);
+      else {
+        expect(sent).toEqual([1, 2, 4, 5, 6]);
+        expect(r.cues.map((c) => c.text)).toEqual(['V1', 'V2', 'sửa tay', 'V4', 'V5', 'V6']);
+      }
+    }
+  });
+
+  it('keepsText', () => {
+    const c = { start: 0, end: 1, source: 'a' };
+    expect(keepsText({ ...c, text: 'x', edited: true })).toBe(true);
+    expect(keepsText({ ...c, text: 'x' })).toBe(false);
+    expect(keepsText({ ...c, text: 'x' }, true)).toBe(true);
+    expect(keepsText({ ...c, edited: true }, true)).toBe(false);
   });
 });
 

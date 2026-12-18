@@ -1,3 +1,4 @@
+import type { CueEdit } from './cue-edit';
 import type { Cue, RegionFrac } from './types';
 
 /**
@@ -47,6 +48,34 @@ export interface OverlayLookupMsg {
 export function isOverlayLookupMsg(m: unknown): m is OverlayLookupMsg {
   const o = m as { to?: unknown; type?: unknown; url?: unknown } | null;
   return o?.to === 'bg' && o.type === 'overlay-lookup' && typeof o.url === 'string';
+}
+
+/**
+ * Content script -> service worker, when the user edited a line on the overlay (B-06). The worker saves it into the
+ * episode (`episodeKey`, or the one `url` names) with `edited: true`. Reply: `SaveEditResult` from lib/cue-edit.ts.
+ */
+export interface OverlayEditMsg {
+  to: 'bg';
+  type: 'overlay-edit';
+  url: string;
+  episodeKey?: string;
+  edit: CueEdit;
+}
+
+export function isOverlayEditMsg(m: unknown): m is OverlayEditMsg {
+  const o = m as { to?: unknown; type?: unknown; url?: unknown; edit?: Partial<CueEdit> } | null;
+  const e = o?.edit;
+  return (
+    o?.to === 'bg' &&
+    o.type === 'overlay-edit' &&
+    typeof o.url === 'string' &&
+    typeof e === 'object' &&
+    e !== null &&
+    Number.isFinite(e.start) &&
+    Number.isFinite(e.end) &&
+    typeof e.source === 'string' &&
+    typeof e.text === 'string'
+  );
 }
 
 export function isOverlayMsg(m: unknown): m is OverlayMsg {

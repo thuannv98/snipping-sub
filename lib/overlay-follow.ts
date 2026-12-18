@@ -1,3 +1,4 @@
+import { applyCueEdit, type CueEdit } from './cue-edit';
 import type { OverlayCuesMsg, OverlayMsg, OverlayReply } from './overlay-protocol';
 import { episodeKey } from './store';
 
@@ -39,6 +40,10 @@ export interface EpisodeFollower {
    */
   start(): Promise<void>;
   tick(): Promise<void>;
+  /** The episode of the cues being shown, if known. */
+  readonly episodeKey: string | undefined;
+  /** A line was edited and saved (B-06): keep it in the cues drawn again later (a swapped video element, a retry). */
+  edited(edit: CueEdit): void;
 }
 
 function keyOf(url: string): string | undefined {
@@ -106,6 +111,15 @@ export function createEpisodeFollower(deps: FollowDeps): EpisodeFollower {
       cues = { ...found, episodeKey: key };
       retries = 0;
       draw(cues);
+    },
+
+    get episodeKey() {
+      return cues?.episodeKey ?? pageKey;
+    },
+
+    edited(edit) {
+      const next = cues && applyCueEdit(cues.cues, edit);
+      if (next) cues = { ...cues!, cues: next };
     },
 
     async tick() {

@@ -176,6 +176,29 @@ describe('popup with a saved episode', () => {
     expect(h.sent.at(-1)).toEqual({ to: 'bg', type: 'job-start', tabId: TAB.id, url: TAB.url, mode: 'rescan' });
   });
 
+  it('asks before a rescan drops lines the user edited', async () => {
+    const h = harness();
+    const ep = saved(true);
+    ep.cues = [...ep.cues, { start: 2, end: 3, source: '走', text: 'Đi thôi', edited: true }];
+    await h.deps.store.putEpisode(ep);
+    await mount(h);
+    const before = h.sent.length;
+    $<HTMLButtonElement>('#rescan').click();
+    await flush();
+    expect(h.sent.length).toBe(before);
+    expect($('#rescan-ask').hidden).toBe(false);
+    expect($('#rescan-warning').textContent).toBe('rescanEditedWarning');
+    $<HTMLButtonElement>('#rescan-cancel').click();
+    await flush();
+    expect($('#rescan-ask').hidden).toBe(true);
+    expect(h.sent.length).toBe(before);
+    $<HTMLButtonElement>('#rescan').click();
+    $<HTMLButtonElement>('#rescan-confirm').click();
+    await flush();
+    expect($('#rescan-ask').hidden).toBe(true);
+    expect(h.sent.at(-1)).toEqual({ to: 'bg', type: 'job-start', tabId: TAB.id, url: TAB.url, mode: 'rescan' });
+  });
+
   it('goes back to Scan and translate when the saved episode is deleted', async () => {
     const h = harness();
     await h.deps.store.putEpisode(saved(true));

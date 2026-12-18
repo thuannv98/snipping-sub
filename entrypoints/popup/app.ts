@@ -8,6 +8,7 @@
 // popup only ever learns whether a key exists.
 
 import { autoshowOrigin, type Autoshow } from '../../lib/autoshow';
+import { editedCount } from '../../lib/cue-edit';
 import { t, type MessageKey } from '../../lib/i18n';
 import type { JobRequest, StartMode } from '../../lib/job-protocol';
 import { keyTestMessageKey, type KeyTestOutcome } from '../../lib/key-test';
@@ -92,6 +93,16 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
   const redoRow = el('div', { id: 'redo', class: 'row', hidden: '' }, redoBtns.retranslate, redoBtns.rescan);
   const autoshowBtn = el('button', { id: 'autoshow-on', hidden: '' }, t('autoshowOffer'));
   const autoshowStatus = el('p', { id: 'autoshow-status', class: 'status', 'aria-live': 'polite' });
+  // Asked before a rescan drops lines the user edited on the overlay (B-06).
+  const rescanWarnText = el('p', { id: 'rescan-warning' });
+  const rescanConfirmBtn = el('button', { id: 'rescan-confirm' }, t('rescanConfirm'));
+  const rescanCancelBtn = el('button', { id: 'rescan-cancel' }, t('rescanCancel'));
+  const rescanAsk = el(
+    'div',
+    { id: 'rescan-ask', class: 'error', role: 'alert', hidden: '' },
+    rescanWarnText,
+    el('div', { class: 'row' }, rescanConfirmBtn, rescanCancelBtn),
+  );
 
   // ---------- Settings ----------
 
@@ -179,6 +190,7 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
     redoRow,
     autoshowBtn,
     autoshowStatus,
+    rescanAsk,
     settings,
     diag,
   );
@@ -193,6 +205,8 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
     tabKey = undefined;
   }
   let saved: SavedState = 'none';
+  /** Lines of the tab's episode the user edited by hand. */
+  let edited = 0;
   let lastState: JobState | undefined;
   let view: PopupView = popupView(undefined, tab);
   let errorActionKind: ErrorAction | undefined;
@@ -202,7 +216,9 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
 
   /** Re-reads what is saved for the tab's video. A run that ends changes it, so this follows every broadcast. */
   async function refreshSaved(): Promise<void> {
-    saved = tabKey ? savedState(await store.getEpisode(tabKey).catch(() => undefined)) : 'none';
+    const episode = tabKey ? await store.getEpisode(tabKey).catch(() => undefined) : undefined;
+    saved = savedState(episode);
+    edited = editedCount(episode?.cues);
   }
 
   function render(state: JobState | undefined): void {
@@ -210,6 +226,7 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
     view = popupView(state, tab, saved);
     redoRow.hidden = !view.redo.length;
     for (const [kind, btn] of Object.entries(redoBtns)) btn.hidden = !view.redo.includes(kind as RedoAction);
+    if (!view.redo.includes('rescan')) rescanAsk.hidden = true;
     mainBtn.textContent = t(view.button.label);
     mainBtn.disabled = !view.button.enabled;
     if (view.progress) {
@@ -268,7 +285,17 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
   }
 
   redoBtns.retranslate.addEventListener('click', () => start('retranslate'));
-  redoBtns.rescan.addEventListener('click', () => start('rescan'));
+  redoBtns.rescan.addEventListener('click', () => {
+    if (!edited) return start('rescan');
+    rescanWarnText.textContent = t('rescanEditedWarning', String(edited));
+    rescanAsk.hidden = false;
+  });
+  // The confirming click is itself a user gesture, so the scan still gets its tab capture grant.
+  rescanConfirmBtn.addEventListener('click', () => {
+    rescanAsk.hidden = true;
+    start('rescan');
+  });
+  rescanCancelBtn.addEventListener('click', () => (rescanAsk.hidden = true));
 
   // The popup closes as soon as the user clicks the page, so the pick usually outlives it; that is fine.
   repickBtn.addEventListener('click', () => void pick());

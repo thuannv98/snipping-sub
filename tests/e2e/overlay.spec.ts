@@ -1,7 +1,13 @@
 import { expect, test, type Page } from '@playwright/test';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { fileURLToPath } from 'node:url';
+import { createEditSaver } from '../../lib/cue-edit';
+import { createJob } from '../../lib/job';
 import type { OverlayCuesMsg, OverlayMsg, OverlayReply } from '../../lib/overlay-protocol';
-import type { Cue, RegionFrac } from '../../lib/types';
+import { createStore, episodeKey, MemoryStorage } from '../../lib/store';
+import { translateCues } from '../../lib/translate';
+import type { Cue, Episode, JobState, RegionFrac } from '../../lib/types';
 import { startServer, type MockServer } from './helpers';
 
 /**
@@ -127,9 +133,16 @@ async function openWithOverlay(page: Page, server: MockServer, noFrameCallback =
     w.chrome = {
       runtime: {
         id: 'test-extension',
-        // The service worker's answer to overlay-lookup: tests set `__saved` (URL -> cues message).
-        sendMessage: async (m: { type?: string; url?: string }) =>
-          m.type === 'overlay-lookup' ? (w.__saved?.[m.url!] ?? null) : undefined,
+        // The service worker's answer to overlay-lookup: tests set `__saved` (URL -> cues message). Edits are
+        // recorded in `__edits` and answered with `__editReply` (default: saved).
+        sendMessage: async (m: { type?: string; url?: string }) => {
+          if (m.type === 'overlay-lookup') return w.__saved?.[m.url!] ?? null;
+          if (m.type === 'overlay-edit') {
+            (w.__edits ??= []).push(m);
+            return w.__editReply ?? { ok: true };
+          }
+          return undefined;
+        },
         onMessage: {
           addListener: (fn: any) => listeners.push(fn),
           removeListener: (fn: any) => listeners.splice(listeners.indexOf(fn), 1),
@@ -438,5 +451,287 @@ test.describe('translation overlay without requestVideoFrameCallback', () => {
     expect(await send(page, { type: 'overlay-remove' })).toEqual({ ok: true });
     await page.waitForTimeout(100);
     expect(await page.evaluate(() => (window as any).__leaks())).toEqual(before);
+  });
+});
+
+/** The edit field inside the overlay, as the test sees it. */
+function editor(page: Page) {
+  return page.evaluate(() => {
+    const host = document.querySelector('[data-hardsub-overlay]') as HTMLElement | null;
+    const input = host?.shadowRoot?.querySelector('input.edit') as HTMLInputElement | null;
+    return input ? { value: input.value, focused: host!.shadowRoot!.activeElement === input } : null;
+  });
+}
+
+function paused(page: Page): Promise<boolean> {
+  return page.evaluate(() => (document.getElementById('v') as HTMLVideoElement).paused);
+}
+
+function edits(page: Page): Promise<Array<{ type: string; url: string; episodeKey?: string; edit: unknown }>> {
+  return page.evaluate(() => (window as any).__edits ?? []);
+}
+
+/** Records the keys page scripts see (listeners on window and document, both phases), like a site's shortcuts. */
+function watchPageKeys(page: Page): Promise<void> {
+  return page.evaluate(() => {
+    const w = window as any;
+    w.__pageKeys = [];
+    const rec = (e: KeyboardEvent) => w.__pageKeys.push(`${e.type}:${e.key}`);
+    for (const type of ['keydown', 'keyup', 'keypress']) {
+      document.addEventListener(type, rec as EventListener);
+      window.addEventListener(type, rec as EventListener);
+    }
+  });
+}
+
+/** Replaces the text of the open edit field the way a user would: select all, then type. */
+async function retype(page: Page, text: string): Promise<void> {
+  await page.keyboard.press('ControlOrMeta+KeyA');
+  await page.keyboard.type(text);
+}
+
+/**
+ * Fake OpenAI-style provider: answers every numbered line `N. <source>` with `N. mới N`, streamed. Records the user
+ * message of each request.
+ */
+async function startFakeProvider(): Promise<{ baseUrl: string; asked: string[]; close: () => Promise<void> }> {
+  const asked: string[] = [];
+  const srv = http.createServer((req, res) => {
+    let raw = '';
+    req.on('data', (c) => (raw += c));
+    req.on('end', () => {
+      const user: string = JSON.parse(raw).messages[1].content;
+      asked.push(user);
+      const lines = [...user.matchAll(/^(\d+)\. /gm)].map((m) => `${m[1]}. mới ${m[1]}`).join('\n');
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: lines } }] })}\n\n`);
+      res.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'stop' }] })}\n\n`);
+      res.end('data: [DONE]\n\n');
+    });
+  });
+  await new Promise<void>((ok) => srv.listen(0, '127.0.0.1', ok));
+  return {
+    baseUrl: `http://127.0.0.1:${(srv.address() as AddressInfo).port}/v1`,
+    asked,
+    close: () => new Promise<void>((ok) => srv.close(() => ok())),
+  };
+}
+
+test.describe('editing a translated line (B-06)', () => {
+  let server: MockServer;
+  test.beforeAll(async () => {
+    server = await startServer(PAGE);
+  });
+  test.afterAll(async () => {
+    await server.close();
+  });
+
+  test.beforeEach(async ({ page }) => {
+    await openWithOverlay(page, server);
+  });
+
+  test('E opens the line on screen, Enter saves it, and seeking away and back shows the edit', async ({ page }) => {
+    const key = episodeKey(server.url);
+    expect(await send(page, { ...cuesMsg(), episodeKey: key })).toEqual({ ok: true });
+    await play(page, 4.6);
+    await expect.poll(() => shown(page)).toBe('line 2');
+    await watchPageKeys(page);
+
+    await page.keyboard.press('e');
+    expect(await editor(page)).toEqual({ value: 'line 2', focused: true });
+    expect(await paused(page)).toBe(true);
+    await retype(page, 'Đã sửa dòng hai');
+    expect((await editor(page))?.value).toBe('Đã sửa dòng hai');
+    await page.keyboard.press('Enter');
+
+    expect(await editor(page)).toBeNull();
+    expect(await shown(page)).toBe('Đã sửa dòng hai');
+    expect(await paused(page)).toBe(false); // it was playing, so it plays again
+    expect(await edits(page)).toEqual([
+      {
+        to: 'bg',
+        type: 'overlay-edit',
+        url: server.url,
+        episodeKey: key,
+        edit: { start: 4.5, end: 5.7, source: 'source 2', text: 'Đã sửa dòng hai' },
+      },
+    ]);
+    // No key typed into the field, nor the E that opened it, reached the page's own key handlers.
+    expect(await page.evaluate(() => (window as any).__pageKeys)).toEqual([]);
+
+    await seekPaused(page, 10.6);
+    await expect.poll(() => shown(page)).toBe('line 5');
+    await seekPaused(page, 4.6);
+    await expect.poll(() => shown(page)).toBe('Đã sửa dòng hai');
+  });
+
+  test('Esc saves nothing and playback resumes', async ({ page }) => {
+    expect(await send(page, cuesMsg())).toEqual({ ok: true });
+    await play(page, 6.6);
+    await expect.poll(() => shown(page)).toBe('line 3');
+    await page.keyboard.press('e');
+    expect(await paused(page)).toBe(true);
+    await retype(page, 'không lưu');
+    await page.keyboard.press('Escape');
+    expect(await editor(page)).toBeNull();
+    expect(await paused(page)).toBe(false);
+    expect(await edits(page)).toEqual([]);
+    await seekPaused(page, 6.6);
+    await expect.poll(() => shown(page)).toBe('line 3');
+    // Enter without a change, and an emptied line, save nothing either.
+    await page.keyboard.press('e');
+    await page.keyboard.press('Enter');
+    await page.keyboard.press('e');
+    await retype(page, ' ');
+    await page.keyboard.press('Enter');
+    expect(await edits(page)).toEqual([]);
+    expect(await shown(page)).toBe('line 3');
+  });
+
+  test('typing E in a field of the page does not open the editor', async ({ page }) => {
+    expect(await send(page, cuesMsg())).toEqual({ ok: true });
+    await play(page, 4.6);
+    await expect.poll(() => shown(page)).toBe('line 2');
+    await page.evaluate(() => {
+      const shadowHost = document.createElement('div');
+      shadowHost.attachShadow({ mode: 'open' }).innerHTML = '<input id=inner>';
+      document.body.insertAdjacentHTML(
+        'afterbegin',
+        '<input id=search><textarea id=comment></textarea><div id=rich contenteditable></div>',
+      );
+      document.body.prepend(shadowHost);
+    });
+    for (const sel of ['#search', '#comment', '#rich', '#inner']) {
+      await page.locator(sel).click();
+      await page.keyboard.type('Ee');
+      expect(await editor(page), sel).toBeNull();
+      expect(await paused(page), sel).toBe(false);
+    }
+    expect(await page.locator('#search').inputValue()).toBe('Ee');
+    expect(await page.locator('#comment').inputValue()).toBe('Ee');
+    expect(await page.locator('#rich').textContent()).toBe('Ee');
+    expect(await page.locator('#inner').inputValue()).toBe('Ee');
+    // Modified E is not the shortcut either.
+    await page.locator('#search').blur();
+    await page.keyboard.press('Shift+KeyE');
+    await page.keyboard.press('ControlOrMeta+KeyE');
+    expect(await editor(page)).toBeNull();
+  });
+
+  test('a click on the line opens it; Enter inside an input method composition does not save', async ({ page }) => {
+    expect(await send(page, cuesMsg())).toEqual({ ok: true });
+    await seekPaused(page, 0.6);
+    await expect.poll(() => shown(page)).toBe('line 0');
+    await page.locator('[data-hardsub-overlay] .box').click();
+    expect(await editor(page)).toEqual({ value: 'line 0', focused: true });
+    await retype(page, 'Dòng đầu tiên');
+    // What a Vietnamese or Chinese input method sends when Enter commits the composed word.
+    const stillOpen = await page.evaluate(() => {
+      const host = document.querySelector('[data-hardsub-overlay]') as HTMLElement;
+      const input = host.shadowRoot!.querySelector('input.edit')!;
+      const opts = { key: 'Enter', code: 'Enter', bubbles: true, composed: true, cancelable: true };
+      input.dispatchEvent(new KeyboardEvent('keydown', { ...opts, isComposing: true }));
+      input.dispatchEvent(new KeyboardEvent('keydown', { ...opts, keyCode: 229 } as KeyboardEventInit));
+      return !!host.shadowRoot!.querySelector('input.edit');
+    });
+    expect(stillOpen).toBe(true);
+    expect(await edits(page)).toEqual([]);
+    await page.keyboard.press('Enter');
+    expect(await shown(page)).toBe('Dòng đầu tiên');
+    expect(await edits(page)).toHaveLength(1);
+    expect(await paused(page)).toBe(true); // it was paused before, so it stays paused
+  });
+
+  test('a save the service worker refuses goes back to the old text', async ({ page }) => {
+    await page.evaluate(() => ((window as any).__editReply = { ok: false, reason: 'no-episode' }));
+    expect(await send(page, cuesMsg())).toEqual({ ok: true });
+    await seekPaused(page, 0.6);
+    await expect.poll(() => shown(page)).toBe('line 0');
+    await page.keyboard.press('e');
+    await retype(page, 'không lưu được');
+    await page.keyboard.press('Enter');
+    await expect.poll(() => shown(page)).toBe('line 0');
+    expect(await edits(page)).toHaveLength(1);
+  });
+
+  test('the edit is kept in the store and survives Retranslate; other lines change', async ({ page }) => {
+    const provider = await startFakeProvider();
+    try {
+      const store = createStore(new MemoryStorage());
+      const key = episodeKey(server.url);
+      const episode: Episode = {
+        key,
+        url: server.url,
+        site: new URL(server.url).origin,
+        scannedAt: 1,
+        videoSeconds: 40,
+        scanRate: 8,
+        holes: [],
+        cues: CUES,
+        translation: { provider: 'openai-compatible', model: 'fake', at: 1, complete: true },
+      };
+      await store.putEpisode(episode);
+      await store.putRegion(server.url, REGION);
+      await store.putSettings({
+        provider: 'openai-compatible',
+        model: 'fake',
+        baseUrl: provider.baseUrl,
+        cueLeadSeconds: 0,
+      });
+      await store.putKey('openai-compatible', 'sk-fake');
+      const fromStore = async (): Promise<OverlayCuesMsg> => ({
+        ...cuesMsg(0, (await store.getEpisode(key))!.cues),
+        episodeKey: key,
+      });
+
+      // Edit line 2 on the page; the service worker's part (lib/cue-edit.ts) saves it.
+      expect(await send(page, await fromStore())).toEqual({ ok: true });
+      await seekPaused(page, 4.6);
+      await page.keyboard.press('e');
+      await retype(page, 'Câu đã sửa');
+      await page.keyboard.press('Enter');
+      const [msg] = await edits(page);
+      const saveEdit = createEditSaver(store);
+      const m = msg as unknown as { episodeKey: string; edit: Parameters<typeof saveEdit>[1] };
+      expect(await saveEdit(m.episodeKey, m.edit)).toEqual({ ok: true });
+
+      // Reload the page and the cues from the store: the edit is there.
+      await openWithOverlay(page, server);
+      expect(await send(page, await fromStore())).toEqual({ ok: true });
+      await seekPaused(page, 4.6);
+      await expect.poll(() => shown(page)).toBe('Câu đã sửa');
+
+      // Retranslate through the real job and translator against the fake provider.
+      const states: JobState[] = [];
+      const job = createJob({
+        store,
+        session: { load: async () => undefined, save: async () => {} },
+        broadcast: (s) => void states.push(s),
+        scan: async () => {
+          throw new Error('no scan expected');
+        },
+        cleanupScan: async () => {},
+        translate: (cues, settings, options) => translateCues(cues, settings, { ...options, sleep: async () => {} }),
+        showOverlay: async (_tab, msg) => {
+          const reply = await send(page, msg);
+          if (!reply.ok) throw new Error(reply.reason);
+        },
+      });
+      await job.start({ tabId: 1, url: server.url, mode: 'retranslate' });
+      await job.settled();
+      expect(states.at(-1)?.phase).toBe('ready');
+      expect(provider.asked.length).toBeGreaterThan(0);
+      expect(provider.asked.join('\n')).not.toMatch(/^3\. /m); // the edited line (number 3) was not sent
+
+      const saved = (await store.getEpisode(key))!;
+      expect(saved.cues[2]).toMatchObject({ text: 'Câu đã sửa', edited: true });
+      expect(saved.cues.filter((c, i) => i !== 2).every((c) => /^mới \d+$/.test(c.text ?? ''))).toBe(true);
+      await seekPaused(page, 4.6);
+      await expect.poll(() => shown(page)).toBe('Câu đã sửa');
+      await seekPaused(page, 6.6);
+      await expect.poll(() => shown(page)).toBe('mới 4');
+    } finally {
+      await provider.close();
+    }
   });
 });

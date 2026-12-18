@@ -94,7 +94,7 @@ export interface TranslateOptions {
   batchSize?: number;
   /**
    * Keep the `text` the input cues already have and translate only the cues without one (to finish an earlier run).
-   * Default false: every cue is translated again.
+   * Default false: every cue is translated again, except lines the user edited (see `keepsText`).
    */
   keepTranslated?: boolean;
   /** Cues of the previous batch sent as context with the next one. Default 5. */
@@ -165,6 +165,11 @@ function isTransient(f: TranslateFailure): boolean {
   return f.code === 'network' || f.code === 'server';
 }
 
+/** Whether a cue keeps its current `text` instead of being sent: always for a line the user edited (B-06). Pure. */
+export function keepsText(cue: Cue, keepTranslated = false): boolean {
+  return cue.text !== undefined && (keepTranslated || !!cue.edited);
+}
+
 export async function translateCues(
   input: readonly Cue[],
   settings: Settings,
@@ -176,9 +181,9 @@ export async function translateCues(
   const sleep = options.sleep ?? defaultSleep;
   const { signal } = options;
 
-  const cues: Cue[] = options.keepTranslated
-    ? input.map((c) => ({ ...c }))
-    : input.map(({ text: _old, ...rest }) => ({ ...rest }));
+  const cues: Cue[] = input.map(({ text, ...rest }, i) =>
+    keepsText(input[i]!, options.keepTranslated) ? { ...rest, text } : rest,
+  );
   const reasons = new Map<number, LineErrorReason>();
   const result: TranslateResult = { cues, errors: [], calls: 0, diag: '' };
   /** Replies that stopped short, for the diagnostic line. */
@@ -291,10 +296,8 @@ export async function translateCues(
       for (let s = from; s <= to; s += size) await batch(s, Math.min(to + 1, s + size), depth - 1);
   }
 
-  // What to translate: every cue, or with keepTranslated only the runs of cues that have no text yet.
-  const todo = options.keepTranslated
-    ? runs(range(0, cues.length - 1).filter((i) => cues[i]!.text === undefined))
-    : [[0, cues.length - 1] as [number, number]];
+  // What to translate: the runs of cues left without text above (every cue, unless kept).
+  const todo = runs(range(0, cues.length - 1).filter((i) => cues[i]!.text === undefined));
   const pieces: Array<[number, number]> = [];
   for (const [from, to] of todo)
     for (let s = from; s <= to; s += batchSize) pieces.push([s, Math.min(to + 1, s + batchSize)]);
