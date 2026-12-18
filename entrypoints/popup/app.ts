@@ -152,6 +152,7 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
     step: '10',
     placeholder: String(DEFAULT_BATCH_SIZE),
   });
+  const castInput = el('input', { id: 'cast', type: 'checkbox' });
   const repickBtn = el('button', { id: 'repick' }, t('actionRepickRegion'));
   const shortcutHint = el('p', { id: 'shortcut', class: 'status' });
   const regionStatus = el('p', { id: 'region-status', class: 'status' });
@@ -171,6 +172,8 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
     el('label', {}, t('settingsScanRate'), rateSel),
     el('label', {}, t('settingsBatchSize'), batchInput),
     el('p', { class: 'status' }, t('settingsBatchSizeHint', String(DEFAULT_BATCH_SIZE))),
+    el('label', { class: 'check' }, castInput, t('settingsCast')),
+    el('p', { class: 'status' }, t('settingsCastHint')),
     el('div', { class: 'field' }, el('span', {}, t('settingsRegion')), repickBtn, shortcutHint, regionStatus),
     el('h2', {}, t('episodesTitle')),
     episodesList,
@@ -483,6 +486,8 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
     batchInput.value = kept === undefined ? '' : String(kept);
   });
 
+  castInput.addEventListener('change', () => void store.putCastEnabled(castInput.checked));
+
   async function renderEpisodes(): Promise<void> {
     const episodes = await store.listEpisodes();
     if (!episodes.length) {
@@ -626,6 +631,7 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
     renderEpisodes(),
     renderAutoshow(),
     store.getBatchSize().then((n) => void (batchInput.value = n === undefined ? '' : String(n))),
+    store.getCastEnabled().then((on) => void (castInput.checked = on)),
     deps.controlScans ? renderControl() : undefined,
   ]);
   if (reply?.ok) render(reply.data);

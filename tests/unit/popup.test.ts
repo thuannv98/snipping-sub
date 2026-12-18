@@ -415,6 +415,19 @@ describe('popup settings', () => {
     await vi.waitFor(async () => expect(await h.deps.store.getBatchSize()).toBeUndefined());
   });
 
+  it('turns the character table (B-05) off and on, on by default', async () => {
+    const h = harness();
+    await mount(h);
+    const box = $<HTMLInputElement>('#cast');
+    expect(box.checked).toBe(true);
+    box.checked = false;
+    box.dispatchEvent(new Event('change'));
+    await vi.waitFor(async () => expect(await h.deps.store.getCastEnabled()).toBe(false));
+    box.checked = true;
+    box.dispatchEvent(new Event('change'));
+    await vi.waitFor(async () => expect(await h.deps.store.getCastEnabled()).toBe(true));
+  });
+
   it('re-picks the region and shows the shortcut', async () => {
     const h = harness();
     await mount(h);

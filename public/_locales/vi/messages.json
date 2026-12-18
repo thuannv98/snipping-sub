@@ -295,6 +295,14 @@
     "message": "Mặc định $1. Giảm xuống nếu nhà cung cấp hay trả thiếu câu hoặc ngắt giữa chừng.",
     "description": "Hint under the batch size field. $1 is the default."
   },
+  "settingsCast": {
+    "message": "Lập bảng nhân vật trước khi dịch (nâng cao, thử nghiệm)",
+    "description": "Checkbox in advanced settings: before translating, ask the model for a table of the characters and how they address each other, and send it with every batch (B-05)."
+  },
+  "settingsCastHint": {
+    "message": "Thêm một lần gọi để mô hình đoán ai là ai, giúp xưng hô đúng vai. Dịch tiếp dùng lại bảng cũ, Dịch lại lập bảng mới.",
+    "description": "Hint under the character table checkbox."
+  },
   "settingsScanRate": {
     "message": "Tốc độ quét",
     "description": "Label of the scan rate choice."

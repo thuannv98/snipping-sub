@@ -8,6 +8,7 @@
 //   settings.v1            Settings
 //   apiKey:<provider>      string
 //   translate.batchSize    number (advanced; absent means DEFAULT_BATCH_SIZE in lib/translate.ts)
+//   translate.cast         false when the character table (B-05) is turned off (advanced; absent means on)
 //
 // One item per episode (rather than one big array) keeps each write small and lets the service worker and the
 // popup write different episodes at the same time without one overwriting the other. There is no separate index:
@@ -50,6 +51,7 @@ const SETTINGS_ITEM = 'settings.v1';
 const KEY_PREFIX = 'apiKey:';
 // Kept outside Settings: lib/types.ts is the shared data contract and stays unchanged in M2.
 const BATCH_SIZE_ITEM = 'translate.batchSize';
+const CAST_ITEM = 'translate.cast';
 
 /** Bounds of the advanced batch size setting (lines per translation call). */
 export const BATCH_SIZE_MIN = 10;
@@ -111,6 +113,10 @@ export interface Store {
    * value that is not a finite number goes back to the default (returns undefined).
    */
   putBatchSize(size: number | undefined): Promise<number | undefined>;
+
+  /** Whether to generate and send a character table before translating (B-05). Default true. */
+  getCastEnabled(): Promise<boolean>;
+  putCastEnabled(on: boolean): Promise<void>;
 
   getKey(provider: Provider): Promise<string | undefined>;
   /** Stores the trimmed key; an empty key removes it. */
@@ -189,6 +195,15 @@ export function createStore(area: StorageArea, maxEpisodes = MAX_EPISODES): Stor
       const n = clampBatchSize(size);
       await area.set({ [BATCH_SIZE_ITEM]: n });
       return n;
+    },
+
+    async getCastEnabled() {
+      return (await area.get(CAST_ITEM))[CAST_ITEM] !== false;
+    },
+
+    async putCastEnabled(on) {
+      if (on) await area.remove(CAST_ITEM);
+      else await area.set({ [CAST_ITEM]: false });
     },
 
     async getKey(provider) {

@@ -14,6 +14,13 @@
 // the server is evidently down. Any other HTTP error (bad key, quota, unknown model) stops the run at once. A stopped
 // run still returns the cues translated so far, so finishing it later sends only the lines without text.
 //
+// Character table (B-05, `useCast`): before the first batch, one call sends every source line of the episode and asks
+// for the characters and their Vietnamese forms of address (lib/cast.ts). The table goes in front of every call of the
+// run: batches, halves, the final round and the repair round. A table saved by an earlier run (`savedCast`) is reused
+// without a call. The cast call is retried once only (CAST_RETRY_DELAYS_MS): the table is optional, and the full
+// ladder would hold back every batch for close to a minute. A cast call that fails, or a reply that is not a usable
+// table, is noted in the diagnostic line and the run translates without one; it never fails the run.
+//
 // Every HTTP call's outcome (the provider's finish reason, a broken stream, an HTTP status or a network error) goes
 // into the diagnostic line.
 //
@@ -35,7 +42,8 @@ import {
   type ProviderId,
   type RepairLine,
 } from './llm';
-import type { Cue, Settings } from './types';
+import { buildCastMessage, CAST_MAX_TOKENS, CAST_SYSTEM, parseCast, withCast } from './cast';
+import type { Cast, Cue, Settings } from './types';
 
 export type SettingsProvider = Settings['provider'];
 
@@ -83,6 +91,8 @@ export interface TranslateResult {
   failure?: TranslateFailure;
   /** HTTP calls made, retries included. */
   calls: number;
+  /** The character table the run sent with its batches (generated or reused), if any (B-05). */
+  cast?: Cast;
   /** One English line for the developer: calls, replies cut short and why, lines left without text (rule 6). */
   diag: string;
 }
@@ -112,6 +122,12 @@ export interface TranslateOptions {
   onWait?: (wait: RetryWait | null) => void;
   /** Pause between calls. Default: the matching preset's `delayMs` (Gemini free tier rate limit), else 0. */
   callDelayMs?: number;
+  /** Send a character table with every call (B-05). Default false: no table, no cast call. */
+  useCast?: boolean;
+  /** With `useCast`: a table saved by an earlier run of the episode, reused instead of generating one. */
+  savedCast?: Cast;
+  /** With `useCast`: called once, before the first batch, with the table the run will send. */
+  onCast?: (cast: Cast) => void;
   /** Replaces the timer, for tests. */
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
 }
@@ -125,6 +141,8 @@ export const DEFAULT_CONTEXT_SIZE = 5;
 export const DEFAULT_RETRY_DELAYS_MS: readonly number[] = [2000, 6000, 15000, 30000];
 /** How often `onWait` is told the seconds left. */
 const WAIT_TICK_MS = 1000;
+/** Waits before each retry of a failed cast call: one quick retry, since the table is optional (B-05). */
+export const CAST_RETRY_DELAYS_MS: readonly number[] = [2000];
 /** Neighbours on each side of a bad line sent as context in the repair round. */
 const REPAIR_NEIGHBOURS = 2;
 /** Bad lines per repair call. Small, so one reply cut short loses little. */
@@ -207,15 +225,21 @@ export async function translateCues(
   const callDelay = options.callDelayMs ?? preset?.delayMs ?? 0;
   let callsStarted = 0;
 
+  /** The character table sent with every translation call, once known. */
+  let cast: Cast | undefined;
+
   /**
-   * One logical call with retries; returns the reply parsed into number -> text, and why the reply ended (null when
-   * the provider gave no reason or the stream broke). `label` names the call in the diagnostic line.
+   * One logical call with retries (waits from `delays`). Returns the reply and why it ended (`finish` null when the
+   * provider gave no reason or the stream broke). `label` names the call in the diagnostic line.
    */
-  async function call(
+  async function send(
+    system: string,
     user: string,
-    lineCount: number,
+    maxTokens: number,
     label: string,
-  ): Promise<{ map: Map<number, string>; finish: string | null; broken: boolean }> {
+    delays: readonly number[],
+    json = false,
+  ): Promise<{ text: string; finish: string | null; broken: boolean }> {
     if (callsStarted++ && callDelay) await sleep(callDelay, signal);
     for (let attempt = 0; ; attempt++) {
       signal?.throwIfAborted();
@@ -227,26 +251,37 @@ export async function translateCues(
           baseUrl,
           model: settings.model,
           apiKey: apiKey!,
-          system: BATCH_SYSTEM,
+          system,
           user,
-          // Each translated line is about 15 to 25 tokens, plus headroom for models that reason first.
-          maxTokens: lineCount * 40 + 2000,
+          maxTokens,
+          json,
           signal,
         });
         const broken = !!res.broken;
         outcomes.push(`${label} ${broken ? 'stream broke' : (res.finish ?? 'no reason')}`);
-        return { map: parseBatch(res.text), finish: broken ? null : res.finish, broken };
+        return { text: res.text, finish: broken ? null : res.finish, broken };
       } catch (e) {
         if (signal?.aborted) throw signal.reason;
         failure = classifyLlmError(e);
       }
       outcomes.push(`${label} ${failure.status !== undefined ? `HTTP ${failure.status}` : 'network error'}`);
       const transient = isTransient(failure);
-      if (!transient || attempt >= retryDelays.length) throw new Stop(failure, transient);
-      const wait = retryDelays[attempt]!;
+      if (!transient || attempt >= delays.length) throw new Stop(failure, transient);
+      const wait = delays[attempt]!;
       console.warn(`translate: ${failure.message}, retrying in ${wait} ms`);
       await waitForServer(wait);
     }
+  }
+
+  /** A translation call: the cast (if any) in front of `user`, the reply parsed into number -> text. */
+  async function call(
+    user: string,
+    lineCount: number,
+    label: string,
+  ): Promise<{ map: Map<number, string>; finish: string | null; broken: boolean }> {
+    // Each translated line is about 15 to 25 tokens, plus headroom for models that reason first.
+    const res = await send(BATCH_SYSTEM, withCast(cast, user), lineCount * 40 + 2000, label, retryDelays);
+    return { map: parseBatch(res.text), finish: res.finish, broken: res.broken };
   }
 
   /** Sleeps `ms` in steps of WAIT_TICK_MS, telling `onWait` the seconds left before each step. */
@@ -315,8 +350,43 @@ export async function translateCues(
     }
   }
 
+  /** The cast part of the diagnostic line. */
+  let castNote = 'off';
+  /** Gets the character table for the run: reused, generated by one call, or none. Never throws but for an abort. */
+  async function prepareCast(): Promise<void> {
+    if (!options.useCast) return;
+    if (options.savedCast?.members.length) {
+      cast = options.savedCast;
+      castNote = `reused (${countCast(cast)})`;
+    } else {
+      try {
+        const res = await send(
+          CAST_SYSTEM,
+          buildCastMessage(cues.map((c) => c.source)),
+          CAST_MAX_TOKENS,
+          'cast',
+          CAST_RETRY_DELAYS_MS,
+          true,
+        );
+        const parsed = parseCast(res.text);
+        if (typeof parsed === 'string') {
+          castNote = `skipped, reply ${parsed} (ended ${endedHow(res.finish, res.broken)})`;
+          return;
+        }
+        cast = parsed;
+        castNote = `generated (${countCast(cast)})`;
+      } catch (e) {
+        if (signal?.aborted) throw signal.reason;
+        castNote = `skipped, ${e instanceof Stop ? e.failure.message : 'unexpected error'}`;
+        return;
+      }
+    }
+    options.onCast?.(cast);
+  }
+
   const total = pieces.length;
   try {
+    if (total) await prepareCast();
     const failed: Array<[number, number]> = [];
     for (let b = 0; b < total; b++) {
       const [start, end] = pieces[b]!;
@@ -366,10 +436,12 @@ export async function translateCues(
     result.failure = e.failure;
   }
 
+  if (cast) result.cast = cast;
   result.errors = [...reasons].sort(([a], [z]) => a - z).map(([index, reason]) => ({ index, reason }));
   const left = cues.filter((c) => c.text === undefined).length;
   result.diag =
     `translated ${cues.length - left}/${cues.length} lines with ${settings.model} in ${result.calls} calls` +
+    `; cast: ${castNote}` +
     `; replies cut short: ${cuts.length ? cuts.join('; ') : 'none'}` +
     (failedNotes.length ? `; batches failed after retries: ${failedNotes.join('; ')}` : '') +
     `; lines left without text: ${left}` +
@@ -377,6 +449,10 @@ export async function translateCues(
     (result.failure ? `; stopped: ${result.failure.message}` : '') +
     `; call outcomes: ${outcomes.length ? outcomes.join(', ') : 'none'}`;
   return result;
+}
+
+function countCast(cast: Cast): string {
+  return `${cast.members.length} characters, ${cast.address.length} pairs`;
 }
 
 function endedHow(finish: string | null, broken: boolean): string {

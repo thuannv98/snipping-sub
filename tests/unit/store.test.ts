@@ -221,6 +221,21 @@ describe('batch size (advanced)', () => {
   });
 });
 
+describe('character table toggle (B-05, advanced)', () => {
+  it('is on until turned off, stored apart from Settings', async () => {
+    const mem = new MemoryStorage();
+    const store = createStore(mem);
+    expect(await store.getCastEnabled()).toBe(true);
+    await store.putCastEnabled(false);
+    expect(await store.getCastEnabled()).toBe(false);
+    expect(await mem.get('translate.cast')).toEqual({ 'translate.cast': false });
+    expect(await store.getSettings()).toEqual(DEFAULT_SETTINGS);
+    await store.putCastEnabled(true);
+    expect(await store.getCastEnabled()).toBe(true);
+    expect(await mem.get('translate.cast')).toEqual({});
+  });
+});
+
 describe('API keys', () => {
   it('stores keys per provider, trimmed, and removes a key set to empty', async () => {
     const store = createStore(new MemoryStorage());

@@ -9,6 +9,7 @@
 //   scanned cues, incomplete text -> translating
 //   nothing                       -> scanning
 // Mode `retranslate` drops the saved translation and translates the scanned cues again; mode `rescan` scans again.
+// The character table (B-05) is saved with the episode: Continue reuses it, Retranslate and rescan generate a new one.
 // Lines the user edited on the overlay (`Cue.edited`, B-06) keep their text through Continue and Retranslate; only a
 // rescan drops them (the popup asks first).
 // Mode `control` (B-01) runs a control scan instead: 1x, fixed snaps, saved through `deps.saveControlScan` and never
@@ -73,7 +74,10 @@ export interface ScanHooks {
 }
 
 export interface JobDeps {
-  store: Pick<Store, 'getEpisode' | 'putEpisode' | 'getRegion' | 'getSettings' | 'getKey' | 'getBatchSize'>;
+  store: Pick<
+    Store,
+    'getEpisode' | 'putEpisode' | 'getRegion' | 'getSettings' | 'getKey' | 'getBatchSize' | 'getCastEnabled'
+  >;
   /** chrome.storage.session in the extension. */
   session: { load(): Promise<JobStatus | undefined>; save(state: JobStatus): Promise<void> };
   /** Tell open UIs about a new state. Must not throw. */
@@ -137,9 +141,11 @@ export function isFullyTranslated(episode: Episode): boolean {
   return !!episode.translation?.complete && episode.cues.every((c) => c.text !== undefined);
 }
 
-/** The episode with its translation dropped, scanned cues and lines the user edited kept. Pure. */
+/**
+ * The episode with its translation and character table dropped, scanned cues and lines the user edited kept. Pure.
+ */
 export function withoutTranslation(episode: Episode): Episode {
-  const { translation: _t, ...rest } = episode;
+  const { translation: _t, cast: _c, ...rest } = episode;
   return { ...rest, cues: episode.cues.map((c) => (c.edited && c.text !== undefined ? c : stripText(c))) };
 }
 
@@ -286,23 +292,26 @@ export function createJob(deps: JobDeps): Job {
 
   async function translateStep(r: Run, ctx: Ctx, base: Episode): Promise<Episode> {
     const { settings } = ctx;
-    const [apiKey, batchSize] = await Promise.all([
+    const [apiKey, batchSize, useCast] = await Promise.all([
       deps.store.getKey(settings.provider),
       deps.store.getBatchSize().catch(() => undefined),
+      deps.store.getCastEnabled().catch(() => true),
     ]);
     check(r);
     let latest = base;
+    // The table this run sends (B-05); without one, the episode keeps whatever it had.
+    let cast = base.cast;
     let saving: Promise<void> = Promise.resolve();
     const save = (cues: Cue[], complete: boolean): Promise<void> => {
       const translation = { provider: settings.provider, model: settings.model, at: now(), complete };
       const merged = mergeTranslations(base.cues, cues);
-      latest = { ...base, cues: merged, translation };
+      latest = { ...base, cues: merged, translation, ...(cast ? { cast } : {}) };
       saving = saving
         .catch(() => {})
         .then(async () => {
           // A line the user edited while this run was going (saved by the service worker) must survive this write.
           const stored = await deps.store.getEpisode(ctx.key).catch(() => undefined);
-          latest = { ...base, cues: keepEdits(merged, stored?.cues), translation };
+          latest = { ...base, cues: keepEdits(merged, stored?.cues), translation, ...(cast ? { cast } : {}) };
           await deps.store.putEpisode(latest);
         });
       return saving;
@@ -312,6 +321,9 @@ export function createJob(deps: JobDeps): Job {
       apiKey,
       batchSize,
       keepTranslated: true,
+      useCast,
+      savedCast: base.cast,
+      onCast: (c) => void (cast = c),
       signal: r.ctrl.signal,
       onWait: (wait) => waiting(r, wait),
       onProgress: (done, total, cues) => {

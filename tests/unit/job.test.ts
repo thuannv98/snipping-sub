@@ -15,7 +15,7 @@ import type { JobStatus } from '../../lib/job-protocol';
 import type { OverlayCuesMsg } from '../../lib/overlay-protocol';
 import { createStore, MemoryStorage, type Store } from '../../lib/store';
 import type { TranslateErrorCode, TranslateOptions, TranslateResult } from '../../lib/translate';
-import type { Cue, Episode, JobState, RegionFrac, Settings } from '../../lib/types';
+import type { Cast, Cue, Episode, JobState, RegionFrac, Settings } from '../../lib/types';
 
 const URL_A = 'https://www.douyin.com/video/7300000000000000001?x=1';
 const KEY_A = 'douyin:7300000000000000001';
@@ -767,5 +767,84 @@ describe('concurrency and service worker restarts', () => {
     }
     expect(h.cleanups).toEqual([]);
     expect(h.translations).toEqual([]);
+  });
+});
+
+describe('character table (B-05)', () => {
+  const NEW_CAST: Cast = { members: [{ name: '甲', gender: 'male' }], address: [] };
+  const OLD_CAST: Cast = { members: [{ name: '乙' }], address: [] };
+  let seenOptions: TranslateOptions[];
+  beforeEach(() => {
+    seenOptions = [];
+    // Like translateCues: reuses the saved table when on, otherwise generates one; reports it before the first batch.
+    h.translate.impl = async (cues, _s, o) => {
+      seenOptions.push(o);
+      const cast = o.useCast ? (o.savedCast ?? NEW_CAST) : undefined;
+      if (cast) o.onCast?.(cast);
+      const out = translated(cues);
+      o.onProgress?.(1, 1, out);
+      return { cues: out, errors: [], diag: '', calls: 1, ...(cast ? { cast } : {}) };
+    };
+  });
+
+  it('is on by default and saved on the episode after a fresh scan', async () => {
+    await h.job.start({ tabId: TAB, url: URL_A });
+    await h.job.settled();
+    expect(seenOptions[0]).toMatchObject({ useCast: true, savedCast: undefined });
+    expect((await h.store.getEpisode(KEY_A))!.cast).toEqual(NEW_CAST);
+  });
+
+  it('Continue reuses the saved table', async () => {
+    await h.store.putEpisode(
+      episode({ cast: OLD_CAST, translation: { provider: 'gemini', model: 'm', at: 1, complete: false } }),
+    );
+    await h.job.start({ tabId: TAB, url: URL_A });
+    await h.job.settled();
+    expect(seenOptions[0]).toMatchObject({ useCast: true, savedCast: OLD_CAST });
+    expect((await h.store.getEpisode(KEY_A))!.cast).toEqual(OLD_CAST);
+  });
+
+  it('Retranslate drops the saved table and makes a new one', async () => {
+    await h.store.putEpisode(
+      episode({
+        cues: translated(SCANNED),
+        cast: OLD_CAST,
+        translation: { provider: 'gemini', model: 'm', at: 1, complete: true },
+      }),
+    );
+    await h.job.start({ tabId: TAB, url: URL_A, mode: 'retranslate' });
+    await h.job.settled();
+    expect(seenOptions[0]!.savedCast).toBeUndefined();
+    expect((await h.store.getEpisode(KEY_A))!.cast).toEqual(NEW_CAST);
+  });
+
+  it('turned off: no table asked for; Retranslate saves none, Continue keeps the old one untouched', async () => {
+    await h.store.putCastEnabled(false);
+    await h.store.putEpisode(
+      episode({ cast: OLD_CAST, translation: { provider: 'gemini', model: 'm', at: 1, complete: false } }),
+    );
+    await h.job.start({ tabId: TAB, url: URL_A });
+    await h.job.settled();
+    expect(seenOptions[0]!.useCast).toBe(false);
+    expect((await h.store.getEpisode(KEY_A))!.cast).toEqual(OLD_CAST);
+
+    await h.job.start({ tabId: TAB, url: URL_A, mode: 'retranslate' });
+    await h.job.settled();
+    expect(seenOptions[1]!.useCast).toBe(false);
+    expect((await h.store.getEpisode(KEY_A))!.cast).toBeUndefined();
+  });
+
+  it('a run whose cast call failed saves no table and still ends ready', async () => {
+    h.translate.impl = async (cues, _s, o) => {
+      const out = translated(cues);
+      o.onProgress?.(1, 1, out);
+      return { cues: out, errors: [], diag: 'cast: skipped, Server error (HTTP 503)', calls: 3 };
+    };
+    await h.job.start({ tabId: TAB, url: URL_A });
+    await h.job.settled();
+    expect(await h.job.get()).toMatchObject({ phase: 'ready' });
+    const ep = (await h.store.getEpisode(KEY_A))!;
+    expect(ep.cast).toBeUndefined();
+    expect(ep.translation).toMatchObject({ complete: true });
   });
 });

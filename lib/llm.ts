@@ -70,6 +70,11 @@ export type LlmRequest = {
   system: string;
   user: string;
   maxTokens: number;
+  /**
+   * Ask for a JSON reply. Only Gemini gets a JSON mode (responseMimeType); Anthropic has none, and many
+   * OpenAI-compatible servers reject `response_format`, so there the prompt alone asks for JSON.
+   */
+  json?: boolean;
   /** Extra parameters merged into the request body, e.g. {"reasoning_effort":"low"} for reasoning models. */
   extra?: Record<string, unknown>;
   signal?: AbortSignal;
@@ -133,7 +138,11 @@ function buildFetch(req: LlmRequest): { url: string; init: RequestInit } {
           {
             systemInstruction: { parts: [{ text: req.system }] },
             contents: [{ role: 'user', parts: [{ text: req.user }] }],
-            generationConfig: { temperature: 0.3, maxOutputTokens: req.maxTokens },
+            generationConfig: {
+              temperature: 0.3,
+              maxOutputTokens: req.maxTokens,
+              ...(req.json ? { responseMimeType: 'application/json' } : {}),
+            },
           },
         ),
       };

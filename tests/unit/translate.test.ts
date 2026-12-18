@@ -13,7 +13,7 @@ import {
   translateCues,
   type TranslateOptions,
 } from '../../lib/translate';
-import type { Cue, Settings } from '../../lib/types';
+import type { Cast, Cue, Settings } from '../../lib/types';
 
 const KEY = 'sk-test-SECRET-1234567890';
 
@@ -609,5 +609,167 @@ describe('provider mapping', () => {
     expect(seen[0]!.url).toMatch(path);
     expect(seen[0]!.headers[header]).toBe(value);
     expect(r.cues.map((c) => c.text)).toEqual(['V1', 'V2', 'V3']);
+  });
+});
+
+describe('character table (B-05)', () => {
+  const TABLE = {
+    characters: [
+      { name: '甲', gender: 'male', role: 'father' },
+      { name: '乙', gender: 'female', role: 'daughter' },
+    ],
+    address: [{ from: '乙', to: '甲', relation: 'father', self: 'con', other: 'cha' }],
+  };
+  const isCastCall = (s: Seen) => s.user.startsWith('SUBTITLES OF THE EPISODE');
+  const castReply = (s: Seen) => (isCastCall(s) ? { lines: JSON.stringify(TABLE) } : translateAll(s.user));
+  const BLOCK = '- 乙 -> 甲 (father): con / cha';
+
+  it.each(['gemini', 'anthropic', 'openai-compatible'] as const)(
+    '%s: one cast call first, then the table in front of every batch, half, final round and repair',
+    async (provider) => {
+      let busy = 0;
+      reply = (s, n) => {
+        if (isCastCall(s)) return castReply(s);
+        const first = asked(s.user)[0];
+        // Batch 1-4 is cut short (lines 3 and 4 come again as a half); batch 5-8 fails until the final round;
+        // line 10 comes back in Chinese, so it goes to the repair round.
+        if (n === 1)
+          return { ...translateAll(s.user, (k) => k > 2), finish: provider === 'gemini' ? 'MAX_TOKENS' : 'length' };
+        if (first === 5 && busy++ < 5) return { status: 503, body: '' };
+        const out = translateAll(s.user);
+        return asked(s.user).length > 1 ? { lines: out.lines.replace('10. V10', '10. 中文') } : out;
+      };
+      const casts: unknown[] = [];
+      const r = await translateCues(
+        makeCues(10),
+        settings({ provider, model: 'm' }),
+        options({ batchSize: 4, useCast: true, onCast: (c) => void casts.push(c) }),
+      );
+      expect(r.failure).toBeUndefined();
+      expect(r.cues.every((c, k) => c.text === `V${k + 1}`)).toBe(true);
+      expect(seen.filter(isCastCall)).toHaveLength(1);
+      expect(isCastCall(seen[0]!)).toBe(true);
+      // The cast call carries every source line, and nothing else.
+      expect(seen[0]!.user).toBe(
+        `SUBTITLES OF THE EPISODE:\n${makeCues(10)
+          .map((c) => c.source)
+          .join('\n')}`,
+      );
+      const batches = seen.slice(1);
+      expect(batches.length).toBeGreaterThanOrEqual(9);
+      for (const b of batches) {
+        expect(b.user.startsWith('CHARACTERS (')).toBe(true);
+        expect(b.user).toContain(BLOCK);
+      }
+      expect(batches.some((b) => b.user.includes('Some lines need translating again'))).toBe(true);
+      expect(r.cast).toEqual({ members: TABLE.characters, address: TABLE.address });
+      expect(casts).toEqual([r.cast]);
+      expect(r.diag).toContain('cast: generated (2 characters, 1 pairs)');
+      expect(r.diag).toContain('call outcomes: cast ');
+      // Gemini gets its JSON mode on the cast call only.
+      if (provider === 'gemini') {
+        expect(seen[0]!.body.generationConfig.responseMimeType).toBe('application/json');
+        expect(seen[1]!.body.generationConfig.responseMimeType).toBeUndefined();
+      } else expect(JSON.stringify(seen[0]!.body)).not.toMatch(/response_format|responseMimeType/);
+    },
+  );
+
+  it('a failing cast call is retried once, then the run translates without a table', async () => {
+    reply = (s) => (isCastCall(s) ? { status: 503, body: 'busy' } : translateAll(s.user));
+    const r = await translateCues(makeCues(10), settings(), options({ batchSize: 4, useCast: true }));
+    expect(r.failure).toBeUndefined();
+    expect(r.cues.every((c, k) => c.text === `V${k + 1}`)).toBe(true);
+    expect(seen.filter(isCastCall)).toHaveLength(2);
+    expect(waits()).toEqual([2]);
+    for (const s of seen.filter((x) => !isCastCall(x))) expect(s.user).not.toContain('CHARACTERS');
+    expect(r.cast).toBeUndefined();
+    expect(r.diag).toContain('cast: skipped, Server error (HTTP 503)');
+  });
+
+  it('a cast call rejected with a 4xx or a network error is skipped too, never failing the run', async () => {
+    for (const status of [400, 401, 429]) {
+      seen = [];
+      reply = (s) => (isCastCall(s) ? { status, body: '' } : translateAll(s.user));
+      const r = await translateCues(makeCues(3), settings(), options({ useCast: true }));
+      expect(r.failure).toBeUndefined();
+      expect(seen.filter(isCastCall)).toHaveLength(1);
+      expect(r.cues.map((c) => c.text)).toEqual(['V1', 'V2', 'V3']);
+      expect(r.diag).toContain(`cast: skipped, `);
+      expect(r.diag).toContain(`HTTP ${status}`);
+    }
+  });
+
+  it('an unreadable or empty table is skipped, with one cast call', async () => {
+    for (const lines of ['Sorry, I cannot help.', '{"characters": [', '{"characters":[],"address":[]}']) {
+      seen = [];
+      reply = (s) => (isCastCall(s) ? { lines } : translateAll(s.user));
+      const r = await translateCues(makeCues(3), settings(), options({ useCast: true }));
+      expect(r.failure).toBeUndefined();
+      expect(seen.filter(isCastCall)).toHaveLength(1);
+      expect(seen[1]!.user).not.toContain('CHARACTERS');
+      expect(r.cast).toBeUndefined();
+      expect(r.diag).toMatch(/cast: skipped, reply (no-json|bad-json|empty) \(ended stop\)/);
+    }
+  });
+
+  it('off: no cast call and no table, even with a saved one', async () => {
+    reply = castReply;
+    const saved = { members: [{ name: '甲' }], address: [] };
+    for (const patch of [{}, { useCast: false, savedCast: saved }]) {
+      seen = [];
+      const r = await translateCues(makeCues(10), settings(), options({ batchSize: 4, ...patch }));
+      expect(seen.filter(isCastCall)).toHaveLength(0);
+      for (const s of seen) expect(s.user).not.toContain('CHARACTERS');
+      expect(r.cast).toBeUndefined();
+      expect(r.diag).toContain('cast: off');
+    }
+  });
+
+  it('reuses a saved table without a call', async () => {
+    reply = castReply;
+    const saved = { members: TABLE.characters as Cast['members'], address: TABLE.address };
+    const onCast = vi.fn();
+    const r = await translateCues(
+      makeCues(10),
+      settings(),
+      options({ batchSize: 4, useCast: true, savedCast: saved, onCast }),
+    );
+    expect(seen.filter(isCastCall)).toHaveLength(0);
+    expect(seen).toHaveLength(3);
+    for (const s of seen) expect(s.user).toContain(BLOCK);
+    expect(r.cast).toEqual(saved);
+    expect(onCast).toHaveBeenCalledWith(saved);
+    expect(r.diag).toContain('cast: reused (2 characters, 1 pairs)');
+  });
+
+  it('makes no cast call when there is nothing left to translate', async () => {
+    reply = castReply;
+    const cues = makeCues(3).map((c) => ({ ...c, text: 'x' }));
+    const r = await translateCues(cues, settings(), options({ useCast: true, keepTranslated: true }));
+    expect(seen).toHaveLength(0);
+    expect(r.diag).toContain('cast: off');
+  });
+
+  it('counts the cast call and paces it like any other (Gemini free tier)', async () => {
+    reply = castReply;
+    const r = await translateCues(
+      makeCues(3),
+      settings({ provider: 'gemini', model: 'gemini-3.1-flash-lite' }),
+      options({ useCast: true }),
+    );
+    expect(r.calls).toBe(2);
+    expect(sleeps).toEqual([4500]);
+  });
+
+  it('rejects when aborted during the cast call', async () => {
+    const ctrl = new AbortController();
+    reply = (s) => {
+      if (isCastCall(s)) ctrl.abort(new Error('stopped'));
+      return castReply(s);
+    };
+    await expect(
+      translateCues(makeCues(3), settings(), options({ useCast: true, signal: ctrl.signal })),
+    ).rejects.toThrow('stopped');
+    expect(seen.filter((s) => !isCastCall(s))).toHaveLength(0);
   });
 });
