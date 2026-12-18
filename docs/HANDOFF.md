@@ -8,7 +8,7 @@ Extension Chrome (Manifest V3, WXT, TypeScript) dịch phụ đề in cứng tr�
 
 ## Trạng thái mã nguồn
 
-Mã M1 (phiên bản 0.4.0) nằm trên nhánh `dev_m1`. Mọi khâu đã nối thành một luồng (chọn vùng, quét, dịch, hiện lớp phủ) và qua unit test, e2e trên trang giả lập. Lần chạy đầu trên Douyin thật đã làm (một tập 625 giây ở 4x) và lộ ra lỗi về mốc thời gian, sót câu ngắn, chất lượng dịch: xem cuối bảng. Mã, chú thích và commit viết bằng tiếng Anh; chữ hiện cho người dùng là tiếng Việt, nằm trong `public/_locales/vi/messages.json`.
+Mã M1 (phiên bản 0.4.0) nằm trên nhánh `dev_m1`. M1 đã nghiệm thu ngày 18/12/2026: tác giả xem trọn ba tập của ba phim trên Douyin ở 8x, kết quả ở mục "Kết quả đo đến nay" của `docs/SPEC.md`. Các lỗi gặp trước nghiệm thu và những việc còn theo dõi ở cuối bảng. Mã, chú thích và commit viết bằng tiếng Anh; chữ hiện cho người dùng là tiếng Việt, nằm trong `public/_locales/vi/messages.json`.
 
 | Phần | Tệp | Trạng thái |
 | --- | --- | --- |
@@ -19,8 +19,8 @@ Mã M1 (phiên bản 0.4.0) nằm trên nhánh `dev_m1`. Mọi khâu đã nối 
 | Dịch cả lô, xử lý lỗi key và hạn mức | `lib/translate.ts`, `lib/llm.ts` | Chạy được với API thật. Chất lượng câu chữ còn cần cải thiện |
 | Lưu kết quả theo video, cài đặt, key | `lib/store.ts` | Có test |
 | Chọn vùng phụ đề trên trang | `entrypoints/region.content/`, `lib/region-picker.ts` | Chạy được trên Douyin |
-| Lớp phủ bản dịch | `entrypoints/overlay.content/`, `lib/overlay.ts`, `lib/overlay-follow.ts` | Đúng nhịp trên Douyin. Theo URL khi trang đổi video không tải lại: chờ người kiểm |
-| Popup và cài đặt | `entrypoints/popup/` | Có Hiện bản dịch, Dịch lại, Quét lại: chờ người kiểm |
+| Lớp phủ bản dịch | `entrypoints/overlay.content/`, `lib/overlay.ts`, `lib/overlay-follow.ts` | Đúng nhịp trên Douyin, theo URL khi trang đổi video không tải lại |
+| Popup và cài đặt | `entrypoints/popup/` | Có Hiện bản dịch, Dịch tiếp, Dịch lại, Quét lại |
 | Trang thử dịch | `entrypoints/bench/` | Công cụ dev, giữ tiếng Việt |
 | Chế độ thời gian thực, Translator API của Chrome, popup đo đạc | | Đã gỡ |
 
@@ -32,7 +32,7 @@ Sau hai lần chạy trên Douyin:
 - Lần chạy thứ ba (tập 584 giây, Gemini 3.5 Flash-Lite): lớp phủ tắt từ giây 120 đến 460. Quét đủ 187 câu, nhưng lô dịch đầu (150 câu) chỉ trả 46 câu rồi dừng, lượt dịch bù gửi cả 104 câu một lần cũng không trả gì, mà tập vẫn bị lưu là "dịch xong". Chưa rõ vì sao mô hình dừng (cắt vì hết token, hay bị chặn), vì lúc đó chưa ghi lý do dừng. Đã sửa: lô bị cắt được gửi lại theo nửa (tối đa hai lần), dịch bù chia 40 câu một lượt, câu chưa có bản dịch giữ tập ở trạng thái "Dịch tiếp" và lần sau chỉ gửi những câu đó, lý do dừng của từng lô ghi vào dòng chẩn đoán dịch (cạnh dòng quét trong popup).
 - **Đang theo dõi:** lần "Dịch tiếp" sau đó, luồng trả lời của Gemini 3.5 Flash-Lite đứt giữa chừng không kèm lý do (65/104 câu), lô gửi lại bị HTTP 503 cả ba lần nên lượt dịch dừng ở 148/187. Nghi phía máy chủ quá tải, không phải nội dung hay hết token. Đề xuất chưa làm: thử lại lâu hơn khi 503 (2, 6, 15, 30 giây), giảm cỡ lô xuống khoảng 60 câu. Chờ thêm dữ liệu rồi mới quyết.
 - `两日后` ra tiếng Anh ("Two days later"); bộ kiểm đầu ra chưa bắt tiếng Anh.
-- Trước đây lớp phủ không biết trang đã đổi video (Douyin đổi video không tải lại trang): bản dịch cũ chạy tiếp trên video mới, quay lại tập đã dịch thì không hiện, và nút popup kẹt ở "Đã sẵn sàng" nên không làm lại được. Đã sửa: lớp phủ theo URL, nút chính thành "Hiện bản dịch", thêm "Dịch lại" và "Quét lại". Chờ người kiểm.
+- Trước đây lớp phủ không biết trang đã đổi video (Douyin đổi video không tải lại trang): bản dịch cũ chạy tiếp trên video mới, quay lại tập đã dịch thì không hiện, và nút popup kẹt ở "Đã sẵn sàng" nên không làm lại được. Đã sửa: lớp phủ theo URL, nút chính thành "Hiện bản dịch", thêm "Dịch lại" và "Quét lại". Người dùng đã kiểm.
 - Sau khi tải lại trang, bản dịch không tự hiện: phải bấm "Hiện bản dịch". Tự hiện sẽ cần quyền chạy script trên cả trang Douyin, chưa xin (quy tắc 5).
 - "Quét lại" quét từ chỗ đang xem đến hết video, như lần quét đầu. Bản cũ chỉ bị thay khi quét xong.
 
