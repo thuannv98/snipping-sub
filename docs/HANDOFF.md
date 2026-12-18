@@ -104,7 +104,27 @@ export interface Cue {
   end: number;
   source: string;       // chữ gốc do OCR đọc
   text?: string;        // bản dịch, chưa có khi mới quét xong
+  edited?: boolean;     // người dùng đã sửa tay `text` (B-06); dịch lại vẫn giữ
 }
+
+/** Nhân vật trong tập, do mô hình đoán từ chữ gốc trước khi dịch (B-05). */
+export interface CastMember {
+  name: string;         // như trong chữ gốc
+  gender?: 'male' | 'female' | 'unknown';
+  role?: string;        // vai vế
+}
+
+/** Cách `from` xưng với `to` bằng tiếng Việt. */
+export interface CastAddress {
+  from: string;
+  to: string;
+  relation?: string;
+  self: string;         // `from` tự xưng
+  other: string;        // `from` gọi `to`
+}
+
+/** Bảng nhân vật sinh trước khi dịch, gửi kèm mọi lô (B-05). */
+export interface Cast { members: CastMember[]; address: CastAddress[] }
 
 /** Vùng phụ đề, tính theo tỉ lệ 0..1 của khung thẻ video (không phải của cửa sổ). */
 export interface RegionFrac { x: number; y: number; w: number; h: number }
@@ -119,6 +139,7 @@ export interface Episode {
   holes: Array<[number, number]>; // các đoạn không được vẽ lên màn hình
   cues: Cue[];
   translation?: { provider: string; model: string; at: number; complete: boolean };
+  cast?: Cast;                    // bảng nhân vật của lượt dịch gần nhất (B-05)
 }
 
 export type JobPhase = 'idle' | 'scanning' | 'translating' | 'ready' | 'error';
