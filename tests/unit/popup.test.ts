@@ -377,6 +377,21 @@ describe('popup settings', () => {
     await vi.waitFor(async () => expect((await h.deps.store.getSettings()).scanRate).toBe(4));
   });
 
+  it('saves the advanced batch size, empty meaning the default', async () => {
+    const h = harness();
+    await h.deps.store.putBatchSize(60);
+    await mount(h);
+    const input = $<HTMLInputElement>('#batch-size');
+    expect(input.value).toBe('60');
+    input.value = '5';
+    input.dispatchEvent(new Event('change'));
+    await vi.waitFor(async () => expect(await h.deps.store.getBatchSize()).toBe(10));
+    await vi.waitFor(() => expect(input.value).toBe('10'));
+    input.value = '';
+    input.dispatchEvent(new Event('change'));
+    await vi.waitFor(async () => expect(await h.deps.store.getBatchSize()).toBeUndefined());
+  });
+
   it('re-picks the region and shows the shortcut', async () => {
     const h = harness();
     await mount(h);
@@ -439,7 +454,8 @@ describe('popup leftovers from the measurement UI', () => {
   it('has no region percent inputs and no Translator test buttons', async () => {
     const h = harness();
     await mount(h);
-    expect(document.querySelectorAll('input[type="number"]').length).toBe(0);
+    // The only number field is the advanced batch size (B-03).
+    expect([...document.querySelectorAll('input[type="number"]')].map((e) => e.id)).toEqual(['batch-size']);
     for (const id of ['x', 'y', 'w', 'h', 'scanSeconds', 'scanToBench', 'bench'])
       expect(document.getElementById(id)).toBe(null);
     const sources = ['app.ts', 'main.ts', 'index.html'].map((f) =>

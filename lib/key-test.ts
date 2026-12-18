@@ -47,6 +47,7 @@ const OUTCOME_MESSAGES: Record<KeyTestOutcome, MessageKey> = {
   'bad-key': 'keyTestBadKey',
   quota: 'keyTestQuota',
   network: 'keyTestNetwork',
+  server: 'keyTestServer',
   provider: 'keyTestProvider',
 };
 

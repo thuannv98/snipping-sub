@@ -5,6 +5,7 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  DEFAULT_BATCH_SIZE,
   fromLlmProvider,
   REPAIR_MAX_LINES,
   toLlmProvider,
@@ -16,7 +17,11 @@ import type { Cue, Settings } from '../../lib/types';
 const KEY = 'sk-test-SECRET-1234567890';
 
 type Seen = { url: string; headers: http.IncomingHttpHeaders; body: any; user: string };
-type Reply = { status: number; body: string } | { lines: string; finish?: string };
+/**
+ * `finish: null` ends the stream cleanly with no finish reason; `broken` sends the text, then drops the connection
+ * before any finish reason, like a stream cut by the provider.
+ */
+type Reply = { status: number; body: string } | { lines: string; finish?: string | null; broken?: boolean };
 /** Decides the reply to the n-th request (0-based). Default: translate every numbered line. */
 let reply: (req: Seen, n: number) => Reply;
 let seen: Seen[];
@@ -35,7 +40,8 @@ function translateAll(user: string, skip: (n: number) => boolean = () => false):
 
 const d = (o: unknown) => `data: ${JSON.stringify(o)}\n\n`;
 
-function sse(url: string, text: string, finish?: string): string[] {
+function sse(url: string, text: string, finish?: string | null): string[] {
+  if (finish === null) return [d({ choices: [{ delta: { content: text } }] })];
   // Split the text so each style streams it in two pieces.
   const [a, b] = [text.slice(0, 5), text.slice(5)];
   if (url.includes('streamGenerateContent'))
@@ -77,6 +83,11 @@ beforeAll(async () => {
         return res.end(r.body);
       }
       res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      if (r.broken) {
+        // The text arrives, then the connection is reset with no finish reason.
+        res.write(d({ choices: [{ delta: { content: r.lines } }] }), () => res.destroy());
+        return;
+      }
       for (const e of sse(req.url!, r.lines, r.finish)) res.write(e);
       res.end();
     });
@@ -89,11 +100,16 @@ afterAll(() => new Promise<void>((ok) => server.close(() => ok())));
 
 let sleeps: number[];
 let progress: Array<[number, number]>;
+/** Every onWait call: the seconds left, or null when a wait ends. */
+let waitTicks: Array<number | null>;
+/** The length of each wait for the server, in seconds (the first tick of each). */
+const waits = () => waitTicks.filter((w, k) => w !== null && (k === 0 || waitTicks[k - 1] === null));
 
 beforeEach(() => {
   seen = [];
   sleeps = [];
   progress = [];
+  waitTicks = [];
   reply = (s) => translateAll(s.user);
 });
 
@@ -113,11 +129,16 @@ function settings(patch: Partial<Settings> = {}): Settings {
 function options(patch: Partial<TranslateOptions> = {}): TranslateOptions {
   return {
     apiKey: KEY,
+    // A fake clock: nothing really sleeps.
     sleep: async (ms) => void sleeps.push(ms),
     onProgress: (done, total) => void progress.push([done, total]),
+    onWait: (w) => void waitTicks.push(w ? w.seconds : null),
     ...patch,
   };
 }
+
+/** Numbers of the lines a request asks to translate. */
+const asked = (user: string) => [...user.matchAll(/^(\d+)\. /gm)].map((m) => Number(m[1]));
 
 /** n cues with distinctive times (start 61.234 s and on) and source text 句子<k>. */
 function makeCues(n: number): Cue[] {
@@ -136,8 +157,15 @@ describe('translateCues', () => {
     expect(progress).toEqual([[1, 1]]);
   });
 
-  it('translates 200 cues in exactly two calls, the second with the last 5 cues as marked context', async () => {
+  it('sends 80 cues per call by default', async () => {
+    expect(DEFAULT_BATCH_SIZE).toBe(80);
     const r = await translateCues(makeCues(200), settings(), options());
+    expect(seen.map((s) => asked(s.user).length)).toEqual([80, 80, 40]);
+    expect(r.cues.every((c, k) => c.text === `V${k + 1}`)).toBe(true);
+  });
+
+  it('translates 200 cues in batches of 150 in exactly two calls, the second with 5 cues of context', async () => {
+    const r = await translateCues(makeCues(200), settings(), options({ batchSize: 150 }));
     expect(seen).toHaveLength(2);
     expect(r.cues.every((c, k) => c.text === `V${k + 1}`)).toBe(true);
     expect(progress).toEqual([
@@ -189,6 +217,23 @@ describe('translateCues', () => {
     expect([r.cues[1]!.text, r.cues[29]!.text, r.cues[49]!.text]).toEqual(['V2', 'V30', 'V50']);
   });
 
+  it('sends an English line back through the repair round (B-04)', async () => {
+    reply = (s, n) =>
+      n === 0 ? { lines: translateAll(s.user).lines.replace('7. V7', '7. Two days later') } : translateAll(s.user);
+    const r = await translateCues(makeCues(10), settings(), options());
+    expect(seen).toHaveLength(2);
+    expect(asked(seen[1]!.user)).toEqual([7]);
+    expect(r.cues[6]!.text).toBe('V7');
+    expect(r.errors).toEqual([]);
+  });
+
+  it('lists a line still English after the repair round with reason english', async () => {
+    reply = (s) => ({ lines: translateAll(s.user).lines.replace('7. V7', '7. What are you doing') });
+    const r = await translateCues(makeCues(10), settings(), options());
+    expect(r.cues[6]!.text).toBeUndefined();
+    expect(r.errors).toEqual([{ index: 6, reason: 'english' }]);
+  });
+
   it('leaves text empty and reports lines still bad after the repair round', async () => {
     reply = (s) => translateAll(s.user, (line) => line === 3);
     const r = await translateCues(makeCues(55), settings(), options());
@@ -204,23 +249,6 @@ describe('translateCues', () => {
     expect(seen).toHaveLength(1);
     expect(r.cues[3]!.text).toBe('');
     expect(r.errors).toEqual([]);
-  });
-
-  it('retries a 503 after 2 s and 6 s, then succeeds', async () => {
-    reply = (s, n) => (n < 2 ? { status: 503, body: '{"error":"busy"}' } : translateAll(s.user));
-    const r = await translateCues(makeCues(55), settings(), options());
-    expect(seen).toHaveLength(3);
-    expect(sleeps).toEqual([2000, 6000]);
-    expect(r.failure).toBeUndefined();
-    expect(r.cues.every((c) => c.text)).toBe(true);
-  });
-
-  it('stops with provider after a third 503', async () => {
-    reply = () => ({ status: 503, body: 'busy' });
-    const r = await translateCues(makeCues(55), settings(), options());
-    expect(seen).toHaveLength(3);
-    expect(r.failure).toMatchObject({ code: 'provider', status: 503 });
-    expect(r.cues.every((c) => c.text === undefined)).toBe(true);
   });
 
   it('stops at once with bad-key on 401', async () => {
@@ -258,7 +286,7 @@ describe('translateCues', () => {
 
   it('keeps the first batch when a later batch fails', async () => {
     reply = (s, n) => (n === 0 ? translateAll(s.user) : { status: 429, body: '' });
-    const r = await translateCues(makeCues(200), settings(), options());
+    const r = await translateCues(makeCues(200), settings(), options({ batchSize: 150 }));
     expect(r.failure?.code).toBe('quota');
     expect(r.cues[149]!.text).toBe('V150');
     expect(r.cues[150]!.text).toBeUndefined();
@@ -273,15 +301,17 @@ describe('translateCues', () => {
     expect(seen).toHaveLength(0);
   });
 
-  it('retries network errors, then stops with network', async () => {
+  it('retries network errors, gives the batch a final round, then stops with network', async () => {
     const closed = http.createServer();
     await new Promise<void>((ok) => closed.listen(0, '127.0.0.1', ok));
     const port = (closed.address() as AddressInfo).port;
     await new Promise<void>((ok) => closed.close(() => ok()));
     const r = await translateCues(makeCues(5), settings({ baseUrl: `http://127.0.0.1:${port}/v1` }), options());
     expect(r.failure?.code).toBe('network');
-    expect(r.calls).toBe(3);
-    expect(sleeps).toEqual([2000, 6000]);
+    // Five tries, then five more in the final round.
+    expect(r.calls).toBe(10);
+    expect(waits()).toEqual([2, 6, 15, 30, 2, 6, 15, 30]);
+    expect(r.diag).toContain('1-5 network error');
   });
 
   it('rejects when aborted', async () => {
@@ -293,21 +323,22 @@ describe('translateCues', () => {
 
   it('waits the Gemini preset delay between calls', async () => {
     const s = settings({ provider: 'gemini', model: 'gemini-3.1-flash-lite' });
-    await translateCues(makeCues(200), s, options());
+    await translateCues(makeCues(200), s, options({ batchSize: 150 }));
     expect(seen).toHaveLength(2);
     expect(sleeps).toEqual([4500]);
   });
 });
-
-/** Numbers of the lines a request asks to translate. */
-const asked = (user: string) => [...user.matchAll(/^(\d+)\. /gm)].map((m) => Number(m[1]));
 
 describe('replies cut short', () => {
   it('sends the lines a cut-off reply left out again in halves, and notes why it stopped', async () => {
     // Like a real run: the first reply stopped after 46 of 150 lines.
     reply = (s, n) =>
       n === 0 ? { ...translateAll(s.user, (k) => k > 46), finish: 'MAX_TOKENS' } : translateAll(s.user);
-    const r = await translateCues(makeCues(187), settings({ provider: 'gemini', model: 'fake' }), options());
+    const r = await translateCues(
+      makeCues(187),
+      settings({ provider: 'gemini', model: 'fake' }),
+      options({ batchSize: 150 }),
+    );
     expect(r.errors).toEqual([]);
     expect(r.cues.every((c, k) => c.text === `V${k + 1}`)).toBe(true);
     expect(asked(seen[1]!.user)).toEqual(Array.from({ length: 75 }, (_, k) => 47 + k));
@@ -329,7 +360,7 @@ describe('replies cut short', () => {
   it('gives up on lines the model never answers: bounded splits, small repair calls, lines listed', async () => {
     const refused = (k: number) => k >= 47 && k <= 150;
     reply = (s) => ({ ...translateAll(s.user, refused), finish: 'OTHER' });
-    const r = await translateCues(makeCues(187), settings(), options());
+    const r = await translateCues(makeCues(187), settings(), options({ batchSize: 150 }));
     expect(r.errors).toHaveLength(104);
     expect(r.errors[0]).toEqual({ index: 46, reason: 'missing' });
     expect(r.cues[45]!.text).toBe('V46');
@@ -362,11 +393,140 @@ describe('replies cut short', () => {
   });
 });
 
+/** A 503 for every request that asks for line `n`. */
+const busyFor = (n: number) => (s: Seen) => asked(s.user).includes(n);
+
+describe('busy provider and broken streams (B-03)', () => {
+  it('503 three times, then a success on the fourth try: done, no error', async () => {
+    reply = (s, n) => (n < 3 ? { status: 503, body: '{"error":"overloaded"}' } : translateAll(s.user));
+    const r = await translateCues(makeCues(55), settings(), options());
+    expect(seen).toHaveLength(4);
+    expect(waits()).toEqual([2, 6, 15]);
+    expect(r.failure).toBeUndefined();
+    expect(r.errors).toEqual([]);
+    expect(r.cues.every((c, k) => c.text === `V${k + 1}`)).toBe(true);
+    expect(r.diag).toContain('call outcomes: 1-55 HTTP 503, 1-55 HTTP 503, 1-55 HTTP 503, 1-55 stop');
+  });
+
+  it('counts each wait down once a second on a fake clock, and ends it with null', async () => {
+    reply = (s, n) => (n === 0 ? { status: 502, body: '' } : translateAll(s.user));
+    await translateCues(makeCues(5), settings(), options({ retryDelaysMs: [2500] }));
+    expect(waitTicks).toEqual([3, 2, 1, null]);
+    expect(sleeps).toEqual([1000, 1000, 500]);
+  });
+
+  it('waits 2, 6, 15 and 30 s by default, five tries in all', async () => {
+    reply = (s, n) => (n < 4 ? { status: 500, body: '' } : translateAll(s.user));
+    const r = await translateCues(makeCues(5), settings(), options());
+    expect(waits()).toEqual([2, 6, 15, 30]);
+    expect(sleeps.reduce((a, b) => a + b, 0)).toBe(53_000);
+    expect(r.failure).toBeUndefined();
+  });
+
+  it('a stream cut midway in the second of three batches: all three batches end complete', async () => {
+    reply = (s, n) => (n === 1 ? { ...translateAll(s.user, (k) => k > 120), broken: true } : translateAll(s.user));
+    const r = await translateCues(makeCues(240), settings(), options());
+    expect(r.failure).toBeUndefined();
+    expect(r.errors).toEqual([]);
+    expect(r.cues.every((c, k) => c.text === `V${k + 1}`)).toBe(true);
+    // The 40 lines that arrived are kept; only the 40 lost ones go again.
+    expect(asked(seen[2]!.user)).toEqual(Array.from({ length: 40 }, (_, k) => 121 + k));
+    expect(r.diag).toContain('81-160 ended with a broken stream with 40 missing');
+    expect(r.diag).toContain('81-160 stream broke');
+  });
+
+  it('a stream that ends with no finish reason is cut short too, and noted as such', async () => {
+    reply = (s, n) => (n === 0 ? { ...translateAll(s.user, (k) => k > 30), finish: null } : translateAll(s.user));
+    const r = await translateCues(makeCues(55), settings(), options());
+    expect(r.cues.every((c) => c.text)).toBe(true);
+    expect(r.diag).toContain('1-55 ended without a reason with 25 missing');
+    expect(r.diag).toContain('call outcomes: 1-55 no reason, 31-55 stop');
+  });
+
+  it('a batch failing after every retry: later batches go on, the final round brings it back', async () => {
+    let busy = 0;
+    reply = (s) => (busyFor(81)(s) && busy++ < 5 ? { status: 503, body: '' } : translateAll(s.user));
+    const r = await translateCues(makeCues(240), settings(), options());
+    expect(r.failure).toBeUndefined();
+    expect(r.cues.every((c, k) => c.text === `V${k + 1}`)).toBe(true);
+    // Batch 1, batch 2 five times, batch 3, then batch 2 again.
+    expect(seen.map((x) => asked(x.user)[0])).toEqual([1, 81, 81, 81, 81, 81, 161, 81]);
+    expect(progress).toEqual([
+      [1, 3],
+      [2, 3],
+      [3, 3],
+      [3, 3],
+    ]);
+    expect(r.diag).toContain('batches failed after retries: 81-160 failed, final round ok');
+  });
+
+  it('a batch failing for good: the others are translated, the error counts exactly the lines left', async () => {
+    reply = (s) => (busyFor(81)(s) ? { status: 503, body: '' } : translateAll(s.user));
+    const r = await translateCues(makeCues(240), settings(), options());
+    expect(r.failure).toMatchObject({ code: 'server', status: 503 });
+    const left = r.cues.flatMap((c, k) => (c.text === undefined ? [k + 1] : []));
+    expect(left).toEqual(Array.from({ length: 80 }, (_, k) => 81 + k));
+    expect(r.diag).toContain('lines left without text: 80');
+    expect(r.diag).toContain('81-160 failed, final round failed');
+    // Five tries, five more in the final round; the repair round is skipped.
+    expect(r.calls).toBe(1 + 5 + 1 + 5);
+    // The last progress report carries the batches that went through, to be saved.
+    expect(progress[progress.length - 1]).toEqual([3, 3]);
+
+    // "Continue translating" sends only those 80 lines.
+    seen = [];
+    reply = (s) => translateAll(s.user);
+    const again = await translateCues(r.cues, settings(), options({ keepTranslated: true }));
+    expect(seen).toHaveLength(1);
+    expect(asked(seen[0]!.user)).toEqual(left);
+    expect(again.failure).toBeUndefined();
+    expect(again.cues.every((c, k) => c.text === `V${k + 1}`)).toBe(true);
+  });
+
+  it('records how every call ended: finish reason, cut, HTTP status', async () => {
+    reply = (s, n) => {
+      if (n === 0) return { ...translateAll(s.user, (k) => k > 70), finish: 'length' };
+      if (n === 1) return { status: 503, body: '' };
+      if (n === 2) return { ...translateAll(s.user), finish: 'content_filter' };
+      return translateAll(s.user);
+    };
+    const r = await translateCues(makeCues(80), settings(), options());
+    expect(r.diag).toContain('call outcomes: 1-80 length, 71-80 HTTP 503, 71-80 content_filter');
+  });
+
+  it('stops waiting when aborted, and clears the wait', async () => {
+    reply = () => ({ status: 503, body: '' });
+    const ac = new AbortController();
+    const sleep = async (_ms: number, signal?: AbortSignal) => {
+      ac.abort(new Error('stopped'));
+      signal?.throwIfAborted();
+    };
+    await expect(translateCues(makeCues(5), settings(), options({ signal: ac.signal, sleep }))).rejects.toThrow(
+      'stopped',
+    );
+    expect(waitTicks).toEqual([2, null]);
+    expect(seen).toHaveLength(1);
+  });
+
+  it('a 5xx that outlasts everything is a server error; a 4xx still stops at once', async () => {
+    reply = () => ({ status: 503, body: 'busy' });
+    const r = await translateCues(makeCues(55), settings(), options());
+    expect(r.failure).toMatchObject({ code: 'server', status: 503 });
+    expect(r.cues.every((c) => c.text === undefined)).toBe(true);
+
+    seen = [];
+    reply = (s, n) => (n === 0 ? translateAll(s.user) : { status: 404, body: 'no model' });
+    const r2 = await translateCues(makeCues(240), settings(), options());
+    expect(seen).toHaveLength(2);
+    expect(r2.failure).toMatchObject({ code: 'provider', status: 404 });
+  });
+});
+
 describe('what leaves the machine', () => {
   it('sends only source text: no timestamps, read counts or times', async () => {
     const cues = makeCues(200).map((c) => ({ ...c, readCount: 7777 }));
     await translateCues(cues, settings(), options());
-    expect(seen).toHaveLength(2);
+    expect(seen).toHaveLength(3);
     for (const s of seen) {
       const body = JSON.stringify(s.body);
       expect(body).not.toMatch(/\d+:\d{2}\.\d/);

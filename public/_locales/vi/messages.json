@@ -79,6 +79,10 @@
     "message": "Đang dịch: $1%",
     "description": "Progress text while translating. $1 is a percentage."
   },
+  "phaseWaitingServer": {
+    "message": "Máy chủ dịch đang bận, thử lại sau $1 giây (đã dịch $2%)",
+    "description": "While translating, the provider answered 5xx or the network failed and the run waits before retrying. $1 is the seconds left, $2 the percentage done."
+  },
   "phaseReady": {
     "message": "Bản dịch đã sẵn sàng. Bấm phát để xem, nếu không thấy thì bấm Hiện bản dịch.",
     "description": "Shown when the job is ready on this tab."
@@ -136,16 +140,24 @@
     "description": "Job error bad-key."
   },
   "errorQuota": {
-    "message": "Đã hết hạn mức gọi của nhà cung cấp. Đợi một lúc rồi bấm Quét và dịch để dịch tiếp.",
+    "message": "Đã hết hạn mức gọi của nhà cung cấp. Đợi một lúc rồi bấm Dịch tiếp.",
     "description": "Job error quota. Scanned cues are kept."
   },
   "errorNetwork": {
-    "message": "Mất kết nối tới nhà cung cấp. Kiểm tra mạng rồi bấm Quét và dịch để dịch tiếp.",
+    "message": "Mất kết nối tới nhà cung cấp. Kiểm tra mạng rồi bấm Dịch tiếp.",
     "description": "Job error network. Scanned cues are kept."
   },
   "errorProvider": {
     "message": "Nhà cung cấp báo lỗi. Kiểm tra tên mô hình trong Cài đặt rồi thử lại.",
     "description": "Job error provider."
+  },
+  "errorServer": {
+    "message": "Máy chủ dịch đang quá tải, đã thử lại nhiều lần vẫn chưa được. Đợi một lúc rồi bấm Dịch tiếp.",
+    "description": "Job error server: the provider kept answering 5xx after every retry and the final round. Scanned cues and translated lines are kept."
+  },
+  "errorLinesLeft": {
+    "message": "Còn $1 câu chưa dịch. Dịch tiếp chỉ gửi những câu này.",
+    "description": "Added after a translation error. $1 is the number of lines still without a translation."
   },
   "errorInternal": {
     "message": "Có lỗi không mong muốn. Hãy thử lại.",
@@ -270,6 +282,18 @@
   "keyTestProvider": {
     "message": "Nhà cung cấp báo lỗi. Kiểm tra tên mô hình.",
     "description": "Test call: other HTTP error."
+  },
+  "keyTestServer": {
+    "message": "Máy chủ của nhà cung cấp đang quá tải. Thử lại sau.",
+    "description": "Test call: HTTP 5xx."
+  },
+  "settingsBatchSize": {
+    "message": "Số câu mỗi lần gọi dịch (nâng cao)",
+    "description": "Label of the advanced batch size field: how many subtitle lines go in one translation call."
+  },
+  "settingsBatchSizeHint": {
+    "message": "Mặc định $1. Giảm xuống nếu nhà cung cấp hay trả thiếu câu hoặc ngắt giữa chừng.",
+    "description": "Hint under the batch size field. $1 is the default."
   },
   "settingsScanRate": {
     "message": "Tốc độ quét",

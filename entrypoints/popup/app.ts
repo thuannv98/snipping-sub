@@ -23,8 +23,8 @@ import {
   type SavedState,
 } from '../../lib/popup-view';
 import type { RegionPickResult } from '../../lib/region-protocol';
-import { episodeKey, PROVIDERS, type Provider, type Store } from '../../lib/store';
-import { toLlmProvider } from '../../lib/translate';
+import { BATCH_SIZE_MAX, BATCH_SIZE_MIN, episodeKey, PROVIDERS, type Provider, type Store } from '../../lib/store';
+import { DEFAULT_BATCH_SIZE, toLlmProvider } from '../../lib/translate';
 import type { JobState, Settings } from '../../lib/types';
 
 export interface PopupDeps {
@@ -121,6 +121,14 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
   const rateSel = el('select', { id: 'scan-rate' });
   rateSel.add(option(t('scanRate4'), '4'));
   rateSel.add(option(t('scanRate8'), '8'));
+  const batchInput = el('input', {
+    id: 'batch-size',
+    type: 'number',
+    min: String(BATCH_SIZE_MIN),
+    max: String(BATCH_SIZE_MAX),
+    step: '10',
+    placeholder: String(DEFAULT_BATCH_SIZE),
+  });
   const repickBtn = el('button', { id: 'repick' }, t('actionRepickRegion'));
   const shortcutHint = el('p', { id: 'shortcut', class: 'status' });
   const regionStatus = el('p', { id: 'region-status', class: 'status' });
@@ -138,6 +146,8 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
     el('div', { class: 'row' }, keySaveBtn, keyTestBtn, keyClearBtn),
     keyStatus,
     el('label', {}, t('settingsScanRate'), rateSel),
+    el('label', {}, t('settingsBatchSize'), batchInput),
+    el('p', { class: 'status' }, t('settingsBatchSizeHint', String(DEFAULT_BATCH_SIZE))),
     el('div', { class: 'field' }, el('span', {}, t('settingsRegion')), repickBtn, shortcutHint, regionStatus),
     el('h2', {}, t('episodesTitle')),
     episodesList,
@@ -214,6 +224,7 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
     if (tabOrigin) autoshowBtn.title = t('autoshowOfferHint', new URL(tabOrigin).host);
     errorBox.hidden = !view.error;
     errorText.textContent = view.error ? t(view.error.key) : '';
+    if (view.error?.untranslated) errorText.textContent += ' ' + t('errorLinesLeft', String(view.error.untranslated));
     errorActionKind = view.error?.action;
     errorBtn.hidden = !errorActionKind;
     errorBtn.textContent =
@@ -397,6 +408,13 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
     current = await store.putSettings({ scanRate: rateSel.value === '4' ? 4 : 8 });
   });
 
+  // Empty means the default. The store clamps and rounds what is typed; the field shows what was kept.
+  batchInput.addEventListener('change', async () => {
+    const raw = batchInput.value.trim();
+    const kept = await store.putBatchSize(raw ? Number(raw) : undefined);
+    batchInput.value = kept === undefined ? '' : String(kept);
+  });
+
   async function renderEpisodes(): Promise<void> {
     const episodes = await store.listEpisodes();
     if (!episodes.length) {
@@ -492,6 +510,7 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
     renderKeyState(),
     renderEpisodes(),
     renderAutoshow(),
+    store.getBatchSize().then((n) => void (batchInput.value = n === undefined ? '' : String(n))),
   ]);
   if (reply?.ok) render(reply.data);
   diagText.textContent = diagLine || t('diagEmpty');

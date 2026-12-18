@@ -11,6 +11,7 @@ import {
   type ScanOutcome,
   type ScanRequest,
 } from '../../lib/job';
+import type { JobStatus } from '../../lib/job-protocol';
 import type { OverlayCuesMsg } from '../../lib/overlay-protocol';
 import { createStore, MemoryStorage, type Store } from '../../lib/store';
 import type { TranslateErrorCode, TranslateOptions, TranslateResult } from '../../lib/translate';
@@ -381,6 +382,62 @@ describe('lines the model left without text', () => {
   });
 });
 
+describe('busy provider (B-03)', () => {
+  it('shows the wait for the server while translating, then clears it', async () => {
+    h.translate.impl = async (cues, _s, o) => {
+      o.onWait?.({ seconds: 2 });
+      o.onWait?.({ seconds: 1 });
+      o.onWait?.(null);
+      return okTranslate(cues, _s, o);
+    };
+    await h.job.start({ tabId: TAB, url: URL_A });
+    await h.job.settled();
+    const states = h.states as JobStatus[];
+    expect(states.flatMap((s) => (s.wait ? [s.wait.seconds] : []))).toEqual([2, 1]);
+    const last = states.findIndex((s) => s.wait?.seconds === 1);
+    expect(states[last]).toMatchObject({ phase: 'translating' });
+    // The next state is still translating, with the wait gone.
+    expect(states[last + 1]).toMatchObject({ phase: 'translating' });
+    expect(states[last + 1]).not.toHaveProperty('wait');
+    expect(h.phases()).toEqual(['scanning', 'translating', 'ready']);
+    expect((await h.job.get()) as JobStatus).not.toHaveProperty('wait');
+  });
+
+  it('a translation error carries the exact number of lines still without text', async () => {
+    h.translate.impl = async (cues, _s, o) => {
+      const out = cues.map((c, k) => (k === 1 ? { ...c } : { ...c, text: `V${k + 1}` }));
+      o.onProgress?.(1, 1, out);
+      return { cues: out, errors: [], diag: '', calls: 12, failure: { code: 'server', status: 503, message: 'x' } };
+    };
+    await h.job.start({ tabId: TAB, url: URL_A });
+    await h.job.settled();
+    expect(await h.job.get()).toMatchObject({ phase: 'error', error: { code: 'server' }, untranslated: 1 });
+    expect((await h.store.getEpisode(KEY_A))!.cues.map((c) => c.text)).toEqual(['V1', undefined, 'V3']);
+
+    // "Continue translating" hands the translator the saved lines, so only the missing one is sent.
+    h.translate.impl = okTranslate;
+    await h.job.start({ tabId: TAB, url: URL_A });
+    await h.job.settled();
+    expect(h.translations[1]!.cues.map((c) => c.text)).toEqual(['V1', undefined, 'V3']);
+    expect(h.translations[1]!.keep).toBe(true);
+    expect(await h.job.get()).not.toHaveProperty('untranslated');
+  });
+
+  it('passes the advanced batch size from the store, or none for the default', async () => {
+    const sizes: Array<number | undefined> = [];
+    h.translate.impl = async (cues, s, o) => {
+      sizes.push(o.batchSize);
+      return okTranslate(cues, s, o);
+    };
+    await h.job.start({ tabId: TAB, url: URL_A, mode: 'retranslate' });
+    await h.job.settled();
+    await h.store.putBatchSize(60);
+    await h.job.start({ tabId: TAB, url: URL_A, mode: 'retranslate' });
+    await h.job.settled();
+    expect(sizes).toEqual([undefined, 60]);
+  });
+});
+
 describe('errors at each step', () => {
   it('start: a page without a usable URL', async () => {
     expect(await h.job.start({ tabId: TAB, url: '' })).toMatchObject({
@@ -430,7 +487,7 @@ describe('errors at each step', () => {
     expect(await h.store.getEpisode(KEY_A)).toBeUndefined();
   });
 
-  it.each(['no-key', 'bad-key', 'quota', 'network', 'provider'] as TranslateErrorCode[])(
+  it.each(['no-key', 'bad-key', 'quota', 'network', 'server', 'provider'] as TranslateErrorCode[])(
     'translating: failure %s keeps the scanned episode in the store',
     async (code) => {
       h.translate.impl = async (cues) => ({

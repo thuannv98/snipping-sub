@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+  BATCH_SIZE_MAX,
+  BATCH_SIZE_MIN,
   createStore,
   DEFAULT_SETTINGS,
   episodeKey,
@@ -193,6 +195,29 @@ describe('settings', () => {
     const mem = new MemoryStorage();
     await mem.set({ 'settings.v1': { scanRate: 16, provider: 'nope', model: '', cueLeadSeconds: 'x', extra: 1 } });
     expect(await createStore(mem).getSettings()).toEqual(DEFAULT_SETTINGS);
+  });
+});
+
+describe('batch size (advanced)', () => {
+  it('is undefined (the default) until set, then rounded and clamped, and removable', async () => {
+    const mem = new MemoryStorage();
+    const store = createStore(mem);
+    expect(await store.getBatchSize()).toBeUndefined();
+    expect(await store.putBatchSize(60.4)).toBe(60);
+    expect(await store.getBatchSize()).toBe(60);
+    expect(await store.putBatchSize(1)).toBe(BATCH_SIZE_MIN);
+    expect(await store.putBatchSize(5000)).toBe(BATCH_SIZE_MAX);
+    expect(await store.putBatchSize(Number.NaN)).toBeUndefined();
+    expect(await store.getBatchSize()).toBeUndefined();
+    await store.putBatchSize(100);
+    expect(await store.putBatchSize(undefined)).toBeUndefined();
+    expect(await store.getBatchSize()).toBeUndefined();
+  });
+
+  it('stays out of Settings', async () => {
+    const store = createStore(new MemoryStorage());
+    await store.putBatchSize(60);
+    expect(await store.getSettings()).toEqual(DEFAULT_SETTINGS);
   });
 });
 

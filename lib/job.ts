@@ -16,10 +16,10 @@
 //
 // No `chrome` here: every side effect goes through JobDeps, so the machine is unit-tested with fakes.
 
-import type { JobErrorCode, StartMode } from './job-protocol';
+import type { JobErrorCode, JobStatus, StartMode } from './job-protocol';
 import type { OverlayCuesMsg } from './overlay-protocol';
 import { episodeKey as keyOfUrl, type Store } from './store';
-import type { TranslateOptions, TranslateResult } from './translate';
+import type { RetryWait, TranslateOptions, TranslateResult } from './translate';
 import type { Cue, Episode, JobState, RegionFrac, Settings } from './types';
 
 /** A failure with a code for `JobState.error`. Side-effect adapters throw it for failures they recognise. */
@@ -27,6 +27,8 @@ export class JobError extends Error {
   constructor(
     readonly code: JobErrorCode,
     message: string,
+    /** For a translation error: lines still without text (`JobStatus.untranslated`). */
+    readonly untranslated?: number,
   ) {
     super(message);
     this.name = 'JobError';
@@ -57,11 +59,11 @@ export interface ScanHooks {
 }
 
 export interface JobDeps {
-  store: Pick<Store, 'getEpisode' | 'putEpisode' | 'getRegion' | 'getSettings' | 'getKey'>;
+  store: Pick<Store, 'getEpisode' | 'putEpisode' | 'getRegion' | 'getSettings' | 'getKey' | 'getBatchSize'>;
   /** chrome.storage.session in the extension. */
-  session: { load(): Promise<JobState | undefined>; save(state: JobState): Promise<void> };
+  session: { load(): Promise<JobStatus | undefined>; save(state: JobStatus): Promise<void> };
   /** Tell open UIs about a new state. Must not throw. */
-  broadcast(state: JobState): void;
+  broadcast(state: JobStatus): void;
   /** Scan from the current position to the end of the video. Throws JobError for known failures. */
   scan(req: ScanRequest, hooks: ScanHooks): Promise<ScanOutcome>;
   /** Put the video back after a scan whose run was lost (service worker restart). Best effort. */
@@ -81,14 +83,14 @@ export interface JobStartInput {
 
 export interface Job {
   /** Current state (loaded from the session on first use). */
-  get(): Promise<JobState>;
+  get(): Promise<JobStatus>;
   /**
    * Starts a run and resolves with the first state it enters (scanning, translating, ready or error); the run goes
    * on in the background. While a run is active it does nothing and resolves with the current state.
    */
-  start(input: JobStartInput): Promise<JobState>;
+  start(input: JobStartInput): Promise<JobStatus>;
   /** Aborts the active run (waiting until the video is put back), then goes to idle. Saved data is kept. */
-  stop(): Promise<JobState>;
+  stop(): Promise<JobStatus>;
   /**
    * Call once when the service worker starts. A run that was translating when the worker died is restarted from the
    * stored episode; one that was scanning cannot be resumed, so the video is put back and the state becomes
@@ -151,17 +153,17 @@ class Stopped extends Error {
 
 export function createJob(deps: JobDeps): Job {
   const now = deps.now ?? Date.now;
-  let state: JobState | null = null;
+  let state: JobStatus | null = null;
   let run: Run | null = null;
   let writes: Promise<void> = Promise.resolve();
 
-  async function current(): Promise<JobState> {
+  async function current(): Promise<JobStatus> {
     state ??= (await deps.session.load().catch(() => undefined)) ?? IDLE;
     return state;
   }
 
   /** Updates the state at once (so ordering is kept), then persists in order. */
-  function set(next: JobState): Promise<void> {
+  function set(next: JobStatus): Promise<void> {
     state = next;
     deps.broadcast(next);
     writes = writes.then(() => deps.session.save(next)).catch(() => {});
@@ -183,10 +185,19 @@ export function createJob(deps: JobDeps): Job {
     void set({ ...state, progress: v });
   }
 
+  /** Shows the wait for a busy provider (or its end) in the translating state. */
+  function waiting(r: Run, wait: RetryWait | null): void {
+    if (!isActive(r) || state?.phase !== 'translating') return;
+    const { wait: _old, ...rest } = state;
+    void set(wait ? { ...rest, wait } : rest);
+  }
+
   function fail(tabId: number | undefined, key: string | undefined, e: unknown): Promise<void> {
     const code: JobErrorCode = e instanceof JobError ? e.code : 'internal';
     const message = e instanceof Error ? e.message : String(e);
-    return set({ phase: 'error', tabId, episodeKey: key, progress: 0, error: { code, message } });
+    const next: JobStatus = { phase: 'error', tabId, episodeKey: key, progress: 0, error: { code, message } };
+    if (e instanceof JobError && e.untranslated !== undefined) next.untranslated = e.untranslated;
+    return set(next);
   }
 
   interface Ctx {
@@ -224,7 +235,10 @@ export function createJob(deps: JobDeps): Job {
 
   async function translateStep(r: Run, ctx: Ctx, base: Episode): Promise<Episode> {
     const { settings } = ctx;
-    const apiKey = await deps.store.getKey(settings.provider);
+    const [apiKey, batchSize] = await Promise.all([
+      deps.store.getKey(settings.provider),
+      deps.store.getBatchSize().catch(() => undefined),
+    ]);
     check(r);
     let latest = base;
     let saving: Promise<void> = Promise.resolve();
@@ -241,8 +255,10 @@ export function createJob(deps: JobDeps): Job {
     // Only cues without text are sent: a fresh scan and a retranslate have none, an unfinished run keeps what it has.
     const result = await deps.translate(base.cues, settings, {
       apiKey,
+      batchSize,
       keepTranslated: true,
       signal: r.ctrl.signal,
+      onWait: (wait) => waiting(r, wait),
       onProgress: (done, total, cues) => {
         void save(cues, false).catch(() => {});
         progress(r, total ? done / total : 1);
@@ -251,7 +267,11 @@ export function createJob(deps: JobDeps): Job {
     // Batches already saved stay saved, even after a stop or a failure.
     await saving.catch(() => {});
     check(r);
-    if (result.failure) throw new JobError(result.failure.code, result.failure.message);
+    if (result.failure) {
+      // The count the user sees is what the next start will send: every line, old or new, still without text.
+      const left = mergeTranslations(base.cues, result.cues).filter((c) => c.text === undefined).length;
+      throw new JobError(result.failure.code, result.failure.message, left);
+    }
     // Complete means every line has a usable text. Lines the model never answered or answered badly (result.errors)
     // leave it incomplete, so the next start ("Continue translating") sends just those lines again. The overlay still
     // shows the lines that have text.
@@ -285,7 +305,7 @@ export function createJob(deps: JobDeps): Job {
     }
   }
 
-  async function start({ tabId, url, mode = 'auto' }: JobStartInput): Promise<JobState> {
+  async function start({ tabId, url, mode = 'auto' }: JobStartInput): Promise<JobStatus> {
     await current();
     if (run) return state!;
     const ctrl = new AbortController();
@@ -324,7 +344,7 @@ export function createJob(deps: JobDeps): Job {
     return snapshot;
   }
 
-  async function stop(): Promise<JobState> {
+  async function stop(): Promise<JobStatus> {
     const s = await current();
     const r = run;
     run = null;
