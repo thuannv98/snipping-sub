@@ -1,0 +1,12 @@
+node_modules/
+.output/
+.wxt/
+public/
+package-lock.json
+docs/
+fixtures/
+spike-tests/
+test-results/
+playwright-report/
+.evidences/
+.claude/

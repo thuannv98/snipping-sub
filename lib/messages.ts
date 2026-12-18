@@ -1,0 +1,79 @@
+import type { Caption } from './captions';
+
+/** Crop region, as a percentage of the tab capture frame (0 to 100). */
+export type Region = { x: number; y: number; w: number; h: number };
+
+export type Settings = {
+  region: Region;
+  /** Drop text segments with confidence below this. */
+  minConfidence: number;
+  /** Downscale the crop to at most this many pixels wide before OCR. */
+  ocrMaxWidth: number;
+  /** Drop text that repeats across many different lines (watermark). */
+  dropWatermark: boolean;
+};
+
+export const DEFAULT_SETTINGS: Settings = {
+  region: { x: 10, y: 72, w: 80, h: 20 },
+  minConfidence: 0.8,
+  ocrMaxWidth: 1280,
+  dropWatermark: true,
+};
+
+/**
+ * Background -> offscreen, sent by lib/scan-driver.ts. `scan-start` opens the tab capture (with a stream ID, which is
+ * single use) and starts the pre-scan; `scan-state` polls it; `stop` closes the capture.
+ */
+export type OffscreenMsg = { to: 'offscreen' } & (
+  { type: 'scan-start'; streamId: string; settings: Settings } | { type: 'scan-state' } | { type: 'stop' }
+);
+
+/**
+ * Video clock during the pre-scan. The video page sends it to the background (to: 'bg'),
+ * which forwards it to offscreen (to: 'offscreen').
+ */
+export type VideoTimeMsg = {
+  to: 'bg' | 'offscreen';
+  type: 'vt';
+  t: number;
+  rate: number;
+  req: number;
+  done: boolean;
+  note?: string;
+  /** With `done`: spans of video time [from, to] (seconds) that were never painted on screen. */
+  holes?: Array<[number, number]>;
+};
+
+/** One subtitle line captured by the pre-scan, with video timestamps (seconds). */
+export type ScanCaption = Caption;
+
+export type ScanResult = {
+  captions: ScanCaption[];
+  requestedRate: number;
+  /** Measured real rate: video seconds elapsed per wall-clock second. */
+  measuredRate: number;
+  videoSeconds: number;
+  scanWallSeconds: number;
+  ocrWallSeconds: number;
+  frames: number;
+  /** Text segments dropped for lying outside the subtitle band (watermarks, scene text). */
+  droppedByBand: number;
+  /** Diagnostic note from the video page: real rate, page rate resets, buffer state. */
+  pageNote?: string;
+  ocrP50: number;
+  ocrP90: number;
+  stream: string;
+  ocrInput: string;
+};
+
+export type ScanState = {
+  phase: 'idle' | 'scanning' | 'ocr' | 'done';
+  frames: number;
+  queued: number;
+  captions: number;
+  videoTime: number;
+  error?: string;
+  result?: ScanResult;
+};
+
+export type Reply<T = unknown> = { ok: true; data: T } | { ok: false; error: string };

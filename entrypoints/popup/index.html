@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="vi">
+  <head>
+    <meta charset="utf-8" />
+    <title></title>
+    <style>
+      body {
+        width: 340px;
+        margin: 0;
+        padding: 12px;
+        font:
+          13px/1.4 system-ui,
+          sans-serif;
+        color: #1a1a1a;
+      }
+      h1 {
+        font-size: 14px;
+        margin: 0 0 10px;
+      }
+      h2 {
+        font-size: 12px;
+        margin: 10px 0 4px;
+        color: #444;
+      }
+      button {
+        font: inherit;
+        padding: 4px 10px;
+        cursor: pointer;
+      }
+      button.primary {
+        width: 100%;
+        padding: 8px;
+        font-size: 14px;
+        font-weight: 600;
+      }
+      progress {
+        width: 100%;
+        margin-top: 8px;
+      }
+      [hidden] {
+        display: none !important;
+      }
+      .message {
+        margin: 6px 0 0;
+        color: #333;
+      }
+      .error {
+        margin-top: 8px;
+        padding: 8px;
+        border-radius: 6px;
+        background: #fdecea;
+        color: #7a1c12;
+      }
+      .error p {
+        margin: 0 0 6px;
+      }
+      details {
+        margin-top: 12px;
+        border-top: 1px solid #ddd;
+        padding-top: 8px;
+      }
+      summary {
+        cursor: pointer;
+        font-weight: 600;
+      }
+      label,
+      .field {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        margin-top: 8px;
+        font-size: 12px;
+        color: #444;
+      }
+      .field button {
+        align-self: flex-start;
+      }
+      select,
+      input {
+        font: inherit;
+        padding: 3px 4px;
+      }
+      .row {
+        display: flex;
+        gap: 6px;
+        margin-top: 6px;
+      }
+      .row input {
+        flex: 1;
+      }
+      .status {
+        margin: 4px 0 0;
+        font-size: 12px;
+        color: #555;
+      }
+      .episodes {
+        list-style: none;
+        margin: 0;
+        padding: 0;
+        max-height: 180px;
+        overflow-y: auto;
+      }
+      .episodes li {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 6px;
+        padding: 4px 0;
+        border-bottom: 1px solid #eee;
+      }
+      .ep {
+        display: flex;
+        flex-direction: column;
+        min-width: 0;
+      }
+      .ep-key {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      pre {
+        white-space: pre-wrap;
+        word-break: break-word;
+        background: #f5f5f5;
+        padding: 6px;
+        font-size: 11px;
+        max-height: 160px;
+        overflow-y: auto;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

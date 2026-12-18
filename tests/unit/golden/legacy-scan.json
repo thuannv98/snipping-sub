@@ -1,0 +1,520 @@
+[
+  {
+    "input": {
+      "file": "scan-0.3.7-4x-8x-16x.txt",
+      "rate": 4,
+      "seed": 1,
+      "step": 0.12,
+      "watermark": true,
+      "dropWatermark": true
+    },
+    "firstPass": {
+      "count": 96,
+      "sha": "7de21199903caa0c"
+    },
+    "final": {
+      "count": 97,
+      "sha": "d4e1fd26ccce8acb"
+    },
+    "droppedByBand": 0,
+    "band": {
+      "centre": 0.6997364028763481,
+      "tol": 0.35785375902894884
+    }
+  },
+  {
+    "input": {
+      "file": "scan-0.3.7-4x-8x-16x.txt",
+      "rate": 4,
+      "seed": 2,
+      "step": 0.3,
+      "watermark": true,
+      "dropWatermark": false
+    },
+    "firstPass": {
+      "count": 265,
+      "sha": "b216d33ed500ea38"
+    },
+    "final": {
+      "count": 68,
+      "sha": "8458ddbd0b06a002"
+    },
+    "droppedByBand": 221,
+    "band": {
+      "centre": 0.7003350813071713,
+      "tol": 0.35958084292709824
+    }
+  },
+  {
+    "input": {
+      "file": "scan-0.3.7-4x-8x-16x.txt",
+      "rate": 4,
+      "seed": 3,
+      "step": 0.06,
+      "watermark": false,
+      "dropWatermark": true
+    },
+    "firstPass": {
+      "count": 132,
+      "sha": "41964a2dace47372"
+    },
+    "final": {
+      "count": 105,
+      "sha": "143586d681caf2f3"
+    },
+    "droppedByBand": 0,
+    "band": {
+      "centre": 0.6999055553490809,
+      "tol": 0.3598143486818299
+    }
+  },
+  {
+    "input": {
+      "file": "scan-0.3.7-4x-8x-16x.txt",
+      "rate": 8,
+      "seed": 1,
+      "step": 0.12,
+      "watermark": true,
+      "dropWatermark": true
+    },
+    "firstPass": {
+      "count": 97,
+      "sha": "dec6e9ea9ab820f9"
+    },
+    "final": {
+      "count": 104,
+      "sha": "207f6409a7e8679e"
+    },
+    "droppedByBand": 0,
+    "band": {
+      "centre": 0.6996031024057138,
+      "tol": 0.3597801386704668
+    }
+  },
+  {
+    "input": {
+      "file": "scan-0.3.7-4x-8x-16x.txt",
+      "rate": 8,
+      "seed": 2,
+      "step": 0.3,
+      "watermark": true,
+      "dropWatermark": false
+    },
+    "firstPass": {
+      "count": 268,
+      "sha": "856d174ae0860ea0"
+    },
+    "final": {
+      "count": 71,
+      "sha": "7f88644d5a7d4aaf"
+    },
+    "droppedByBand": 211,
+    "band": {
+      "centre": 0.7003359613370347,
+      "tol": 0.3593767584487796
+    }
+  },
+  {
+    "input": {
+      "file": "scan-0.3.7-4x-8x-16x.txt",
+      "rate": 8,
+      "seed": 3,
+      "step": 0.06,
+      "watermark": false,
+      "dropWatermark": true
+    },
+    "firstPass": {
+      "count": 145,
+      "sha": "4a84fdcc930794e2"
+    },
+    "final": {
+      "count": 112,
+      "sha": "ce00bc8cb9e6e463"
+    },
+    "droppedByBand": 0,
+    "band": {
+      "centre": 0.69975970548989,
+      "tol": 0.3585781495459378
+    }
+  },
+  {
+    "input": {
+      "file": "scan-0.3.7-4x-8x-16x.txt",
+      "rate": 16,
+      "seed": 1,
+      "step": 0.12,
+      "watermark": true,
+      "dropWatermark": true
+    },
+    "firstPass": {
+      "count": 82,
+      "sha": "2e47cdec5ab10f66"
+    },
+    "final": {
+      "count": 91,
+      "sha": "d08300aaf9275d93"
+    },
+    "droppedByBand": 0,
+    "band": {
+      "centre": 0.69960306991913,
+      "tol": 0.3586829646024853
+    }
+  },
+  {
+    "input": {
+      "file": "scan-0.3.7-4x-8x-16x.txt",
+      "rate": 16,
+      "seed": 2,
+      "step": 0.3,
+      "watermark": true,
+      "dropWatermark": false
+    },
+    "firstPass": {
+      "count": 257,
+      "sha": "3fd0f65059eefae7"
+    },
+    "final": {
+      "count": 70,
+      "sha": "bf16f1536085cd73"
+    },
+    "droppedByBand": 219,
+    "band": {
+      "centre": 0.6985703974360231,
+      "tol": 0.361344428518787
+    }
+  },
+  {
+    "input": {
+      "file": "scan-0.3.7-4x-8x-16x.txt",
+      "rate": 16,
+      "seed": 3,
+      "step": 0.06,
+      "watermark": false,
+      "dropWatermark": true
+    },
+    "firstPass": {
+      "count": 119,
+      "sha": "c7bd425bf9c138ab"
+    },
+    "final": {
+      "count": 98,
+      "sha": "b28ccceeb331415f"
+    },
+    "droppedByBand": 0,
+    "band": {
+      "centre": 0.6994827323184734,
+      "tol": 0.359854821106419
+    }
+  },
+  {
+    "input": {
+      "file": "scan-0.3.6-1x-4x-8x-16x.txt",
+      "rate": 1,
+      "seed": 1,
+      "step": 0.12,
+      "watermark": true,
+      "dropWatermark": true
+    },
+    "firstPass": {
+      "count": 95,
+      "sha": "90aae7391a076a6d"
+    },
+    "final": {
+      "count": 91,
+      "sha": "f1368e7627814f36"
+    },
+    "droppedByBand": 0,
+    "band": {
+      "centre": 0.6997339522559791,
+      "tol": 0.35903724560514094
+    }
+  },
+  {
+    "input": {
+      "file": "scan-0.3.6-1x-4x-8x-16x.txt",
+      "rate": 1,
+      "seed": 2,
+      "step": 0.3,
+      "watermark": true,
+      "dropWatermark": false
+    },
+    "firstPass": {
+      "count": 250,
+      "sha": "fc6be84ab08f0b77"
+    },
+    "final": {
+      "count": 71,
+      "sha": "f60732898d455714"
+    },
+    "droppedByBand": 216,
+    "band": {
+      "centre": 0.6995768363616373,
+      "tol": 0.35723813816439365
+    }
+  },
+  {
+    "input": {
+      "file": "scan-0.3.6-1x-4x-8x-16x.txt",
+      "rate": 1,
+      "seed": 3,
+      "step": 0.06,
+      "watermark": false,
+      "dropWatermark": true
+    },
+    "firstPass": {
+      "count": 149,
+      "sha": "c0241732863f4349"
+    },
+    "final": {
+      "count": 125,
+      "sha": "58cb3a689ed202dc"
+    },
+    "droppedByBand": 0,
+    "band": {
+      "centre": 0.6999850193556085,
+      "tol": 0.3598143486818299
+    }
+  },
+  {
+    "input": {
+      "file": "scan-0.3.6-1x-4x-8x-16x.txt",
+      "rate": 4,
+      "seed": 1,
+      "step": 0.12,
+      "watermark": true,
+      "dropWatermark": true
+    },
+    "firstPass": {
+      "count": 100,
+      "sha": "2d33db18b59c4118"
+    },
+    "final": {
+      "count": 97,
+      "sha": "9e0cfd990092251a"
+    },
+    "droppedByBand": 0,
+    "band": {
+      "centre": 0.6999286117547339,
+      "tol": 0.3592518539400771
+    }
+  },
+  {
+    "input": {
+      "file": "scan-0.3.6-1x-4x-8x-16x.txt",
+      "rate": 4,
+      "seed": 2,
+      "step": 0.3,
+      "watermark": true,
+      "dropWatermark": false
+    },
+    "firstPass": {
+      "count": 260,
+      "sha": "c89e770ab2348ce7"
+    },
+    "final": {
+      "count": 68,
+      "sha": "25b0fdab6a677f06"
+    },
+    "droppedByBand": 210,
+    "band": {
+      "centre": 0.6994813368727778,
+      "tol": 0.3616839510714635
+    }
+  },
+  {
+    "input": {
+      "file": "scan-0.3.6-1x-4x-8x-16x.txt",
+      "rate": 4,
+      "seed": 3,
+      "step": 0.06,
+      "watermark": false,
+      "dropWatermark": true
+    },
+    "firstPass": {
+      "count": 126,
+      "sha": "4f5064912282a203"
+    },
+    "final": {
+      "count": 97,
+      "sha": "930000f1dac00886"
+    },
+    "droppedByBand": 0,
+    "band": {
+      "centre": 0.6996554132500021,
+      "tol": 0.3600365134002641
+    }
+  },
+  {
+    "input": {
+      "file": "scan-0.3.6-1x-4x-8x-16x.txt",
+      "rate": 8,
+      "seed": 1,
+      "step": 0.12,
+      "watermark": true,
+      "dropWatermark": true
+    },
+    "firstPass": {
+      "count": 92,
+      "sha": "03fc38ff986e93e4"
+    },
+    "final": {
+      "count": 90,
+      "sha": "fdba734dd4b5123c"
+    },
+    "droppedByBand": 0,
+    "band": {
+      "centre": 0.6997032260596526,
+      "tol": 0.3606349686300382
+    }
+  },
+  {
+    "input": {
+      "file": "scan-0.3.6-1x-4x-8x-16x.txt",
+      "rate": 8,
+      "seed": 2,
+      "step": 0.3,
+      "watermark": true,
+      "dropWatermark": false
+    },
+    "firstPass": {
+      "count": 254,
+      "sha": "5ee6b25819ddeb55"
+    },
+    "final": {
+      "count": 57,
+      "sha": "84cfc4e9a2b7b307"
+    },
+    "droppedByBand": 221,
+    "band": {
+      "centre": 0.6992499968160629,
+      "tol": 0.36129489169456064
+    }
+  },
+  {
+    "input": {
+      "file": "scan-0.3.6-1x-4x-8x-16x.txt",
+      "rate": 8,
+      "seed": 3,
+      "step": 0.06,
+      "watermark": false,
+      "dropWatermark": true
+    },
+    "firstPass": {
+      "count": 117,
+      "sha": "395a188e2b3f6055"
+    },
+    "final": {
+      "count": 94,
+      "sha": "2a080f879469cdae"
+    },
+    "droppedByBand": 0,
+    "band": {
+      "centre": 0.6999609733466259,
+      "tol": 0.3600365134002641
+    }
+  },
+  {
+    "input": {
+      "file": "scan-0.3.6-1x-4x-8x-16x.txt",
+      "rate": 16,
+      "seed": 1,
+      "step": 0.12,
+      "watermark": true,
+      "dropWatermark": true
+    },
+    "firstPass": {
+      "count": 69,
+      "sha": "3a0b74575bf18522"
+    },
+    "final": {
+      "count": 72,
+      "sha": "02f136877c87c0c7"
+    },
+    "droppedByBand": 0,
+    "band": {
+      "centre": 0.7004539830015635,
+      "tol": 0.359055967759341
+    }
+  },
+  {
+    "input": {
+      "file": "scan-0.3.6-1x-4x-8x-16x.txt",
+      "rate": 16,
+      "seed": 2,
+      "step": 0.3,
+      "watermark": true,
+      "dropWatermark": false
+    },
+    "firstPass": {
+      "count": 233,
+      "sha": "f3b7d40e81476ebd"
+    },
+    "final": {
+      "count": 46,
+      "sha": "352c645e82ee18b5"
+    },
+    "droppedByBand": 221,
+    "band": {
+      "centre": 0.7006631768637964,
+      "tol": 0.35824709419626743
+    }
+  },
+  {
+    "input": {
+      "file": "scan-0.3.6-1x-4x-8x-16x.txt",
+      "rate": 16,
+      "seed": 3,
+      "step": 0.06,
+      "watermark": false,
+      "dropWatermark": true
+    },
+    "firstPass": {
+      "count": 107,
+      "sha": "f7d81defbe04ab64"
+    },
+    "final": {
+      "count": 107,
+      "sha": "02879a267f58e337"
+    },
+    "droppedByBand": 0,
+    "band": {
+      "centre": 0.6995369930191206,
+      "tol": 0.35951653058175
+    }
+  },
+  {
+    "input": {
+      "file": "scan-0.3.7-4x-8x-16x.txt",
+      "rate": 4,
+      "seed": 4,
+      "step": 0.3,
+      "watermark": false,
+      "dropWatermark": false,
+      "firstCaptions": 2
+    },
+    "firstPass": {
+      "count": 2,
+      "sha": "065f9ce15f120844"
+    },
+    "final": {
+      "count": 2,
+      "sha": "065f9ce15f120844"
+    },
+    "droppedByBand": 0,
+    "band": null,
+    "full": [
+      {
+        "start": 1.24,
+        "end": 1.796,
+        "text": "里面办喜事",
+        "reads": 2
+      },
+      {
+        "start": 2.105,
+        "end": 3.871,
+        "text": "你送我进去",
+        "reads": 6
+      }
+    ]
+  }
+]

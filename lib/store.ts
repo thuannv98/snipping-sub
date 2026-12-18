@@ -1,0 +1,237 @@
+// Persistent storage for episodes, subtitle regions, settings and API keys (A-03).
+//
+// Everything lives in chrome.storage.local, reached through the small StorageArea interface so tests can use an
+// in-memory fake. Layout, one storage item per record:
+//
+//   episode:<episodeKey>   Episode
+//   region:<origin>        RegionFrac
+//   settings.v1            Settings
+//   apiKey:<provider>      string
+//
+// One item per episode (rather than one big array) keeps each write small and lets the service worker and the
+// popup write different episodes at the same time without one overwriting the other. There is no separate index:
+// listing and eviction read the episode items directly, so there is no shared record that can drift out of sync.
+// With MAX_EPISODES at 50 and a few tens of KB per episode this stays well under the 10 MB storage.local quota.
+//
+// API keys sit under their own items. Only getKey returns one, and no error thrown here contains one.
+
+import type { Episode, RegionFrac, Settings } from './types';
+
+/** The subset of chrome.storage.StorageArea the store uses. `browser.storage.local` satisfies it. */
+export interface StorageArea {
+  get(keys: string | string[] | null): Promise<Record<string, unknown>>;
+  set(items: Record<string, unknown>): Promise<void>;
+  remove(keys: string | string[]): Promise<void>;
+}
+
+export type Provider = Settings['provider'];
+
+/** Most episodes kept. Provisional: the owner has not settled the number. */
+export const MAX_EPISODES = 50;
+
+/** Cheapest Gemini Flash-Lite preset in lib/llm.ts. Model ids there are not yet checked against Google's docs. */
+export const DEFAULT_MODEL = 'gemini-3.1-flash-lite';
+
+export const DEFAULT_SETTINGS: Readonly<Settings> = Object.freeze({
+  provider: 'gemini',
+  model: DEFAULT_MODEL,
+  scanRate: 8,
+  sourceLang: 'zh-Hans',
+  targetLang: 'vi',
+  cueLeadSeconds: 0.2,
+});
+
+export const PROVIDERS: readonly Provider[] = ['gemini', 'anthropic', 'openai-compatible'];
+
+const EPISODE_PREFIX = 'episode:';
+const REGION_PREFIX = 'region:';
+const SETTINGS_ITEM = 'settings.v1';
+const KEY_PREFIX = 'apiKey:';
+
+/**
+ * Stable key for the video at `url`, so the same video maps to the same episode whatever tracking params it has.
+ * Douyin: `douyin:<id>` from `modal_id` or `/video/<id>`. YouTube: `youtube:<id>` from `v`, `youtu.be/<id>`,
+ * `/shorts/<id>`, `/embed/<id>` or `/live/<id>`. Anything else: origin + path, without query or hash.
+ * Throws TypeError for a string that is not an absolute URL.
+ */
+export function episodeKey(url: string): string {
+  const u = new URL(url);
+  const host = u.hostname;
+
+  if (isHost(host, 'douyin.com')) {
+    // modal_id names the video open over another page (feed, user page), so it wins over the path.
+    const id = u.searchParams.get('modal_id') ?? u.pathname.match(/^\/video\/(\d+)/)?.[1];
+    if (id && /^\d+$/.test(id)) return `douyin:${id}`;
+  }
+
+  if (isHost(host, 'youtube.com') || isHost(host, 'youtube-nocookie.com')) {
+    const id = u.searchParams.get('v') ?? u.pathname.match(/^\/(?:shorts|embed|live)\/([\w-]+)/)?.[1];
+    if (id) return `youtube:${id}`;
+  }
+  if (host === 'youtu.be') {
+    const id = u.pathname.match(/^\/([\w-]+)/)?.[1];
+    if (id) return `youtube:${id}`;
+  }
+
+  return u.origin + u.pathname;
+}
+
+function isHost(host: string, domain: string): boolean {
+  return host === domain || host.endsWith('.' + domain);
+}
+
+export interface Store {
+  getEpisode(key: string): Promise<Episode | undefined>;
+  /** Saves the episode under `episode.key`, then evicts the oldest by `scannedAt` beyond MAX_EPISODES. */
+  putEpisode(episode: Episode): Promise<void>;
+  /** All saved episodes, newest `scannedAt` first. */
+  listEpisodes(): Promise<Episode[]>;
+  deleteEpisode(key: string): Promise<void>;
+
+  /** Region for the origin of `urlOrOrigin` (a page URL or an origin). */
+  getRegion(urlOrOrigin: string): Promise<RegionFrac | undefined>;
+  putRegion(urlOrOrigin: string, region: RegionFrac): Promise<void>;
+
+  /** Stored settings over DEFAULT_SETTINGS. Unknown or invalid stored fields are ignored. */
+  getSettings(): Promise<Settings>;
+  /** Merges `patch` into the current settings and returns the result. Only Settings fields are stored. */
+  putSettings(patch: Partial<Settings>): Promise<Settings>;
+
+  getKey(provider: Provider): Promise<string | undefined>;
+  /** Stores the trimmed key; an empty key removes it. */
+  putKey(provider: Provider, key: string): Promise<void>;
+}
+
+/** In the extension: `createStore(browser.storage.local)`. In tests: `createStore(new MemoryStorage())`. */
+export function createStore(area: StorageArea, maxEpisodes = MAX_EPISODES): Store {
+  async function allEpisodes(): Promise<Episode[]> {
+    const all = await area.get(null);
+    return Object.entries(all)
+      .filter(([k]) => k.startsWith(EPISODE_PREFIX))
+      .map(([, v]) => v as Episode);
+  }
+
+  async function getSettings(): Promise<Settings> {
+    const stored = (await area.get(SETTINGS_ITEM))[SETTINGS_ITEM];
+    return sanitizeSettings({ ...DEFAULT_SETTINGS, ...(isObject(stored) ? stored : {}) });
+  }
+
+  return {
+    getSettings,
+
+    async getEpisode(key) {
+      const item = EPISODE_PREFIX + key;
+      return (await area.get(item))[item] as Episode | undefined;
+    },
+
+    async putEpisode(episode) {
+      if (!episode.key) throw new Error('Episode has no key');
+      await area.set({ [EPISODE_PREFIX + episode.key]: episode });
+      const others = (await allEpisodes()).filter((e) => e.key !== episode.key);
+      const excess = others.length + 1 - maxEpisodes;
+      if (excess <= 0) return;
+      // Never evict the episode just written, even if its scannedAt is the oldest.
+      const doomed = others.sort(byOldest).slice(0, excess);
+      await area.remove(doomed.map((e) => EPISODE_PREFIX + e.key));
+    },
+
+    async listEpisodes() {
+      return (await allEpisodes()).sort(byOldest).reverse();
+    },
+
+    async deleteEpisode(key) {
+      await area.remove(EPISODE_PREFIX + key);
+    },
+
+    async getRegion(urlOrOrigin) {
+      const item = REGION_PREFIX + new URL(urlOrOrigin).origin;
+      return (await area.get(item))[item] as RegionFrac | undefined;
+    },
+
+    async putRegion(urlOrOrigin, region) {
+      const { x, y, w, h } = region;
+      const ok = [x, y, w, h].every(Number.isFinite) && x >= 0 && y >= 0 && w > 0 && h > 0 && x + w <= 1 && y + h <= 1;
+      if (!ok) throw new RangeError('Region must lie within 0..1 of the video box');
+      await area.set({ [REGION_PREFIX + new URL(urlOrOrigin).origin]: { x, y, w, h } });
+    },
+
+    async putSettings(patch) {
+      const next = sanitizeSettings({ ...(await getSettings()), ...patch });
+      await area.set({ [SETTINGS_ITEM]: next });
+      return next;
+    },
+
+    async getKey(provider) {
+      const item = KEY_PREFIX + checkProvider(provider);
+      const key = (await area.get(item))[item];
+      return typeof key === 'string' && key ? key : undefined;
+    },
+
+    async putKey(provider, key) {
+      const item = KEY_PREFIX + checkProvider(provider);
+      const trimmed = typeof key === 'string' ? key.trim() : '';
+      try {
+        if (trimmed) await area.set({ [item]: trimmed });
+        else await area.remove(item);
+      } catch {
+        // Drop the original error: a storage backend could echo the value back in its message.
+        throw new Error(`Could not save the API key for ${provider}`);
+      }
+    },
+  };
+}
+
+function byOldest(a: Episode, b: Episode): number {
+  return a.scannedAt - b.scannedAt || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
+}
+
+function checkProvider(provider: Provider): Provider {
+  if (!PROVIDERS.includes(provider)) throw new Error(`Unknown provider: ${String(provider)}`);
+  return provider;
+}
+
+function isObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+
+/** Keeps only valid Settings fields, falling back to DEFAULT_SETTINGS. Anything else (an apiKey, say) is dropped. */
+function sanitizeSettings(s: Record<string, unknown>): Settings {
+  const d = DEFAULT_SETTINGS;
+  const out: Settings = {
+    provider: PROVIDERS.includes(s.provider as Provider) ? (s.provider as Provider) : d.provider,
+    model: typeof s.model === 'string' && s.model.trim() ? s.model.trim() : d.model,
+    scanRate: s.scanRate === 4 || s.scanRate === 8 ? s.scanRate : d.scanRate,
+    sourceLang: s.sourceLang === 'zh-Hans' || s.sourceLang === 'en' ? s.sourceLang : d.sourceLang,
+    targetLang: 'vi',
+    cueLeadSeconds:
+      typeof s.cueLeadSeconds === 'number' && Number.isFinite(s.cueLeadSeconds) ? s.cueLeadSeconds : d.cueLeadSeconds,
+  };
+  if (typeof s.baseUrl === 'string' && s.baseUrl.trim()) out.baseUrl = s.baseUrl.trim();
+  return out;
+}
+
+/**
+ * In-memory StorageArea for tests and tools. Values are JSON round-tripped like chrome.storage does, so callers
+ * cannot mutate stored data through a reference and `undefined` fields disappear.
+ */
+export class MemoryStorage implements StorageArea {
+  readonly data = new Map<string, string>();
+
+  async get(keys: string | string[] | null): Promise<Record<string, unknown>> {
+    const wanted = keys === null ? [...this.data.keys()] : typeof keys === 'string' ? [keys] : keys;
+    const out: Record<string, unknown> = {};
+    for (const k of wanted) {
+      const v = this.data.get(k);
+      if (v !== undefined) out[k] = JSON.parse(v);
+    }
+    return out;
+  }
+
+  async set(items: Record<string, unknown>): Promise<void> {
+    for (const [k, v] of Object.entries(items)) this.data.set(k, JSON.stringify(v));
+  }
+
+  async remove(keys: string | string[]): Promise<void> {
+    for (const k of typeof keys === 'string' ? [keys] : keys) this.data.delete(k);
+  }
+}

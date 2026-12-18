@@ -1,0 +1,350 @@
+{
+  "extName": {
+    "message": "Dịch phụ đề hardsub",
+    "description": "Extension name (manifest name and toolbar button title)."
+  },
+  "extDescription": {
+    "message": "Quét phụ đề in cứng trên video bằng OCR, dịch cả tập sang tiếng Việt.",
+    "description": "Extension description in the manifest (shown on chrome://extensions and the Web Store)."
+  },
+  "regionPickHint": {
+    "message": "Kéo chuột để khoanh vùng phụ đề. Enter để nhận, Esc để huỷ.",
+    "description": "Shown at the top of the page while the user picks the subtitle region."
+  },
+  "regionPickHintSaved": {
+    "message": "Khung nét đứt là vùng đang dùng. Enter để giữ, hoặc kéo để chọn lại. Esc để huỷ.",
+    "description": "Picking hint when this site already has a saved region, drawn as the starting selection."
+  },
+  "regionPickEmpty": {
+    "message": "Chưa có vùng nào. Hãy kéo chuột quanh dòng phụ đề trước.",
+    "description": "Enter was pressed before any rectangle was drawn."
+  },
+  "regionOutsideVideo": {
+    "message": "Vùng này không nằm trên video. Hãy kéo quanh dòng phụ đề trong khung video.",
+    "description": "The drawn rectangle does not sit on a video; the user can drag again."
+  },
+  "regionNoVideo": {
+    "message": "Không tìm thấy video nào trên trang này.",
+    "description": "Picking was started on a page with no visible video."
+  },
+  "regionSaveFailed": {
+    "message": "Không lưu được vùng phụ đề. Hãy thử lại.",
+    "description": "Writing the region to storage failed."
+  },
+  "regionSaved": {
+    "message": "Đã lưu vùng phụ đề cho trang này.",
+    "description": "Shown next to the region outline after the user accepts."
+  },
+  "popupTitle": {
+    "message": "Dịch phụ đề hardsub",
+    "description": "Popup heading."
+  },
+  "actionScanAndTranslate": {
+    "message": "Quét và dịch",
+    "description": "Main popup button when nothing runs: scan the video, then translate."
+  },
+  "actionStop": {
+    "message": "Dừng",
+    "description": "Main popup button while scanning or translating."
+  },
+  "actionShowTranslation": {
+    "message": "Hiện bản dịch",
+    "description": "Main popup button when a complete translation is saved for this video: show it on the video again."
+  },
+  "actionContinueTranslation": {
+    "message": "Dịch tiếp",
+    "description": "Main popup button when the video is scanned but the translation is missing or unfinished."
+  },
+  "actionRetranslate": {
+    "message": "Dịch lại",
+    "description": "Popup button: keep the scanned lines and translate them all again."
+  },
+  "actionRescan": {
+    "message": "Quét lại",
+    "description": "Popup button: scan the video again from the current position, then translate."
+  },
+  "actionRescanHint": {
+    "message": "Quét lại từ chỗ đang xem đến hết video, rồi dịch. Bản cũ chỉ bị thay khi quét xong.",
+    "description": "Tooltip of the rescan button."
+  },
+  "actionRetranslateHint": {
+    "message": "Giữ các câu đã quét, dịch lại toàn bộ.",
+    "description": "Tooltip of the retranslate button."
+  },
+  "phaseScanning": {
+    "message": "Đang quét phụ đề: $1%",
+    "description": "Progress text while scanning. $1 is a percentage."
+  },
+  "phaseTranslating": {
+    "message": "Đang dịch: $1%",
+    "description": "Progress text while translating. $1 is a percentage."
+  },
+  "phaseReady": {
+    "message": "Bản dịch đã sẵn sàng. Bấm phát để xem, nếu không thấy thì bấm Hiện bản dịch.",
+    "description": "Shown when the job is ready on this tab."
+  },
+  "busyHint": {
+    "message": "Có thể đóng cửa sổ này, việc vẫn chạy tiếp.",
+    "description": "Shown while scanning or translating."
+  },
+  "noTab": {
+    "message": "Mở một trang video rồi bấm lại biểu tượng extension.",
+    "description": "The active tab has no usable page."
+  },
+  "errorBadUrl": {
+    "message": "Không đọc được địa chỉ của trang này. Mở trang video rồi thử lại.",
+    "description": "Job error bad-url."
+  },
+  "errorNoRegion": {
+    "message": "Chưa chọn vùng phụ đề cho trang này. Bấm Chọn vùng phụ đề rồi khoanh quanh dòng phụ đề.",
+    "description": "Job error no-region."
+  },
+  "errorNoVideo": {
+    "message": "Không thấy video nào dưới vùng phụ đề. Để video hiện trên màn hình rồi thử lại.",
+    "description": "Job error no-video."
+  },
+  "errorRegionOffScreen": {
+    "message": "Vùng phụ đề nằm ngoài phần đang hiện của trang. Cuộn cho video hiện đủ rồi thử lại.",
+    "description": "Job error region-off-screen."
+  },
+  "errorCapture": {
+    "message": "Không chụp được hình của tab. Tải lại trang video rồi thử lại.",
+    "description": "Job error capture."
+  },
+  "errorScan": {
+    "message": "Quét không thành công. Xem mục Chẩn đoán để biết lý do, rồi thử lại.",
+    "description": "Job error scan."
+  },
+  "errorNoCues": {
+    "message": "Quét xong nhưng không đọc được câu phụ đề nào. Kiểm tra lại vùng phụ đề rồi quét lại.",
+    "description": "Job error no-cues."
+  },
+  "errorInterrupted": {
+    "message": "Lượt quét bị ngắt giữa chừng, video đã về chỗ cũ. Bấm Quét và dịch để làm lại.",
+    "description": "Job error interrupted."
+  },
+  "errorOverlay": {
+    "message": "Đã dịch xong nhưng không hiện được bản dịch trên trang. Tải lại trang rồi bấm Quét và dịch.",
+    "description": "Job error overlay."
+  },
+  "errorNoKey": {
+    "message": "Chưa có API key. Mở Cài đặt để nhập.",
+    "description": "Job error no-key."
+  },
+  "errorBadKey": {
+    "message": "API key bị từ chối. Mở Cài đặt để kiểm tra lại key.",
+    "description": "Job error bad-key."
+  },
+  "errorQuota": {
+    "message": "Đã hết hạn mức gọi của nhà cung cấp. Đợi một lúc rồi bấm Quét và dịch để dịch tiếp.",
+    "description": "Job error quota. Scanned cues are kept."
+  },
+  "errorNetwork": {
+    "message": "Mất kết nối tới nhà cung cấp. Kiểm tra mạng rồi bấm Quét và dịch để dịch tiếp.",
+    "description": "Job error network. Scanned cues are kept."
+  },
+  "errorProvider": {
+    "message": "Nhà cung cấp báo lỗi. Kiểm tra tên mô hình trong Cài đặt rồi thử lại.",
+    "description": "Job error provider."
+  },
+  "errorInternal": {
+    "message": "Có lỗi không mong muốn. Hãy thử lại.",
+    "description": "Job error internal, or an unknown code."
+  },
+  "actionPickRegion": {
+    "message": "Chọn vùng phụ đề",
+    "description": "Button next to an error that needs a subtitle region."
+  },
+  "actionOpenSettings": {
+    "message": "Mở Cài đặt",
+    "description": "Button next to an error that needs a settings change."
+  },
+  "settingsTitle": {
+    "message": "Cài đặt",
+    "description": "Settings section heading."
+  },
+  "settingsProvider": {
+    "message": "Nhà cung cấp",
+    "description": "Label of the translation provider list."
+  },
+  "providerGemini": {
+    "message": "Google Gemini",
+    "description": "Provider name."
+  },
+  "providerAnthropic": {
+    "message": "Anthropic Claude",
+    "description": "Provider name."
+  },
+  "providerOpenAiCompatible": {
+    "message": "OpenAI hoặc API tương thích",
+    "description": "Provider name: OpenAI or any API following the chat/completions standard."
+  },
+  "settingsModel": {
+    "message": "Mô hình",
+    "description": "Label of the model field."
+  },
+  "settingsModelPlaceholder": {
+    "message": "Tên mô hình chính xác của nhà cung cấp",
+    "description": "Placeholder of the free-text model field."
+  },
+  "settingsBaseUrl": {
+    "message": "Địa chỉ máy chủ (base URL)",
+    "description": "Label of the base URL field for OpenAI-compatible APIs."
+  },
+  "settingsBaseUrlSave": {
+    "message": "Lưu địa chỉ",
+    "description": "Button that saves the base URL and asks for access to that host."
+  },
+  "baseUrlInvalid": {
+    "message": "Địa chỉ phải bắt đầu bằng https://",
+    "description": "The base URL is not a valid https URL."
+  },
+  "baseUrlSaved": {
+    "message": "Đã lưu địa chỉ máy chủ.",
+    "description": "The base URL was saved and access granted."
+  },
+  "baseUrlDenied": {
+    "message": "Chưa được cấp quyền truy cập $1. Dịch sẽ không chạy cho tới khi cấp quyền.",
+    "description": "Host access was refused. $1 is the host."
+  },
+  "settingsKey": {
+    "message": "API key",
+    "description": "Label of the API key field."
+  },
+  "keyPlaceholderEmpty": {
+    "message": "Dán API key vào đây",
+    "description": "Placeholder of the key field when no key is saved."
+  },
+  "keyPlaceholderSaved": {
+    "message": "Đã lưu key. Dán key mới để thay.",
+    "description": "Placeholder of the key field when a key is saved. The key itself is never shown."
+  },
+  "keySave": {
+    "message": "Lưu key",
+    "description": "Button that saves the key."
+  },
+  "keyTest": {
+    "message": "Kiểm tra key",
+    "description": "Button that makes one small call to check the key."
+  },
+  "keyClear": {
+    "message": "Xoá key",
+    "description": "Button that removes the saved key."
+  },
+  "keySaved": {
+    "message": "Đã lưu key.",
+    "description": "The key was saved."
+  },
+  "keyCleared": {
+    "message": "Đã xoá key.",
+    "description": "The key was removed."
+  },
+  "keySaveFailed": {
+    "message": "Không lưu được key. Hãy thử lại.",
+    "description": "Writing the key to storage failed."
+  },
+  "keyTesting": {
+    "message": "Đang kiểm tra key",
+    "description": "Shown while the test call runs."
+  },
+  "keyTestOk": {
+    "message": "Key dùng được.",
+    "description": "Test call succeeded."
+  },
+  "keyTestNoKey": {
+    "message": "Chưa có key để kiểm tra. Dán key vào ô trên.",
+    "description": "Test clicked with no key."
+  },
+  "keyTestBadKey": {
+    "message": "Key bị từ chối. Kiểm tra lại key và nhà cung cấp.",
+    "description": "Test call: key rejected."
+  },
+  "keyTestQuota": {
+    "message": "Key đúng nhưng đã hết hạn mức hoặc đang bị giới hạn lượt gọi. Thử lại sau.",
+    "description": "Test call: HTTP 429."
+  },
+  "keyTestNetwork": {
+    "message": "Không kết nối được tới nhà cung cấp. Kiểm tra mạng hoặc địa chỉ máy chủ.",
+    "description": "Test call: network error."
+  },
+  "keyTestProvider": {
+    "message": "Nhà cung cấp báo lỗi. Kiểm tra tên mô hình.",
+    "description": "Test call: other HTTP error."
+  },
+  "settingsScanRate": {
+    "message": "Tốc độ quét",
+    "description": "Label of the scan rate choice."
+  },
+  "scanRate4": {
+    "message": "4x (chậm hơn, dùng khi 8x bị sót câu)",
+    "description": "Scan rate option."
+  },
+  "scanRate8": {
+    "message": "8x (nhanh hơn)",
+    "description": "Scan rate option."
+  },
+  "settingsRegion": {
+    "message": "Vùng phụ đề",
+    "description": "Label of the region row."
+  },
+  "actionRepickRegion": {
+    "message": "Chọn lại vùng phụ đề",
+    "description": "Button that starts picking the subtitle region on the page again."
+  },
+  "regionShortcut": {
+    "message": "Phím tắt: $1",
+    "description": "Keyboard shortcut for picking the region. $1 is the key combination."
+  },
+  "regionUnavailable": {
+    "message": "Không chọn vùng được trên trang này. Mở trang video rồi thử lại.",
+    "description": "The picker could not run on the active tab."
+  },
+  "regionBusy": {
+    "message": "Trang đang ở chế độ chọn vùng.",
+    "description": "A pick is already in progress on the page."
+  },
+  "episodesTitle": {
+    "message": "Tập đã lưu",
+    "description": "Saved episodes list heading."
+  },
+  "episodesEmpty": {
+    "message": "Chưa có tập nào.",
+    "description": "No saved episodes."
+  },
+  "episodeMeta": {
+    "message": "$1, $2 câu",
+    "description": "Saved episode details. $1 is the scan date, $2 the number of lines."
+  },
+  "episodeMetaPartial": {
+    "message": "$1, $2 câu, chưa dịch xong",
+    "description": "Saved episode details when the translation is incomplete or missing."
+  },
+  "episodeDelete": {
+    "message": "Xoá",
+    "description": "Button that deletes a saved episode."
+  },
+  "diagTitle": {
+    "message": "Chẩn đoán",
+    "description": "Diagnostics section heading."
+  },
+  "diagEmpty": {
+    "message": "Chưa có lượt quét nào.",
+    "description": "No scan diagnostic line yet."
+  },
+  "diagCopy": {
+    "message": "Chép",
+    "description": "Button that copies the diagnostic line."
+  },
+  "diagCopied": {
+    "message": "Đã chép.",
+    "description": "The diagnostic line was copied."
+  },
+  "diagOpenBench": {
+    "message": "Mở trang thử dịch",
+    "description": "Opens the translation bench page (developer tool)."
+  },
+  "commandPickRegion": {
+    "message": "Chọn vùng phụ đề trên trang đang mở",
+    "description": "Keyboard shortcut description in chrome://extensions/shortcuts."
+  }
+}

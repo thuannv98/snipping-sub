@@ -1,0 +1,436 @@
+// The popup (A-08): one main button driven by JobState, settings and diagnostics in collapsible sections.
+//
+// Settings live in the popup rather than a separate options page: they share the popup's store and active tab, an
+// error such as `no-key` can open them in place, and there is one entrypoint less to wire and test.
+//
+// Every browser API comes in through PopupDeps, so tests mount the popup in happy-dom with fakes. The API key is
+// written to the store and never read back into the page: the key field is always emptied after a save, and the
+// popup only ever learns whether a key exists.
+
+import { t, type MessageKey } from '../../lib/i18n';
+import type { JobRequest, StartMode } from '../../lib/job-protocol';
+import { keyTestMessageKey, type KeyTestOutcome } from '../../lib/key-test';
+import { PRESETS } from '../../lib/llm';
+import type { Reply } from '../../lib/messages';
+import {
+  popupView,
+  savedState,
+  type ActiveTab,
+  type ErrorAction,
+  type PopupView,
+  type RedoAction,
+  type SavedState,
+} from '../../lib/popup-view';
+import type { RegionPickResult } from '../../lib/region-protocol';
+import { episodeKey, PROVIDERS, type Provider, type Store } from '../../lib/store';
+import { toLlmProvider } from '../../lib/translate';
+import type { JobState, Settings } from '../../lib/types';
+
+export interface PopupDeps {
+  store: Store;
+  /** The tab the popup was opened on, or undefined when there is none. */
+  activeTab(): Promise<ActiveTab | undefined>;
+  sendJob(req: JobRequest): Promise<Reply<JobState>>;
+  /** Calls `cb` with every `job-state` broadcast from the service worker. */
+  onJobState(cb: (state: JobState) => void): void;
+  pickRegion(tabId: number): Promise<RegionPickResult>;
+  /** Asks for an optional host permission, e.g. `https://example.com/*`. Must run inside a click. */
+  requestOrigin(pattern: string): Promise<boolean>;
+  /** The latest diagnostic lines: scan (`SCAN_DIAG_KEY`), then translation (`TRANSLATE_DIAG_KEY`). */
+  readDiag(): Promise<string | undefined>;
+  copyText(text: string): Promise<void>;
+  openBench(): void;
+  testKey(settings: Settings, apiKey: string | undefined): Promise<KeyTestOutcome>;
+  /** The key combination bound to region picking, if any. */
+  shortcut(): Promise<string | undefined>;
+}
+
+const PROVIDER_LABELS: Record<Provider, MessageKey> = {
+  gemini: 'providerGemini',
+  anthropic: 'providerAnthropic',
+  'openai-compatible': 'providerOpenAiCompatible',
+};
+
+type Attrs = Record<string, string>;
+
+function h<K extends keyof HTMLElementTagNameMap>(
+  doc: Document,
+  tag: K,
+  attrs: Attrs = {},
+  ...children: Array<Node | string>
+): HTMLElementTagNameMap[K] {
+  const el = doc.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+  el.append(...children);
+  return el;
+}
+
+/** Builds the popup inside `root` and wires it to `deps`. Resolves once the first state has been rendered. */
+export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<void> {
+  const doc = root.ownerDocument;
+  const { store } = deps;
+  const el = <K extends keyof HTMLElementTagNameMap>(tag: K, attrs?: Attrs, ...c: Array<Node | string>) =>
+    h(doc, tag, attrs, ...c);
+
+  const option = (label: string, value: string) => el('option', { value }, label);
+
+  // ---------- Main: button, progress, message, error ----------
+
+  const mainBtn = el('button', { id: 'main', class: 'primary' });
+  const progress = el('progress', { id: 'progress', max: '1', value: '0', hidden: '' });
+  const message = el('p', { id: 'message', class: 'message' });
+  const errorText = el('p', { id: 'error-text' });
+  const errorBtn = el('button', { id: 'error-action' });
+  const errorBox = el('div', { id: 'error', class: 'error', role: 'alert', hidden: '' }, errorText, errorBtn);
+  const redoBtns: Record<RedoAction, HTMLButtonElement> = {
+    retranslate: el('button', { id: 'retranslate', title: t('actionRetranslateHint') }, t('actionRetranslate')),
+    rescan: el('button', { id: 'rescan', title: t('actionRescanHint') }, t('actionRescan')),
+  };
+  const redoRow = el('div', { id: 'redo', class: 'row', hidden: '' }, redoBtns.retranslate, redoBtns.rescan);
+
+  // ---------- Settings ----------
+
+  const providerSel = el('select', { id: 'provider' });
+  for (const p of PROVIDERS) providerSel.add(option(t(PROVIDER_LABELS[p]), p));
+  const modelSel = el('select', { id: 'model-select' });
+  const modelInput = el('input', { id: 'model-input', type: 'text', placeholder: t('settingsModelPlaceholder') });
+  const baseUrlInput = el('input', { id: 'base-url', type: 'url', placeholder: 'https://api.openai.com/v1' });
+  const baseUrlBtn = el('button', { id: 'base-url-save' }, t('settingsBaseUrlSave'));
+  const baseUrlStatus = el('p', { id: 'base-url-status', class: 'status' });
+  const baseUrlRow = el(
+    'div',
+    { id: 'base-url-row' },
+    el('label', {}, t('settingsBaseUrl'), el('div', { class: 'row' }, baseUrlInput, baseUrlBtn)),
+    baseUrlStatus,
+  );
+  const keyInput = el('input', {
+    id: 'key',
+    type: 'password',
+    autocomplete: 'off',
+    spellcheck: 'false',
+  });
+  const keySaveBtn = el('button', { id: 'key-save' }, t('keySave'));
+  const keyTestBtn = el('button', { id: 'key-test' }, t('keyTest'));
+  const keyClearBtn = el('button', { id: 'key-clear' }, t('keyClear'));
+  const keyStatus = el('p', { id: 'key-status', class: 'status', 'aria-live': 'polite' });
+  const rateSel = el('select', { id: 'scan-rate' });
+  rateSel.add(option(t('scanRate4'), '4'));
+  rateSel.add(option(t('scanRate8'), '8'));
+  const repickBtn = el('button', { id: 'repick' }, t('actionRepickRegion'));
+  const shortcutHint = el('p', { id: 'shortcut', class: 'status' });
+  const regionStatus = el('p', { id: 'region-status', class: 'status' });
+  const episodesList = el('ul', { id: 'episodes', class: 'episodes' });
+
+  const settings = el(
+    'details',
+    { id: 'settings' },
+    el('summary', {}, t('settingsTitle')),
+    el('label', {}, t('settingsProvider'), providerSel),
+    el('label', {}, t('settingsModel'), modelSel, modelInput),
+    baseUrlRow,
+    el('label', {}, t('settingsKey'), keyInput),
+    el('div', { class: 'row' }, keySaveBtn, keyTestBtn, keyClearBtn),
+    keyStatus,
+    el('label', {}, t('settingsScanRate'), rateSel),
+    el('div', { class: 'field' }, el('span', {}, t('settingsRegion')), repickBtn, shortcutHint, regionStatus),
+    el('h2', {}, t('episodesTitle')),
+    episodesList,
+  );
+
+  // ---------- Diagnostics ----------
+
+  const diagText = el('pre', { id: 'diag-text' });
+  const diagCopyBtn = el('button', { id: 'diag-copy' }, t('diagCopy'));
+  const benchBtn = el('button', { id: 'open-bench' }, t('diagOpenBench'));
+  const diagStatus = el('p', { id: 'diag-status', class: 'status' });
+  const diag = el(
+    'details',
+    { id: 'diag' },
+    el('summary', {}, t('diagTitle')),
+    diagText,
+    el('div', { class: 'row' }, diagCopyBtn, benchBtn),
+    diagStatus,
+  );
+
+  root.replaceChildren(el('h1', {}, t('popupTitle')), mainBtn, progress, message, errorBox, redoRow, settings, diag);
+
+  // ---------- State ----------
+
+  const tab = await deps.activeTab();
+  let tabKey: string | undefined;
+  try {
+    tabKey = tab?.url ? episodeKey(tab.url) : undefined;
+  } catch {
+    tabKey = undefined;
+  }
+  let saved: SavedState = 'none';
+  let lastState: JobState | undefined;
+  let view: PopupView = popupView(undefined, tab);
+  let errorActionKind: ErrorAction | undefined;
+
+  /** Re-reads what is saved for the tab's video. A run that ends changes it, so this follows every broadcast. */
+  async function refreshSaved(): Promise<void> {
+    saved = tabKey ? savedState(await store.getEpisode(tabKey).catch(() => undefined)) : 'none';
+  }
+
+  function render(state: JobState | undefined): void {
+    lastState = state;
+    view = popupView(state, tab, saved);
+    redoRow.hidden = !view.redo.length;
+    for (const [kind, btn] of Object.entries(redoBtns)) btn.hidden = !view.redo.includes(kind as RedoAction);
+    mainBtn.textContent = t(view.button.label);
+    mainBtn.disabled = !view.button.enabled;
+    if (view.progress) {
+      progress.hidden = false;
+      progress.value = view.progress.value;
+    } else progress.hidden = true;
+    message.textContent = view.message ? t(view.message.key, ...view.message.subs) : '';
+    if (state?.phase === 'scanning' || state?.phase === 'translating') message.textContent += ' ' + t('busyHint');
+    errorBox.hidden = !view.error;
+    errorText.textContent = view.error ? t(view.error.key) : '';
+    errorActionKind = view.error?.action;
+    errorBtn.hidden = !errorActionKind;
+    errorBtn.textContent =
+      errorActionKind === 'pick-region'
+        ? t('actionPickRegion')
+        : errorActionKind === 'open-settings'
+          ? t('actionOpenSettings')
+          : '';
+  }
+
+  function applyReply(reply: Reply<JobState> | undefined): void {
+    if (reply?.ok) render(reply.data);
+    else render({ phase: 'error', progress: 0, tabId: tab?.id, error: { code: 'internal', message: '' } });
+  }
+
+  function start(mode: StartMode): void {
+    if (!tab) return;
+    // Sent straight from the click, with nothing awaited first: tabCapture needs the click's activeTab grant.
+    const req: JobRequest = { to: 'bg', type: 'job-start', tabId: tab.id, url: tab.url };
+    if (mode !== 'auto') req.mode = mode;
+    void deps.sendJob(req).then(applyReply, () => applyReply(undefined));
+  }
+
+  mainBtn.addEventListener('click', () => {
+    const action = view.button.action;
+    if (action === 'start') start('auto');
+    else if (action === 'stop') {
+      void deps.sendJob({ to: 'bg', type: 'job-stop' }).then(applyReply, () => applyReply(undefined));
+    }
+  });
+
+  async function pick(): Promise<void> {
+    regionStatus.textContent = '';
+    if (!tab) return void (regionStatus.textContent = t('regionUnavailable'));
+    const result = await deps.pickRegion(tab.id);
+    if (result.ok) regionStatus.textContent = t('regionSaved');
+    else if (result.reason === 'busy') regionStatus.textContent = t('regionBusy');
+    else if (result.reason === 'unavailable' || result.reason === 'bad-message')
+      regionStatus.textContent = t('regionUnavailable');
+    // cancelled, no-video, save-failed: the page itself told the user.
+  }
+
+  redoBtns.retranslate.addEventListener('click', () => start('retranslate'));
+  redoBtns.rescan.addEventListener('click', () => start('rescan'));
+
+  // The popup closes as soon as the user clicks the page, so the pick usually outlives it; that is fine.
+  repickBtn.addEventListener('click', () => void pick());
+  errorBtn.addEventListener('click', () => {
+    if (errorActionKind === 'pick-region') {
+      settings.open = true;
+      void pick();
+    } else if (errorActionKind === 'open-settings') {
+      settings.open = true;
+      keyInput.focus();
+    }
+  });
+
+  // ---------- Settings behaviour ----------
+
+  let current: Settings = await store.getSettings();
+
+  function presetsFor(provider: Provider) {
+    const llm = toLlmProvider(provider);
+    return PRESETS.filter((p) => p.provider === llm && p.model);
+  }
+
+  async function renderKeyState(): Promise<void> {
+    // Only whether a key exists reaches the page, never the key.
+    const has = (await store.getKey(current.provider)) !== undefined;
+    keyInput.placeholder = t(has ? 'keyPlaceholderSaved' : 'keyPlaceholderEmpty');
+    keyClearBtn.hidden = !has;
+  }
+
+  function renderModel(): void {
+    providerSel.value = current.provider;
+    const free = current.provider === 'openai-compatible';
+    modelSel.hidden = free;
+    modelInput.hidden = !free;
+    baseUrlRow.hidden = !free;
+    if (free) {
+      const isOtherPreset = PRESETS.some((p) => p.provider !== 'openai' && p.model === current.model);
+      modelInput.value = isOtherPreset ? '' : current.model;
+      baseUrlInput.value = current.baseUrl ?? '';
+    } else {
+      modelSel.replaceChildren();
+      const presets = presetsFor(current.provider);
+      if (!presets.some((p) => p.model === current.model)) modelSel.add(option(current.model, current.model));
+      for (const p of presets) modelSel.add(option(p.label, p.model));
+      modelSel.value = current.model;
+    }
+    rateSel.value = String(current.scanRate);
+  }
+
+  providerSel.addEventListener('change', async () => {
+    const provider = providerSel.value as Provider;
+    const first = presetsFor(provider)[0];
+    // A base URL belongs to the OpenAI-compatible provider only: keep it from redirecting another provider's calls.
+    const patch: Partial<Settings> = { provider, baseUrl: undefined };
+    if (provider !== 'openai-compatible' && first) patch.model = first.model;
+    current = await store.putSettings(patch);
+    keyStatus.textContent = '';
+    renderModel();
+    await renderKeyState();
+  });
+
+  modelSel.addEventListener('change', async () => {
+    current = await store.putSettings({ model: modelSel.value });
+  });
+
+  modelInput.addEventListener('change', async () => {
+    const model = modelInput.value.trim();
+    if (model) current = await store.putSettings({ model });
+  });
+
+  async function saveBaseUrl(): Promise<void> {
+    baseUrlStatus.textContent = '';
+    const raw = baseUrlInput.value.trim();
+    if (!raw) {
+      current = await store.putSettings({ baseUrl: undefined });
+      return;
+    }
+    let url: URL;
+    try {
+      url = new URL(raw);
+    } catch {
+      return void (baseUrlStatus.textContent = t('baseUrlInvalid'));
+    }
+    if (url.protocol !== 'https:') return void (baseUrlStatus.textContent = t('baseUrlInvalid'));
+    // Ask first, inside the click: the request needs the user gesture. Already granted hosts answer at once.
+    const granted = await deps.requestOrigin(`${url.origin}/*`).catch(() => false);
+    current = await store.putSettings({ baseUrl: raw.replace(/\/+$/, '') });
+    baseUrlStatus.textContent = granted ? t('baseUrlSaved') : t('baseUrlDenied', url.host);
+  }
+
+  baseUrlBtn.addEventListener('click', () => void saveBaseUrl());
+  baseUrlInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') void saveBaseUrl();
+  });
+
+  /** Moves a typed key into the store and empties the field. Returns false if nothing was typed or saving failed. */
+  async function saveTypedKey(): Promise<boolean> {
+    const typed = keyInput.value;
+    keyInput.value = '';
+    if (!typed.trim()) return false;
+    try {
+      await store.putKey(current.provider, typed);
+    } catch {
+      keyStatus.textContent = t('keySaveFailed');
+      return false;
+    }
+    keyStatus.textContent = t('keySaved');
+    await renderKeyState();
+    return true;
+  }
+
+  keySaveBtn.addEventListener('click', () => void saveTypedKey());
+  keyInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') void saveTypedKey();
+  });
+
+  keyClearBtn.addEventListener('click', async () => {
+    keyInput.value = '';
+    await store.putKey(current.provider, '');
+    keyStatus.textContent = t('keyCleared');
+    await renderKeyState();
+  });
+
+  keyTestBtn.addEventListener('click', async () => {
+    if (keyInput.value.trim() && !(await saveTypedKey())) return;
+    keyStatus.textContent = t('keyTesting');
+    keyTestBtn.disabled = true;
+    try {
+      const outcome = await deps.testKey(current, await store.getKey(current.provider));
+      keyStatus.textContent = t(keyTestMessageKey(outcome));
+    } finally {
+      keyTestBtn.disabled = false;
+    }
+  });
+
+  rateSel.addEventListener('change', async () => {
+    current = await store.putSettings({ scanRate: rateSel.value === '4' ? 4 : 8 });
+  });
+
+  async function renderEpisodes(): Promise<void> {
+    const episodes = await store.listEpisodes();
+    if (!episodes.length) {
+      episodesList.replaceChildren(el('li', { class: 'empty' }, t('episodesEmpty')));
+      return;
+    }
+    episodesList.replaceChildren(
+      ...episodes.map((ep) => {
+        const date = new Date(ep.scannedAt).toLocaleDateString();
+        const count = String(ep.cues.length);
+        const meta = ep.translation?.complete ? t('episodeMeta', date, count) : t('episodeMetaPartial', date, count);
+        const del = el('button', { class: 'delete', 'data-key': ep.key }, t('episodeDelete'));
+        del.addEventListener('click', async () => {
+          await store.deleteEpisode(ep.key);
+          await renderEpisodes();
+          if (ep.key === tabKey) {
+            await refreshSaved();
+            render(lastState);
+          }
+        });
+        return el(
+          'li',
+          {},
+          el('div', { class: 'ep' }, el('span', { class: 'ep-key', title: ep.url }, ep.key), el('small', {}, meta)),
+          del,
+        );
+      }),
+    );
+  }
+
+  // ---------- Diagnostics behaviour ----------
+
+  diagCopyBtn.addEventListener('click', async () => {
+    const line = await deps.readDiag();
+    if (!line) return;
+    await deps.copyText(line);
+    diagStatus.textContent = t('diagCopied');
+  });
+  benchBtn.addEventListener('click', () => deps.openBench());
+
+  // ---------- First paint ----------
+
+  deps.onJobState((state) => {
+    render(state);
+    // A run that just ended may have saved something new for this video.
+    if (state.phase !== 'scanning' && state.phase !== 'translating')
+      void refreshSaved().then(() => lastState === state && render(state));
+  });
+  await refreshSaved();
+  render(undefined);
+  renderModel();
+  const [reply, diagLine, keys] = await Promise.all([
+    deps.sendJob({ to: 'bg', type: 'job-get' }).catch(() => undefined),
+    deps.readDiag(),
+    deps.shortcut().catch(() => undefined),
+    renderKeyState(),
+    renderEpisodes(),
+  ]);
+  if (reply?.ok) render(reply.data);
+  diagText.textContent = diagLine || t('diagEmpty');
+  diagCopyBtn.disabled = !diagLine;
+  shortcutHint.textContent = keys ? t('regionShortcut', keys) : '';
+}

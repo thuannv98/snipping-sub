@@ -1,0 +1,86 @@
+import { describe, expect, it } from 'vitest';
+import { WatermarkFilter } from '../../lib/watermark';
+
+// Readings taken from M0 OCR logs (formerly spike-tests/wm-test.ts).
+describe('WatermarkFilter', () => {
+  it('learns a watermark after it sits next to 3 different lines, then drops its OCR variants too', () => {
+    const f = new WatermarkFilter();
+    const runs: [string[], string[], string[]?][] = [
+      [
+        ['你们凭什么说他是在利用我', '抖音原创：云梦说'],
+        ['你们凭什么说他是在利用我', '抖音原创：云梦说'],
+      ],
+      [['抖音原创：云梦说'], ['抖音原创：云梦说']],
+      [
+        ['这姑娘也是个可怜人', '抖音原创：云梦说'],
+        ['这姑娘也是个可怜人', '抖音原创：云梦说'],
+      ],
+      [
+        ['这姑娘也是个可怜人', '抖音原创：云梦'],
+        ['这姑娘也是个可怜人', '抖音原创：云梦'],
+      ],
+      [['怨业那家伙偏偏', '抖音原创：云'], ['怨业那家伙偏偏'], ['抖音原创']],
+      [['最喜欢利用这种人的怨恨', '抖音原创.云罗说'], ['最喜欢利用这种人的怨恨']],
+      [['她父亲的冤屈是真的'], ['她父亲的冤屈是真的']],
+      [['她父亲的冤屈是真的', '抖音原创：'], ['她父亲的冤屈是真的']],
+      [['没事吧'], ['没事吧']],
+      [['没事'], ['没事']],
+      [['好'], ['好']],
+    ];
+    for (const [input, kept, learned = []] of runs) {
+      const r = f.filter(input.map((text) => ({ text })));
+      expect(
+        r.kept.map((k) => k.text),
+        input.join(' + '),
+      ).toEqual(kept);
+      expect(r.learned).toEqual(learned);
+    }
+    expect(f.known).toEqual(['抖音原创']);
+  });
+
+  // Segments from the first Douyin run of M1, where a recommendation chip (人推荐>) sat inside the subtitle region.
+  const chipLines = ['你未免太自信了', '寻愿为引', '金光护体敕', '倒是有些本事', '怎么不继续了', '罢了我本就无意伤你'];
+  const chipLines2 = ['又何必与你争个你死我活', '这数百年来', '我从未伤过任何一个无辜之人', '即便是借用他人的身体'];
+  const wmLines = ['想找个人倾诉烦心事都没有', '你可以上Soul灵魂匹配啊', '比你还了解你自己', '找人倾诉烦心事'];
+  const wmLines2 = ['即便我从未害过任何人', '也逃不过这样的命运', '既然你非要封印我不可', '不如我们做个交易如何'];
+
+  function learned(lines: { chip: string[]; wm: string[] }): WatermarkFilter {
+    const f = new WatermarkFilter();
+    for (const line of lines.chip) f.filter([{ text: '人推荐>' }, { text: line }]);
+    for (const line of lines.wm) f.filter([{ text: line }, { text: '抖音原创：云梦说' }]);
+    return f;
+  }
+
+  it('after the scan, also matches OCR variants and fragments of a learned watermark, and keeps dialogue', () => {
+    const f = learned({ chip: [...chipLines, ...chipLines2], wm: [...wmLines, ...wmLines2, ...chipLines] });
+    expect(f.known).toEqual(['人推荐', '抖音原创']);
+    for (const text of [
+      '人推荐>',
+      '八推荐>',
+      '人推荐〉',
+      '推荐>',
+      '款人推荐>',
+      '家临人推荐>',
+      '抖意原剑：云梦说',
+      '音原创：云梦说',
+      '云梦说',
+    ])
+      expect(f.isWatermark(text), text).toBe(true);
+    // The last one is a subtitle line read as one segment with the watermark: kept rather than lost.
+    for (const text of [
+      '好',
+      '可以',
+      '不错',
+      '怎么了',
+      '人推荐>你就必须马上出来',
+      '抖音原创：云梦说人推荐>想找个人倾诉烦心事都没有',
+    ])
+      expect(f.isWatermark(text), text).toBe(false);
+  });
+
+  it('after the scan, ignores a key flagged next to only a few segments, such as a subtitle line split in two', () => {
+    const f = learned({ chip: chipLines.slice(0, 4), wm: [] });
+    expect(f.known).toEqual(['人推荐']);
+    expect(f.isWatermark('人推荐>')).toBe(false);
+  });
+});

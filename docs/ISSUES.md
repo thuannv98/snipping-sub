@@ -2,6 +2,8 @@
 
 Mục tiêu M1: tác giả xem trọn ba tập phim khác nhau trên Douyin mà không cần mở công cụ nào khác. Đọc `docs/HANDOFF.md` trước.
 
+**Trạng thái:** mọi việc đã xong, H-02 nghiệm thu ngày 18/12/2026. Kết quả ở `docs/SPEC.md`, mục "Kết quả đo đến nay"; ứng viên cho M2 ở mục "Kế hoạch" của cùng tệp.
+
 ## Cách đọc mỗi việc
 
 - **Người làm.** `Agent` nếu mọi điều kiện xong đều kiểm được bằng máy (test, build, typecheck). `Người` nếu phải nhìn trên Douyin thật. Việc có cả hai phần thì agent làm tới hết phần máy kiểm rồi dừng, ghi rõ phần chờ người kiểm.

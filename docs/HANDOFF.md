@@ -8,18 +8,33 @@ Extension Chrome (Manifest V3, WXT, TypeScript) dịch phụ đề in cứng tr�
 
 ## Trạng thái mã nguồn
 
-Thư mục này là bản thử M0 (phiên bản 0.3.7). Nó chứng minh được từng khâu nhưng chưa phải sản phẩm.
+Mã M1 (phiên bản 0.4.0) nằm trên nhánh `dev_m1`. M1 đã nghiệm thu ngày 18/12/2026: tác giả xem trọn ba tập của ba phim trên Douyin ở 8x, kết quả ở mục "Kết quả đo đến nay" của `docs/SPEC.md`. Các lỗi gặp trước nghiệm thu và những việc còn theo dõi ở cuối bảng. Mã, chú thích và commit viết bằng tiếng Anh; chữ hiện cho người dùng là tiếng Việt, nằm trong `public/_locales/vi/messages.json`.
 
 | Phần | Tệp | Trạng thái |
 | --- | --- | --- |
-| Chụp tab, OCR, gộp câu, lọc dải phụ đề | `entrypoints/offscreen/main.ts` | Chạy được trên Douyin. Logic nằm lẫn với mã chụp hình, chưa có test |
-| Chọn thẻ video, tua nhanh, khoá tốc độ, tự hạ tốc, phát hiện đoạn mất hình | `entrypoints/background.ts` (`pageScan`, `pagePin`, `pageScanStop`) | Chạy được trên Douyin. Có test trên trang giả lập |
-| Gọi mô hình (Gemini, Anthropic, tương thích OpenAI), dịch cả lô, kiểm tra đầu ra | `lib/llm.ts` | Chạy được, chỉ mới gọi từ trang thử |
-| Trang thử dịch | `entrypoints/bench/` | Công cụ đo, không phải tính năng |
-| Popup | `entrypoints/popup/` | Giao diện đo đạc, sẽ viết lại |
-| Lớp phủ bản dịch trên trang | chưa có | Việc chính của M1 |
-| Lưu kết quả theo video | chưa có | M1 |
-| Chế độ thời gian thực và Translator API của Chrome | rải trong `offscreen/main.ts`, `lib/messages.ts`, popup | Đã loại khỏi sản phẩm, cần gỡ |
+| Chụp tab, OCR | `entrypoints/offscreen/main.ts` | Chạy được trên Douyin |
+| Gộp câu, lọc dải phụ đề, lọc nhiễu | `lib/captions.ts`, `lib/band.ts`, `lib/denoise.ts` | Logic thuần, có test trên `fixtures/` |
+| Chọn thẻ video, tua nhanh, khoá tốc độ, tự hạ tốc, phát hiện đoạn mất hình | `lib/page-scan.ts` | Chạy được trên Douyin, có e2e trên trang giả lập |
+| Điều phối quét, dịch, sẵn sàng | `lib/job.ts`, `entrypoints/background.ts` | Chạy được trên Douyin |
+| Dịch cả lô, xử lý lỗi key và hạn mức | `lib/translate.ts`, `lib/llm.ts` | Chạy được với API thật. Chất lượng câu chữ còn cần cải thiện |
+| Lưu kết quả theo video, cài đặt, key | `lib/store.ts` | Có test |
+| Chọn vùng phụ đề trên trang | `entrypoints/region.content/`, `lib/region-picker.ts` | Chạy được trên Douyin |
+| Lớp phủ bản dịch | `entrypoints/overlay.content/`, `lib/overlay.ts`, `lib/overlay-follow.ts` | Đúng nhịp trên Douyin, theo URL khi trang đổi video không tải lại |
+| Popup và cài đặt | `entrypoints/popup/` | Có Hiện bản dịch, Dịch tiếp, Dịch lại, Quét lại |
+| Trang thử dịch | `entrypoints/bench/` | Công cụ dev, giữ tiếng Việt |
+| Chế độ thời gian thực, Translator API của Chrome, popup đo đạc | | Đã gỡ |
+
+Sau hai lần chạy trên Douyin:
+
+- Lớp phủ lệch nhịp từ khoảng phút 4:30: mô hình dịch trả bản dịch lệch một số thứ tự, vì giữa các câu thật có nhiều câu chỉ chứa watermark (`人推荐>`). Nguyên nhân: bộ lọc dải phụ đề dựng lại câu từ dữ liệu chưa lọc watermark. Đã sửa, người dùng xác nhận hết trễ.
+- Câu dịch nặng Hán Việt: câu lệnh đã dặn dùng trật tự từ tiếng Việt. Người dùng thấy ổn.
+- **Còn mở, để sau:** vẫn mất một số câu ngắn 1 đến 2 chữ (`好`, `可以`...). Luật bỏ câu một chữ chỉ đọc một lần đã gỡ, nên nghi chỗ chụp khung: chỉ chụp khi vùng đổi đủ nhiều (trung bình sai khác trên ảnh xám 64x16 lớn hơn 4), chữ ít quá có thể không vượt ngưỡng. Hướng thử: đếm số điểm ảnh đổi thay vì trung bình, hoặc chụp định kỳ dù không đổi. Cần mốc thật của vài câu bị mất để đối chiếu.
+- Lần chạy thứ ba (tập 584 giây, Gemini 3.5 Flash-Lite): lớp phủ tắt từ giây 120 đến 460. Quét đủ 187 câu, nhưng lô dịch đầu (150 câu) chỉ trả 46 câu rồi dừng, lượt dịch bù gửi cả 104 câu một lần cũng không trả gì, mà tập vẫn bị lưu là "dịch xong". Chưa rõ vì sao mô hình dừng (cắt vì hết token, hay bị chặn), vì lúc đó chưa ghi lý do dừng. Đã sửa: lô bị cắt được gửi lại theo nửa (tối đa hai lần), dịch bù chia 40 câu một lượt, câu chưa có bản dịch giữ tập ở trạng thái "Dịch tiếp" và lần sau chỉ gửi những câu đó, lý do dừng của từng lô ghi vào dòng chẩn đoán dịch (cạnh dòng quét trong popup).
+- **Đang theo dõi:** lần "Dịch tiếp" sau đó, luồng trả lời của Gemini 3.5 Flash-Lite đứt giữa chừng không kèm lý do (65/104 câu), lô gửi lại bị HTTP 503 cả ba lần nên lượt dịch dừng ở 148/187. Nghi phía máy chủ quá tải, không phải nội dung hay hết token. Đề xuất chưa làm: thử lại lâu hơn khi 503 (2, 6, 15, 30 giây), giảm cỡ lô xuống khoảng 60 câu. Chờ thêm dữ liệu rồi mới quyết.
+- `两日后` ra tiếng Anh ("Two days later"); bộ kiểm đầu ra chưa bắt tiếng Anh.
+- Trước đây lớp phủ không biết trang đã đổi video (Douyin đổi video không tải lại trang): bản dịch cũ chạy tiếp trên video mới, quay lại tập đã dịch thì không hiện, và nút popup kẹt ở "Đã sẵn sàng" nên không làm lại được. Đã sửa: lớp phủ theo URL, nút chính thành "Hiện bản dịch", thêm "Dịch lại" và "Quét lại". Người dùng đã kiểm.
+- Sau khi tải lại trang, bản dịch không tự hiện: phải bấm "Hiện bản dịch". Tự hiện sẽ cần quyền chạy script trên cả trang Douyin, chưa xin (quy tắc 5).
+- "Quét lại" quét từ chỗ đang xem đến hết video, như lần quét đầu. Bản cũ chỉ bị thay khi quét xong.
 
 ## Chạy
 
@@ -69,7 +84,8 @@ Sandbox thường không có: quyền chụp tab thật, WebGPU, mạng tới Hu
 
 - Popup đóng là mọi mã trong popup chết. Việc dài phải nằm ở service worker hoặc offscreen document.
 - Mã luồng của `tabCapture` chỉ xin được ngay sau cú bấm của người dùng và hết hạn sau vài giây.
-- Chụp tab làm tab mất tiếng, phải nối tiếng lại qua `AudioContext`.
+- Chụp tab làm tab mất tiếng. Lúc quét thì không cần tiếng, nên không nối lại; tab có lại tiếng khi luồng chụp được đóng (quét xong hoặc bấm dừng).
+- Quét chỉ chụp khung khi vùng phụ đề thay đổi, nên số lần đọc của một câu không phản ánh câu hiện bao lâu. Đừng dựa vào số lần đọc để lọc nhiễu.
 - Douyin có nhiều thẻ `<video>` (video tải sẵn). Chọn thẻ nằm dưới vùng phụ đề, không chọn thẻ đầu tiên.
 - Douyin tự đặt `playbackRate` về 1. Phải chặn trong thế giới JavaScript của trang (`world: 'MAIN'`).
 - Tua nhanh hơn tốc độ tải làm trình phát khựng và mất hình cả khối. Tool đã tự hạ tốc theo vùng đệm.
