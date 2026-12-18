@@ -245,6 +245,58 @@ Các hướng dưới đây chưa có cam kết, xếp theo mức gần với v1
 7. Lồng tiếng: đọc bản dịch thành giọng nói và hạ lời thoại gốc, giữ nhạc và tiếng động. Tác giả từng làm tay bằng CapCut. Phần khó là tách giọng ngay lúc phim đang phát, cần thử nghiệm trước khi đưa vào kế hoạch.
 8. Điện thoại và ứng dụng ngoài Chrome, là sản phẩm riêng.
 
+## Đối chiếu API, mô hình và giá (B-10)
+
+Xem ngày 18/12/2026. Các trang của Google không ghi ngày cập nhật. Trang `ai.google.dev/gemini-api/docs/...` nay chuyển hướng sang `aistudio.google.com/docs/...`, nên đường dẫn dưới đây là trang đích.
+
+**Lệnh gọi Gemini `streamGenerateContent`**
+
+- Tool gọi `POST /v1beta/models/{model}:streamGenerateContent?alt=sse`. Trang tham chiếu API vẫn liệt kê đúng lệnh này ở `v1beta`, không có thông báo ngừng. [Nguồn](https://aistudio.google.com/docs/api/generate-content)
+- Google nay coi `generateContent` là API cũ (legacy) nhưng vẫn "hỗ trợ đầy đủ", và khuyên dùng Interactions API cho dự án mới. Không thấy ngày ngừng. [Nguồn](https://aistudio.google.com/docs/interactions-overview), [hướng dẫn chuyển](https://aistudio.google.com/docs/migrate-to-interactions)
+- Trang phiên bản API không báo ngừng `v1beta`. Từ các bản SDK tháng 11/2026, SDK mặc định dùng `v1`. Tool gọi thẳng REST nên không bị ảnh hưởng. [Nguồn](https://aistudio.google.com/docs/api-versions)
+- Kết luận: chưa phải đổi. Nên theo dõi trang ngừng hỗ trợ, vì đã có API thay thế.
+
+**Tên mô hình và giá trong `PRESETS`** (USD cho một triệu token, giá trả tiền chuẩn)
+
+| Preset | Trang chính thức | Khớp mã? |
+| --- | --- | --- |
+| `gemini-3.1-flash-lite` | Vào 0,25, ra 1,50. Có bậc miễn phí | Khớp |
+| `gemini-3.5-flash-lite` | Vào 0,30, ra 2,50. Có bậc miễn phí | Khớp |
+| `claude-haiku-5-5` | Vào 0,10, ra 0,50 với câu lệnh đến 100.000 token. Trên mức đó là 0,50 và 2,50 | Khớp. Lô dịch của tool nhỏ hơn nhiều so với 100.000 token |
+| `openai-compatible` | Không có mô hình cố định, giá 0,1 và 0,5 là số giữ chỗ | Không đối chiếu được |
+
+- Giá Gemini: [Nguồn](https://aistudio.google.com/docs/pricing). Giá Claude: [Nguồn](https://platform.claude.com/docs/en/about-claude/pricing), mã mô hình: [Nguồn](https://platform.claude.com/docs/en/about-claude/models/overview).
+- Không sửa mã. Dòng chú thích "taken from price aggregator sites" trong `lib/llm.ts` nay đã có trang chính thức xác nhận, có thể sửa lời khi đụng tới tệp này.
+- Mô hình mặc định `gemini-3.1-flash-lite` có ngày ngừng sớm nhất là 07/05/2027, mô hình thay thế là `gemini-3.5-flash-lite`. Bản 3.5 chưa có ngày ngừng. [Nguồn](https://aistudio.google.com/docs/deprecations)
+- Claude Haiku 5.5 ngừng không sớm hơn 07/10/2027. Claude API không có bậc miễn phí, nạp tối thiểu 5 USD. [Nguồn](https://platform.claude.com/docs/en/about-claude/pricing)
+- Bậc miễn phí của Gemini: dữ liệu gửi lên được Google dùng để cải thiện sản phẩm. Bậc trả tiền thì không. [Nguồn](https://aistudio.google.com/docs/pricing)
+
+**Hạn mức bậc miễn phí của Gemini**
+
+- Trang hạn mức chính thức không ghi số cho các mô hình Flash-Lite. Trang chỉ nói hạn mức "xem trong Google AI Studio" và "không được bảo đảm". Hạn mức tính theo project, không theo key. Số lời gọi mỗi ngày đặt lại lúc nửa đêm giờ Thái Bình Dương (15:00 giờ Việt Nam khi không có giờ mùa hè, 14:00 khi có). [Nguồn](https://aistudio.google.com/docs/rate-limits)
+- Con số 15 lời gọi mỗi phút, 250.000 token vào mỗi phút, 500 lời gọi mỗi ngày (cũng là số trong ghi chú của `PRESETS`) chỉ thấy trong bài đăng của người dùng trên diễn đàn Google, không phải tài liệu. **Chưa xác minh.** Cách kiểm: mở trang hạn mức trong AI Studio bằng project của tác giả.
+
+**Ước tính số tập mỗi ngày** (ước tính, không phải số đo)
+
+Giả định: tập khoảng 10 phút có 187 câu như lần chạy M1, lô 80 câu (B-03), một lời gọi sinh bảng nhân vật (B-05), và hạn mức 500 lời gọi mỗi ngày (chưa xác minh).
+
+- Mỗi tập cần 3 lô dịch cộng 1 lời gọi bảng nhân vật, tức 4 lời gọi khi không có lỗi.
+- Nếu tính thêm khoảng 4 lời gọi thử lại hoặc gửi bù mỗi tập (giả định, chưa đo), là 8 lời gọi. Chưa rõ lời gọi bị 503 có bị tính vào hạn mức không.
+- Như vậy khoảng 60 đến 125 tập mỗi ngày. Tập 17 phút có 515 câu cần 7 lô, tức khoảng 8 đến 12 lời gọi, còn khoảng 40 đến 60 tập.
+- Token mỗi phút không phải giới hạn: lô 99 câu ở M0 dùng 1.481 token vào. Lời gọi mỗi phút cũng không, vì tool đã chờ 4,5 giây giữa hai lời gọi.
+- Kết luận tạm: nếu hạn mức thật gần 500 lời gọi mỗi ngày thì lô 80 câu vẫn dư nhiều cho một người xem. Nếu hạn mức thật thấp hơn nhiều (ví dụ vài chục) thì phải tính lại.
+
+**Gemini TTS, cho bước lồng tiếng sau này** (chỉ ghi lại, chưa viết mã)
+
+- Mô hình hiện tại: `gemini-3.8-flash-tts` và `gemini-3.8-flash-lite-tts`, ra mắt 22/09/2026, chưa có ngày ngừng. Các bản preview cũ (`gemini-2.5-flash-preview-tts`, `gemini-3.1-flash-tts-preview`...) ngừng sớm nhất 30/01/2027. [Nguồn](https://aistudio.google.com/docs/deprecations)
+- Tiếng Việt: có, cả hai mô hình. Mô hình tự nhận ngôn ngữ từ chữ đầu vào. [Nguồn](https://aistudio.google.com/docs/speech-generation)
+- Bậc miễn phí: có, cả hai mô hình ghi "Free of charge". Giá trả tiền đến 31/12/2026: Flash TTS vào 0,50, ra 9,00 (âm thanh). Flash-Lite TTS vào 0,50, ra 6,00. Từ 01/01/2027 giá tăng gấp đôi. [Nguồn](https://aistudio.google.com/docs/pricing)
+- Hạn mức bậc miễn phí của TTS: trang hạn mức không ghi. **Chưa xác minh.**
+- Một lời gọi đọc nhiều câu: trang không nói gì về mốc thời gian, căn chỉnh theo chữ hay SSML. Tách lại theo câu không có cách chính thức. Có thẻ `<short pause>` và `<long pause>` chèn vào kịch bản. Ý tưởng chèn khoảng lặng giữa các câu rồi cắt theo khoảng lặng chỉ là đề xuất, **chưa kiểm chứng**.
+- Nhiều giọng: tối đa 2 người nói trong một lời gọi, dùng giọng có sẵn. [Nguồn](https://aistudio.google.com/docs/speech-generation)
+- Có trả âm thanh dạng luồng (PCM 16 bit, 24 kHz, mono). Trang mô tả cấu hình theo trường `speech_config`. Chưa rõ trường này dùng với `streamGenerateContent` hay chỉ với Interactions API. **Chưa xác minh.**
+- Giới hạn token vào và độ dài âm thanh tối đa: trang không ghi. **Chưa xác minh.**
+
 ## Nguồn
 
 - [Translator API, tài liệu Chrome](https://developer.chrome.com/docs/ai/translator-api): ngôn ngữ hỗ trợ, user activation, xử lý tuần tự, chỉ có trên desktop. Trang ghi lần cập nhật gần nhất là 20/05/2025.
