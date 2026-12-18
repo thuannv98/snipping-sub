@@ -735,3 +735,249 @@ test.describe('editing a translated line (B-06)', () => {
     }
   });
 });
+
+/**
+ * Fullscreen (B-08). `element.requestFullscreen()` needs a user activation; Playwright's `page.evaluate` runs with
+ * one (CDP `Runtime.evaluate` with `userGesture`), so headless Chromium enters fullscreen from `evaluate` without extra
+ * flags. The viewport keeps its emulated size, and the fullscreen element is laid out over all of it.
+ * Not like a real browser: a synthetic Esc reaches the page and does not leave fullscreen, so tests exit with
+ * `document.exitFullscreen()`.
+ */
+test.describe('fullscreen (B-08)', () => {
+  let server: MockServer;
+  test.beforeAll(async () => {
+    server = await startServer(PAGE);
+  });
+  test.afterAll(async () => {
+    await server.close();
+  });
+
+  test.beforeEach(async ({ page }) => {
+    await openWithOverlay(page, server);
+  });
+
+  /** Make `#id` (or the document, with null) the fullscreen element, or leave fullscreen; waits for the change. */
+  async function fullscreen(page: Page, id: string | null): Promise<void> {
+    await page.evaluate(async (id) => {
+      // Removed explicitly (not `once`) so the listener tracker of the teardown test sees it go.
+      let onChange = () => {};
+      const changed = new Promise<void>((r) => (onChange = r));
+      document.addEventListener('fullscreenchange', onChange);
+      if (id) await document.getElementById(id)!.requestFullscreen();
+      else await document.exitFullscreen();
+      await changed;
+      document.removeEventListener('fullscreenchange', onChange);
+      // Placement follows on the next animation frames (resize observer, then our queued frame).
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    }, id);
+    expect(await page.evaluate(() => document.fullscreenElement?.id ?? null)).toBe(id);
+  }
+
+  /** Id (or tag) of the element the overlay hangs off, or null when there is no overlay. */
+  function hostParent(page: Page): Promise<string | null> {
+    return page.evaluate(() => {
+      const p = document.querySelector('[data-hardsub-overlay]')?.parentElement;
+      return p ? p.id || p.tagName.toLowerCase() : null;
+    });
+  }
+
+  /** The overlay is inside the video box, centred on the subtitle region and just above it. */
+  async function placedRight(page: Page, label: string): Promise<void> {
+    const b = await boxes(page, REGION);
+    const msg = `${label}: ${JSON.stringify(b)}`;
+    expect(b.overlay.left, msg).toBeGreaterThanOrEqual(b.video.left - 0.5);
+    expect(b.overlay.right, msg).toBeLessThanOrEqual(b.video.right + 0.5);
+    expect(b.overlay.top, msg).toBeGreaterThanOrEqual(b.video.top - 0.5);
+    expect(b.overlay.bottom, msg).toBeLessThanOrEqual(b.region.top + 0.5);
+    // Tight: a containing block that is not at the viewport origin would show here.
+    expect(b.overlay.bottom, msg).toBeGreaterThanOrEqual(b.region.top - 6 - 1.5);
+    expect(Math.abs((b.overlay.left + b.overlay.right) / 2 - (b.video.left + b.video.right) / 2), msg).toBeLessThan(
+      1.5,
+    );
+  }
+
+  test('moves into the player when it goes fullscreen and back out, showing the right line', async ({ page }) => {
+    expect(await send(page, cuesMsg())).toEqual({ ok: true });
+    await seekPaused(page, 4.6);
+    await expect.poll(() => shown(page)).toBe('line 2');
+    expect(await hostParent(page)).toBe('html');
+    for (let round = 0; round < 2; round++) {
+      await fullscreen(page, 'wrap');
+      expect(await hostParent(page)).toBe('wrap');
+      await expect.poll(() => shown(page)).toBe('line 2');
+      await placedRight(page, `fullscreen ${round}`);
+      // The clock still drives it in fullscreen.
+      await play(page, 10.6);
+      await expect.poll(() => shown(page)).toBe('line 5');
+      await seekPaused(page, 15.0);
+      await expect.poll(() => shown(page)).toBe('line 7');
+      await placedRight(page, `fullscreen ${round}, line 7`);
+      // A visible element at the overlay's centre is the overlay host (not covered, and rendered in the top layer).
+      expect(
+        await page.evaluate(() => {
+          const host = document.querySelector('[data-hardsub-overlay]')!;
+          const r = host.shadowRoot!.querySelector('.box')!.getBoundingClientRect();
+          return document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) === host;
+        }),
+      ).toBe(true);
+
+      await fullscreen(page, null);
+      expect(await hostParent(page)).toBe('html');
+      await expect.poll(() => shown(page)).toBe('line 7');
+      await placedRight(page, `after exit ${round}`);
+      await seekPaused(page, 4.6);
+      await expect.poll(() => shown(page)).toBe('line 2');
+    }
+    expect(await page.locator('[data-hardsub-overlay]').count()).toBe(1);
+  });
+
+  test('lands right when the player is a containing block for fixed elements, and after resizes', async ({ page }) => {
+    // Sites' players often have will-change, filter or contain: position: fixed then counts from the player's box,
+    // here 20 px in from the viewport because of the border.
+    await page.evaluate(() => {
+      const wrap = document.getElementById('wrap')!;
+      wrap.style.willChange = 'transform';
+      wrap.style.contain = 'paint';
+      wrap.style.border = '20px solid #333';
+    });
+    expect(await send(page, cuesMsg())).toEqual({ ok: true });
+    await seekPaused(page, 6.6);
+    await expect.poll(() => shown(page)).toBe('line 3');
+    await placedRight(page, 'page');
+    await fullscreen(page, 'wrap');
+    expect(await page.evaluate(() => getComputedStyle(document.getElementById('wrap')!).willChange)).toBe('transform');
+    await placedRight(page, 'fullscreen');
+    // The window cannot be resized while fullscreen (Browser.setWindowBounds refuses), so the player's layout changes
+    // instead: the video box moves and resizes, and the overlay follows it.
+    for (const width of ['40vw', '100vw']) {
+      await page.evaluate((w) => (document.getElementById('wrap')!.style.width = w), width);
+      await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+      await placedRight(page, `fullscreen, player ${width} wide`);
+    }
+    await fullscreen(page, null);
+    await placedRight(page, 'after exit');
+  });
+
+  test('editing works in fullscreen, and an open edit survives entering and leaving it', async ({ page }) => {
+    const key = episodeKey(server.url);
+    expect(await send(page, { ...cuesMsg(), episodeKey: key })).toEqual({ ok: true });
+    await fullscreen(page, 'wrap');
+    await play(page, 4.6);
+    await expect.poll(() => shown(page)).toBe('line 2');
+    await watchPageKeys(page);
+
+    // E opens the line in fullscreen; typing goes into the field and not to the page.
+    await page.keyboard.press('e');
+    expect(await editor(page)).toEqual({ value: 'line 2', focused: true });
+    expect(await paused(page)).toBe(true);
+    await retype(page, 'sửa khi toàn màn hình');
+    await page.keyboard.press('Enter');
+    expect(await editor(page)).toBeNull();
+    expect(await shown(page)).toBe('sửa khi toàn màn hình');
+    expect(await paused(page)).toBe(false);
+    expect(await page.evaluate(() => (window as any).__pageKeys)).toEqual([]);
+
+    // Open on the page, then the player goes fullscreen (its button, say): the field moves along, keeps focus and
+    // text, and the caret is where it was.
+    await fullscreen(page, null);
+    await seekPaused(page, 6.6);
+    await expect.poll(() => shown(page)).toBe('line 3');
+    await page.keyboard.press('e');
+    await page.keyboard.type(' một');
+    await fullscreen(page, 'wrap');
+    expect(await hostParent(page)).toBe('wrap');
+    expect(await editor(page)).toEqual({ value: 'line 3 một', focused: true });
+    await page.keyboard.type(' hai');
+    await fullscreen(page, null);
+    expect(await editor(page)).toEqual({ value: 'line 3 một hai', focused: true });
+    await page.keyboard.type(' ba');
+    await page.keyboard.press('Enter');
+    expect(await shown(page)).toBe('line 3 một hai ba');
+    expect((await edits(page)).map((e) => (e.edit as { text: string }).text)).toEqual([
+      'sửa khi toàn màn hình',
+      'line 3 một hai ba',
+    ]);
+    // A click on the line opens it in fullscreen too.
+    await fullscreen(page, 'wrap');
+    await page.locator('[data-hardsub-overlay] .box').click();
+    expect(await editor(page)).toEqual({ value: 'line 3 một hai ba', focused: true });
+    await page.keyboard.press('Escape');
+    expect(await editor(page)).toBeNull();
+    await fullscreen(page, null);
+  });
+
+  test('stays out of a fullscreen video element or another element, and closes an open edit there', async ({
+    page,
+  }) => {
+    expect(await send(page, cuesMsg())).toEqual({ ok: true });
+    await play(page, 4.6);
+    await expect.poll(() => shown(page)).toBe('line 2');
+
+    // The <video> itself fullscreen: it cannot hold the overlay. The open edit closes unsaved, playback resumes.
+    await page.keyboard.press('e');
+    expect(await paused(page)).toBe(true);
+    await fullscreen(page, 'v');
+    expect(await hostParent(page)).toBe('html');
+    expect(await editor(page)).toBeNull();
+    expect(await paused(page)).toBe(false);
+    await fullscreen(page, null);
+    await seekPaused(page, 6.6);
+    await expect.poll(() => shown(page)).toBe('line 3');
+    await placedRight(page, 'after a video fullscreen');
+
+    // Another element that does not hold our video (another player): the overlay stays where it is.
+    await page.evaluate(() => document.body.insertAdjacentHTML('beforeend', '<div id=other>other player</div>'));
+    await fullscreen(page, 'other');
+    expect(await hostParent(page)).toBe('html');
+    await fullscreen(page, null);
+    expect(await edits(page)).toEqual([]);
+  });
+
+  test('comes back when the page drops it or rebuilds the player in fullscreen', async ({ page }) => {
+    const home = new URL(server.url);
+    expect(await send(page, { ...cuesMsg(), episodeKey: home.origin + home.pathname })).toEqual({ ok: true });
+    await fullscreen(page, 'wrap');
+    await play(page, 4.6);
+    await expect.poll(() => shown(page)).toBe('line 2');
+
+    // A page script empties the player's extra children: the next frame puts the overlay back.
+    await page.evaluate(() => document.querySelector('[data-hardsub-overlay]')!.remove());
+    await expect.poll(() => hostParent(page)).toBe('wrap');
+    await expect.poll(() => shown(page)).not.toBe('');
+
+    // The player swaps its video element: the follower draws again on the new one, inside the fullscreen player.
+    await page.evaluate(() => {
+      const old = document.getElementById('v') as HTMLVideoElement;
+      const t = old.currentTime;
+      const v = old.cloneNode() as HTMLVideoElement;
+      old.remove();
+      v.currentTime = t;
+      document.getElementById('wrap')!.append(v);
+    });
+    await page.waitForFunction(() => (document.getElementById('v') as HTMLVideoElement).readyState >= 2);
+    await seekPaused(page, 10.6);
+    await expect.poll(() => shown(page), { timeout: 3000 }).toBe('line 5');
+    expect(await hostParent(page)).toBe('wrap');
+    expect(await page.locator('[data-hardsub-overlay]').count()).toBe(1);
+    await placedRight(page, 'new video in fullscreen');
+  });
+
+  test('removal leaves nothing behind, in fullscreen or after it', async ({ page }) => {
+    const before = await page.evaluate(() => (window as any).__leaks());
+    // Removed while fullscreen, then removed after leaving fullscreen.
+    for (const removeIn of ['wrap', null] as const) {
+      expect(await send(page, cuesMsg())).toEqual({ ok: true });
+      await fullscreen(page, 'wrap');
+      await play(page, 0.6);
+      await expect.poll(() => shown(page)).not.toBe('');
+      expect(await hostParent(page)).toBe('wrap');
+      if (!removeIn) await fullscreen(page, null);
+      expect(await send(page, { type: 'overlay-remove' })).toEqual({ ok: true });
+      await page.waitForTimeout(100);
+      expect(await page.locator('[data-hardsub-overlay]').count()).toBe(0);
+      if (removeIn) await fullscreen(page, null);
+      expect(await page.locator('[data-hardsub-overlay]').count()).toBe(0);
+      expect(await page.evaluate(() => (window as any).__leaks())).toEqual(before);
+    }
+  });
+});

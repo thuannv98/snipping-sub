@@ -1,5 +1,6 @@
 import { applyCueEdit, findEditedCue, type CueEdit } from './cue-edit';
 import { cueIndexAt, prepareCues } from './cue-lookup';
+import { fixedPlacer, trackHost, type HostSpot } from './overlay-host';
 import { isOverlayMsg, type OverlayReply } from './overlay-protocol';
 import type { Cue, RegionFrac } from './types';
 import { findVideoTarget, regionToViewport } from './video-target';
@@ -40,6 +41,11 @@ export interface Overlay {
   edit(): boolean;
   /** True while the edit field is open. */
   readonly editing: boolean;
+  /**
+   * Where the overlay lives (B-08, lib/overlay-host.ts): on the page, or inside the fullscreen element that holds the
+   * video. 'fullscreen-video' means the video element itself is fullscreen, where nothing can be drawn over it.
+   */
+  readonly spot: HostSpot;
   /** Remove every element, listener, observer and frame callback this overlay added. Safe to call twice. */
   destroy(): void;
 }
@@ -181,7 +187,7 @@ export function createOverlay(video: HTMLVideoElement, initial: OverlayOptions, 
   const box = doc.createElement('div');
   box.className = 'box';
   root.append(style, box);
-  doc.documentElement.append(host);
+  const moveTo = fixedPlacer(host);
 
   const place = () => {
     if (dead || !visible || !text) return;
@@ -191,7 +197,7 @@ export function createOverlay(video: HTMLVideoElement, initial: OverlayOptions, 
     box.style.maxWidth = `${Math.max(100, Math.floor(v.width * 0.9))}px`;
     const size = { width: box.offsetWidth, height: box.offsetHeight };
     const p = placeOverlay(v, regionToViewport(v, region), size);
-    host.style.transform = `translate(${p.left}px, ${p.top}px)`;
+    moveTo(p.left, p.top);
   };
 
   const render = () => {
@@ -219,6 +225,8 @@ export function createOverlay(video: HTMLVideoElement, initial: OverlayOptions, 
   let handle = 0;
   const onFrame = () => {
     if (dead) return;
+    // Catches what no fullscreen event announces: a page script that rebuilt the player and dropped our element.
+    tracker.sync();
     update();
     schedule();
   };
@@ -322,6 +330,26 @@ export function createOverlay(video: HTMLVideoElement, initial: OverlayOptions, 
     return true;
   };
 
+  /**
+   * The overlay moved into or out of a fullscreen element (B-08). Moving the node blurs the edit field: where it can
+   * still be seen, give the focus and the caret back so the user keeps typing; where it cannot (the video element
+   * itself is fullscreen, or another element is), close it without saving, or keys would go to an invisible field.
+   */
+  const onMoved = (spot: HostSpot) => {
+    if (editing) {
+      if (spot === 'page' || spot === 'fullscreen') {
+        const { input } = editing;
+        const { selectionStart, selectionEnd, selectionDirection } = input;
+        input.focus({ preventScroll: true });
+        if (selectionStart !== null && selectionEnd !== null)
+          input.setSelectionRange(selectionStart, selectionEnd, selectionDirection ?? undefined);
+      } else finishEdit(false);
+    }
+    if (spot === 'fullscreen-video')
+      console.info('overlay: the video element itself is fullscreen, so the translation cannot be shown over it');
+    render();
+  };
+
   /** Closes the editor; with `save`, keeps a changed, non-empty line. `resume` plays the video again if we paused it. */
   const finishEdit = (save: boolean, resume = true) => {
     if (!editing) return;
@@ -381,9 +409,11 @@ export function createOverlay(video: HTMLVideoElement, initial: OverlayOptions, 
     win.removeEventListener('keypress', onEditorKey, true);
     video.removeEventListener('seeked', update);
     video.removeEventListener('seeking', update);
-    host.remove();
+    tracker.destroy();
   };
 
+  // Attach last: a move calls onMoved, which uses everything above.
+  const tracker = trackHost(video, host, onMoved);
   update();
   schedule();
 
@@ -402,6 +432,9 @@ export function createOverlay(video: HTMLVideoElement, initial: OverlayOptions, 
     edit: startEdit,
     get editing() {
       return !!editing;
+    },
+    get spot() {
+      return tracker.spot;
     },
     destroy,
   };

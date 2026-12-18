@@ -19,7 +19,7 @@ Mã M1 (phiên bản 0.4.0) nằm trên nhánh `dev_m1`. M1 đã nghiệm thu ng
 | Dịch cả lô, xử lý lỗi key và hạn mức | `lib/translate.ts`, `lib/llm.ts` | Chạy được với API thật. Chất lượng câu chữ còn cần cải thiện |
 | Lưu kết quả theo video, cài đặt, key | `lib/store.ts` | Có test |
 | Chọn vùng phụ đề trên trang | `entrypoints/region.content/`, `lib/region-picker.ts` | Chạy được trên Douyin |
-| Lớp phủ bản dịch | `entrypoints/overlay.content/`, `lib/overlay.ts`, `lib/overlay-follow.ts` | Đúng nhịp trên Douyin, theo URL khi trang đổi video không tải lại |
+| Lớp phủ bản dịch | `entrypoints/overlay.content/`, `lib/overlay.ts`, `lib/overlay-follow.ts`, `lib/overlay-host.ts` | Đúng nhịp trên Douyin, theo URL khi trang đổi video không tải lại. Toàn màn hình (B-08) mới có e2e trên trang giả lập |
 | Popup và cài đặt | `entrypoints/popup/` | Có Hiện bản dịch, Dịch tiếp, Dịch lại, Quét lại |
 | Trang thử dịch | `entrypoints/bench/` | Công cụ dev, giữ tiếng Việt |
 | Chế độ thời gian thực, Translator API của Chrome, popup đo đạc | | Đã gỡ |
@@ -34,6 +34,7 @@ Sau hai lần chạy trên Douyin:
 - `两日后` ra tiếng Anh ("Two days later"); bộ kiểm đầu ra chưa bắt tiếng Anh.
 - Trước đây lớp phủ không biết trang đã đổi video (Douyin đổi video không tải lại trang): bản dịch cũ chạy tiếp trên video mới, quay lại tập đã dịch thì không hiện, và nút popup kẹt ở "Đã sẵn sàng" nên không làm lại được. Đã sửa: lớp phủ theo URL, nút chính thành "Hiện bản dịch", thêm "Dịch lại" và "Quét lại". Người dùng đã kiểm.
 - Sau khi tải lại trang, bản dịch không tự hiện: phải bấm "Hiện bản dịch". B-07 thêm lựa chọn "Tự hiện bản dịch trên trang này" trong popup: xin quyền cho đúng origin đó khi người dùng bấm, rồi đăng ký lớp phủ cho origin ấy (`lib/autoshow.ts`). Gỡ trong Cài đặt. **Chờ người kiểm** trên Douyin.
+- Trước đây lớp phủ biến mất khi xem toàn màn hình. B-08: khi trình phát vào toàn màn hình, lớp phủ chuyển vào bên trong phần tử toàn màn hình, thoát thì chuyển về (`lib/overlay-host.ts`); sửa câu vẫn dùng được, ô sửa đang mở thì đi theo. Giới hạn: nếu trang cho chính thẻ `<video>` toàn màn hình (nút toàn màn hình của trình phát mặc định) thì không vẽ được gì lên trên, lớp phủ hiện lại khi thoát. Phím F11 của trình duyệt và "toàn màn hình trong trang" chỉ đổi cỡ, lớp phủ theo được. **Chờ người kiểm** trên Douyin: cả nút toàn màn hình của trang lẫn phím tắt.
 - "Quét lại" quét từ chỗ đang xem đến hết video, như lần quét đầu. Bản cũ chỉ bị thay khi quét xong.
 
 ## Chạy

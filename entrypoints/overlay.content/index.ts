@@ -33,6 +33,9 @@ const FOLLOW_MS = 500;
  * The user can edit the line on screen (B-06: `E` or a click). The edit goes to the service worker, which saves it
  * into the episode (`overlay-edit`); content scripts do not write the store themselves, so every episode write stays
  * in one place.
+ *
+ * Fullscreen (B-08, lib/overlay-host.ts): when the site's player goes fullscreen, the overlay moves inside it (only the
+ * fullscreen element is rendered then) and back out on exit. Nothing to wire here: the overlay does it itself.
  */
 export default defineContentScript({
   registration: 'runtime',
