@@ -107,6 +107,7 @@ Sandbox thường không có: quyền chụp tab thật, WebGPU, mạng tới Hu
 - Luồng chụp tab mặc định có thể là 4K. Phải giới hạn 1080p và thu ảnh OCR về tối đa 1280 điểm ảnh chiều ngang.
 - Không chờ hình đứng yên khi quét: chụp mọi khung có thay đổi so với khung trước (từ B-02: một cụm ô đổi rõ, xem `lib/snap-trigger.ts`), để bỏ phiếu giữa các lần đọc lo phần còn lại.
 - `lib/llm.ts`: tên mô hình và giá trong `PRESETS` đã đối chiếu trang chính thức ngày 18/12/2026 (B-10, mục cuối của SPEC). Từ C-07 mặc định là `gemini-3.5-flash-lite`. Người chưa tự chọn mô hình được chuyển theo; cờ `settings.modelChosen` ghi việc tự chọn. Lần sau đổi mặc định thì thêm giá trị cũ vào `PAST_DEFAULT_MODELS` trong `lib/store.ts`.
+- Douyin, lần thử M3 đầu tiên (19/12/2026): quét và dịch xong nhưng lúc gửi bản dịch vào trang thì không có video nào đủ điều kiện (`no-video`), vài phút sau bấm "Hiện bản dịch" lại được. Chưa rõ nguyên nhân. Nay lớp phủ giữ bản dịch và chờ video (60 giây khi tab đang hiện, tối đa 10 phút), job vẫn báo sẵn sàng, và dòng chẩn đoán "Overlay: ..." ghi số video, số đang hiện, trong khung nhìn, đã nạp và tab có đang hiện không. Mục Chẩn đoán của popup hiện luôn mã và câu lỗi của job.
 - YouTube tự phát nạp video kế vào cùng thẻ `<video>` và đổi URL mà không tải lại trang. Lượt quét nhận ra khi cả nguồn video lẫn địa chỉ trang đổi (C-10), kết thúc ở cuối tập, lưu theo khoá lúc bắt đầu và báo trong popup rằng trang đã sang video khác.
 
 ## Hợp đồng dữ liệu dùng chung
