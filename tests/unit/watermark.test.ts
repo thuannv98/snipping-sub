@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { WatermarkFilter } from '../../lib/watermark';
+import { dropLogoFragments, WatermarkFilter } from '../../lib/watermark';
 
 // Readings taken from M0 OCR logs (formerly spike-tests/wm-test.ts).
 describe('WatermarkFilter', () => {
@@ -105,5 +105,53 @@ describe('WatermarkFilter', () => {
     expect(keptPlain.filter((t) => t === lines[0]).length).toBeLessThan(30);
     // The watermark itself is still learned once it has stayed 10 s.
     expect(dense.known.length).toBeGreaterThan(0);
+  });
+});
+
+describe('WatermarkFilter.logos', () => {
+  it('lists the full text of trusted watermarks only, punctuation removed', () => {
+    const f = new WatermarkFilter();
+    const lines = ['你未免太自信了', '寻愿为引', '金光护体敕', '倒是有些本事', '怎么不继续了', '罢了我本就无意伤你'];
+    const more = ['又何必与你争个你死我活', '这数百年来', '我从未伤过任何一个无辜之人', '即便是借用他人的身体'];
+    for (const line of [...lines, ...more]) f.filter([{ text: line }, { text: '抖音原创：云梦说' }]);
+    // A key flagged next to only a few segments (a line split in two) is not a logo.
+    for (const line of lines.slice(0, 4)) f.filter([{ text: '人推荐>' }, { text: line }]);
+    expect(f.logos).toEqual(['抖音原创云梦说']);
+    expect(new WatermarkFilter().logos).toEqual([]);
+  });
+});
+
+describe('dropLogoFragments (C-05)', () => {
+  const LOGO = '抖音原创：云梦说';
+  const at = (text: string, start: number) => ({ start, end: start + 1, text });
+  const texts = (xs: { text: string }[]) => xs.map((x) => x.text);
+
+  it('drops a one-character logo fragment standing alone two or more times, and keeps other short lines', () => {
+    const lines = [
+      at('今日来此', 1),
+      at('说', 5),
+      at('好', 8),
+      at('说', 12),
+      at('走', 20),
+      at('说。', 31),
+      at('说什么', 40),
+    ];
+    expect(texts(dropLogoFragments(lines, [LOGO]))).toEqual(['今日来此', '好', '走', '说什么']);
+  });
+
+  it('keeps a fragment of the logo seen once: it may be a real one-word line', () => {
+    const lines = [at('说', 5), at('云', 6), at('好', 8)];
+    expect(texts(dropLogoFragments(lines, [LOGO]))).toEqual(['说', '云', '好']);
+  });
+
+  it('keeps a repeated one-character line that is not in the logo, or when there is no logo', () => {
+    const lines = [at('说', 5), at('说', 12), at('说', 31), at('好', 40), at('好', 41)];
+    expect(texts(dropLogoFragments(lines, ['人推荐']))).toEqual(texts(lines));
+    expect(texts(dropLogoFragments(lines, []))).toEqual(texts(lines));
+  });
+
+  it('counts each character on its own: two different fragments seen once each are both kept', () => {
+    const lines = [at('说', 5), at('梦', 12)];
+    expect(texts(dropLogoFragments(lines, [LOGO]))).toEqual(['说', '梦']);
   });
 });

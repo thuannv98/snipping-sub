@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { compareTimed, compareToBaseline, lineLength, pickBaseline, shortCount } from '../../lib/recall';
+import { compareTimed, compareToBaseline, lineLength, pickBaseline, shortCount, stripLogos } from '../../lib/recall';
 import { loadScanFixture, runAt, type FixtureRun } from '../support/fixtures';
 
 const texts = (xs: { text: string }[]) => xs.map((x) => x.text);
@@ -163,5 +163,37 @@ describe('lineLength and shortCount', () => {
 
   it('counts lines of 1 to 2 characters', () => {
     expect(shortCount([{ text: '好' }, { text: '可以' }, { text: '怎么了' }, { text: '' }, { text: ' ' }])).toBe(2);
+  });
+});
+
+describe('stripping logos from baseline lines (C-05)', () => {
+  const LOGOS = ['抖音原创云梦说'];
+  const at = (text: string, start: number) => ({ start, end: start + 2, text });
+
+  it('stripLogos removes the logo wherever it sits, ignoring punctuation, and leaves other lines alone', () => {
+    expect(stripLogos('抖音原创：云梦说今日来此', LOGOS)).toBe('今日来此');
+    expect(stripLogos('今日来此抖音原创云梦说', LOGOS)).toBe('今日来此');
+    expect(stripLogos('抖音原创：云梦说', LOGOS)).toBe('');
+    expect(stripLogos('说！', LOGOS)).toBe('说！');
+    expect(stripLogos('今日来此，', LOGOS)).toBe('今日来此，');
+    expect(stripLogos('抖音原创：云梦说今日来此', [])).toBe('抖音原创：云梦说今日来此');
+    // A one-character logo would eat dialogue: ignored.
+    expect(stripLogos('说什么', ['说'])).toBe('说什么');
+  });
+
+  it('a control line glued to the logo matches the scanned line without it; a logo-only line is not counted', () => {
+    const control = [at('抖音原创：云梦说今日来此', 1), at('抖音原创：云梦说', 4), at('好', 8)];
+    const scan = [at('今日来此', 1.2), at('好', 8.1)];
+    const without = compareTimed(control, scan);
+    expect([without.found, without.total]).toEqual([1, 3]);
+    const r = compareTimed(control, scan, { logos: LOGOS });
+    expect([r.found, r.total]).toEqual([2, 2]);
+    expect(r.missed).toEqual([]);
+    expect(r.extra).toEqual([]);
+  });
+
+  it('reports a missed line with its original control text', () => {
+    const r = compareTimed([at('抖音原创：云梦说今日来此', 1)], [], { logos: LOGOS });
+    expect(r.missed).toEqual([at('抖音原创：云梦说今日来此', 1)]);
   });
 });
