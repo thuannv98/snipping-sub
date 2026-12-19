@@ -1,8 +1,22 @@
 import { browser } from 'wxt/browser';
 import { defineContentScript } from 'wxt/utils/define-content-script';
+import type { CueEdit, SaveEditResult } from '../../lib/cue-edit';
+import { createDubDriver, type DubSynth, type DubUtterance } from '../../lib/dub-driver';
+import { t } from '../../lib/i18n';
 import { createOverlayController } from '../../lib/overlay';
 import { createEpisodeFollower } from '../../lib/overlay-follow';
-import { isOverlayMsg, type OverlayCuesMsg, type OverlayLookupMsg } from '../../lib/overlay-protocol';
+import {
+  type DubOptions,
+  isOverlayDubMsg,
+  isOverlayMsg,
+  type DubDiagMsg,
+  type DubStatus,
+  type OverlayCuesMsg,
+  type OverlayEditMsg,
+  type OverlayLookupMsg,
+  type OverlayMsg,
+  type OverlayReply,
+} from '../../lib/overlay-protocol';
 
 /** How often the page URL is checked for a change of video (sites that change video without a reload). */
 const FOLLOW_MS = 500;
@@ -18,6 +32,21 @@ const FOLLOW_MS = 500;
  *
  * Once it has shown cues, it follows the page URL (lib/overlay-follow.ts): another video hides them and shows that
  * video's saved translation, if any. A full page reload ends the script; clicking the action shows them again.
+ *
+ * Auto-show (B-07, lib/autoshow.ts): on an origin the user granted, the service worker also registers this script to
+ * run on every page load. So on start it asks for the page's saved translation itself (`follower.start`) and draws
+ * nothing, and fetches nothing, when there is none. When injected by a click, the cues sent right after win.
+ *
+ * The user can edit the line on screen (B-06: `E` or a click). The edit goes to the service worker, which saves it
+ * into the episode (`overlay-edit`); content scripts do not write the store themselves, so every episode write stays
+ * in one place.
+ *
+ * Fullscreen (B-08, lib/overlay-host.ts): when the site's player goes fullscreen, the overlay moves inside it (only the
+ * fullscreen element is rendered then) and back out on exit. Nothing to wire here: the overlay does it itself.
+ *
+ * Dubbing (B-11, lib/dub-driver.ts): reads the overlay's lines aloud with the page's speechSynthesis. Turned on and off
+ * by `overlay-dub` (popup toggle or the `toggle-dub` shortcut, through the service worker); `overlay-cues` carries the
+ * stored choice too, so auto-show and a video change keep it. It reads whether the translation is shown or hidden.
  */
 export default defineContentScript({
   registration: 'runtime',
@@ -26,28 +55,103 @@ export default defineContentScript({
     if (g.__hardsubOverlay) return;
     g.__hardsubOverlay = true;
 
-    const controller = createOverlayController();
+    // Runs only after a user action, so `follower` (declared below) exists by then.
+    const onEdit = async (edit: CueEdit): Promise<boolean> => {
+      const msg: OverlayEditMsg = { to: 'bg', type: 'overlay-edit', url: location.href, edit };
+      const key = follower.episodeKey;
+      if (key) msg.episodeKey = key;
+      const reply = (await browser.runtime.sendMessage(msg)) as SaveEditResult | undefined;
+      if (!reply?.ok) {
+        console.warn('overlay: the edited line was not saved', reply);
+        return false;
+      }
+      follower.edited(edit);
+      return true;
+    };
+    const controller = createOverlayController(document, { onEdit, editHint: t('overlayEditHint') });
+
+    const synth = (globalThis as { speechSynthesis?: SpeechSynthesis }).speechSynthesis;
+    const activation = (navigator as { userActivation?: { isActive: boolean; hasBeenActive: boolean } }).userActivation;
+    const dub = createDubDriver({
+      synth: synth as unknown as DubSynth | undefined,
+      createUtterance: (text) => new SpeechSynthesisUtterance(text) as unknown as DubUtterance,
+      source() {
+        const o = controller.overlay;
+        if (!o || !o.video.isConnected) return null;
+        return { video: o.video, cues: o.cues, lead: o.cueLeadSeconds, editing: o.editing, key: follower.episodeKey };
+      },
+      requestFrame: (cb) => requestAnimationFrame(cb),
+      cancelFrame: (id) => cancelAnimationFrame(id),
+      setTimeout: (cb, ms) => window.setTimeout(cb, ms),
+      clearTimeout: (id) => window.clearTimeout(id),
+      now: () => performance.now(),
+      // Without the API (not Chrome), assume a gesture: a volume change is then taken as the user's.
+      userActive: () => activation?.isActive ?? true,
+      hasBeenActive: () => activation?.hasBeenActive ?? true,
+      onActivation(cb) {
+        // Activation is granted before these events are dispatched, so speaking from here is allowed.
+        const types = ['pointerdown', 'keydown'] as const;
+        const fn = (e: Event) => {
+          if (e.isTrusted) cb();
+        };
+        for (const type of types) window.addEventListener(type, fn, true);
+        return () => {
+          for (const type of types) window.removeEventListener(type, fn, true);
+        };
+      },
+      report(line) {
+        const msg: DubDiagMsg = { to: 'bg', type: 'dub-diag', line };
+        void Promise.resolve(browser.runtime.sendMessage(msg)).catch(() => {});
+      },
+      notice(kind) {
+        if (kind === 'no-voice') controller.overlay?.notice(t('dubNoticeNoVoice'), 8000);
+        else controller.overlay?.notice(kind ? t('dubNoticeBlocked') : null, 0);
+      },
+    });
+    /** Apply dubbing options and tell the user on the overlay what happened. */
+    const setDub = async (opts: DubOptions, quiet = false): Promise<DubStatus> => {
+      const was = dub.on;
+      const status = await dub.configure(opts);
+      const o = controller.overlay;
+      if (status.reason === 'no-voice') o?.notice(t('dubNoticeNoVoice'), 8000);
+      else if (status.reason === 'no-synth') o?.notice(t('dubNoticeNoSynth'), 8000);
+      else if (!quiet && status.on !== was) o?.notice(status.on ? t('dubNoticeOn') : t('dubNoticeOff'), 2000);
+      return status;
+    };
+    /** The overlay's `handle`, also applying the dubbing choice that comes with the cues. */
+    const handle = (msg: OverlayMsg): OverlayReply => {
+      const reply = controller.handle(msg);
+      if (msg.type === 'overlay-cues' && msg.dub) void setDub(msg.dub, true);
+      dub.sync();
+      return reply;
+    };
     const follower = createEpisodeFollower({
       currentUrl: () => location.href,
       lookup: async (url) => {
         const msg: OverlayLookupMsg = { to: 'bg', type: 'overlay-lookup', url };
         return ((await browser.runtime.sendMessage(msg)) as OverlayCuesMsg | null | undefined) ?? null;
       },
-      handle: (msg) => controller.handle(msg),
+      handle,
       overlayLost: () => !!controller.overlay && !controller.overlay.video.isConnected,
     });
     const onMessage = (msg: unknown, _sender: unknown, sendResponse: (r: unknown) => void) => {
+      if (isOverlayDubMsg(msg)) {
+        void setDub(msg.dub).then(sendResponse);
+        return true;
+      }
       if (!isOverlayMsg(msg)) return;
       if (msg.type === 'overlay-cues') return void sendResponse(follower.show(msg));
       follower.removed();
-      sendResponse(controller.handle(msg));
+      sendResponse(handle(msg));
     };
     browser.runtime.onMessage.addListener(onMessage);
     // ctx.setInterval stops by itself when the extension is reloaded.
     ctx.setInterval(() => void follower.tick(), FOLLOW_MS);
+    void follower.start();
     // The extension was reloaded or updated: this copy can no longer talk to it, so clean up fully.
     ctx.onInvalidated(() => {
       browser.runtime.onMessage.removeListener(onMessage);
+      dub.destroy();
       controller.dispose();
       g.__hardsubOverlay = false;
     });

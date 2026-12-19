@@ -144,4 +144,73 @@ describe('episode follower', () => {
     follower.show(cues(undefined, 'A'));
     expect(shown()).toEqual(['A']);
   });
+
+  it('keeps an edited line for later redraws, and names the episode for the save', async () => {
+    const { h, follower } = harness();
+    expect(follower.episodeKey).toBe(KEY_A); // from the page URL before any cues
+    follower.show(cues(KEY_A, 'A'));
+    expect(follower.episodeKey).toBe(KEY_A);
+    follower.edited({ start: 0, end: 1, source: 'x', text: 'sửa' });
+    follower.edited({ start: 5, end: 6, source: 'nope', text: 'ignored' });
+    h.lost = true;
+    await follower.tick();
+    const last = h.handled.at(-1) as OverlayCuesMsg;
+    expect(last.cues).toEqual([{ start: 0, end: 1, source: 'x', text: 'sửa', edited: true }]);
+  });
+});
+
+describe('episode follower started on page load (auto-show, B-07)', () => {
+  it('shows the saved translation of the page without any cues pushed', async () => {
+    const { follower, shown } = harness({ [URL_A]: cues(KEY_A, 'A') });
+    await follower.start();
+    expect(shown()).toEqual(['A']);
+  });
+
+  it('draws nothing when nothing is saved, then follows the URL to a translated video and away again', async () => {
+    const { h, follower, shown } = harness({ [URL_B]: cues(KEY_B, 'B') });
+    await follower.start();
+    expect(h.handled).toEqual([]);
+    await follower.tick();
+    expect(h.lookups).toEqual([URL_A]); // no lookup again while the URL stays
+    h.url = URL_B;
+    await follower.tick();
+    expect(shown()).toEqual(['B']);
+    h.url = 'https://www.douyin.com/video/7300000000000000009';
+    await follower.tick();
+    expect(shown()).toEqual(['B', 'remove']);
+  });
+
+  it('waits for a video that is not on the page yet', async () => {
+    const { h, follower, shown } = harness({ [URL_A]: cues(KEY_A, 'A') });
+    h.video = false;
+    await follower.start();
+    await follower.tick();
+    h.video = true;
+    await follower.tick();
+    expect(shown()).toEqual(['A', 'A', 'A']);
+    await follower.tick();
+    expect(shown()).toHaveLength(3);
+  });
+
+  it('cues pushed by a click while the lookup is out win over its answer', async () => {
+    const { h, follower, shown } = harness({ [URL_A]: cues(KEY_A, 'saved') });
+    let release!: () => void;
+    h.hold = new Promise((r) => (release = r));
+    const started = follower.start();
+    follower.show(cues(KEY_A, 'pushed'));
+    release();
+    await started;
+    expect(shown()).toEqual(['pushed']);
+  });
+
+  it('removed while the lookup is out: nothing drawn', async () => {
+    const { h, follower } = harness({ [URL_A]: cues(KEY_A, 'saved') });
+    let release!: () => void;
+    h.hold = new Promise((r) => (release = r));
+    const started = follower.start();
+    follower.removed();
+    release();
+    await started;
+    expect(h.handled).toEqual([]);
+  });
 });

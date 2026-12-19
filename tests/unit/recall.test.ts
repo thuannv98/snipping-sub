@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { compareToBaseline, pickBaseline } from '../../lib/recall';
+import { compareTimed, compareToBaseline, lineLength, pickBaseline, shortCount } from '../../lib/recall';
 import { loadScanFixture, runAt, type FixtureRun } from '../support/fixtures';
 
 const texts = (xs: { text: string }[]) => xs.map((x) => x.text);
@@ -86,5 +86,82 @@ describe('pickBaseline', () => {
     const only = { '8': scan(8, 180) };
     expect(pickBaseline(only, only['8'])).toBe(only['8']);
     expect(pickBaseline({}, scan(8, 180))).toBeNull();
+  });
+});
+
+describe('compareTimed', () => {
+  const line = (start: number, end: number, text: string) => ({ start, end, text });
+
+  it.each([
+    ['scan-0.3.7-4x-8x-16x.txt', 4, 8],
+    ['scan-0.3.7-4x-8x-16x.txt', 4, 16],
+    ['scan-0.3.6-1x-4x-8x-16x.txt', 1, 4],
+    ['scan-0.3.6-1x-4x-8x-16x.txt', 1, 8],
+    ['scan-0.3.6-1x-4x-8x-16x.txt', 1, 16],
+  ] as const)('%s: %ix against %ix gives the same counts as the text-only comparison', (file, base, rate) => {
+    const runs = loadScanFixture(file);
+    const b = runAt(runs, base).captions;
+    const s = runAt(runs, rate).captions;
+    const timed = compareTimed(b, s);
+    const plain = compareToBaseline(b, s);
+    expect([timed.found, timed.total, timed.extra.length]).toEqual([plain.found, plain.total, plain.extra.length]);
+    expect(timed.missed).toEqual(plain.missed);
+  });
+
+  it('16x against 1x: 36/56, 3 of the 20 missed lines are 1 to 2 characters long', () => {
+    const runs = loadScanFixture('scan-0.3.6-1x-4x-8x-16x.txt');
+    const r = compareTimed(runAt(runs, 1).captions, runAt(runs, 16).captions);
+    expect([r.found, r.total, r.missed.length]).toEqual([36, 56, 20]);
+    expect(shortCount(r.missed)).toBe(3);
+    expect(r.missed.filter((m) => lineLength(m.text) <= 2).map((m) => [m.start, m.text])).toEqual([
+      [45.7, '结账'],
+      [60.4, '怎么'],
+      [60.9, '怎么'],
+    ]);
+  });
+
+  it('counts a repeated short line as missed when the scan has it only at another time', () => {
+    const baseline = [line(10, 10.6, '好'), line(20, 21, '你说什么'), line(90, 90.5, '好')];
+    const scan = [line(10.3, 10.7, '好'), line(20.2, 21, '你说什么')];
+    expect(compareToBaseline(baseline, scan).found).toBe(3); // text only: the one 好 "finds" both
+    const r = compareTimed(baseline, scan);
+    expect([r.found, r.total]).toEqual([2, 3]);
+    expect(r.missed).toEqual([line(90, 90.5, '好')]);
+  });
+
+  it('allows the lag of fast scans but not a line seconds away', () => {
+    const baseline = [line(10, 11, '可以')];
+    expect(compareTimed(baseline, [line(11.5, 12, '可以')]).found).toBe(1);
+    expect(compareTimed(baseline, [line(13, 14, '可以')]).found).toBe(0);
+    expect(compareTimed(baseline, [line(13, 14, '可以')], { slack: 3 }).found).toBe(1);
+  });
+
+  it('compares only lines inside the window', () => {
+    const baseline = [line(5, 6, '前面'), line(15, 16, '中间'), line(30, 31, '后面')];
+    const scan = [line(15, 16, '中间'), line(40, 41, '多余')];
+    const r = compareTimed(baseline, scan, { window: [10, 35] });
+    expect([r.found, r.total]).toEqual([1, 2]);
+    expect(texts(r.missed)).toEqual(['后面']);
+    expect(r.extra).toEqual([]);
+  });
+
+  it('lets a lagging scan line just past the window match a line at its edge, without counting it as extra', () => {
+    const r = compareTimed([line(34, 35, '最后')], [line(35.3, 36, '最后'), line(35.5, 36, '外面')], {
+      window: [0, 35],
+    });
+    expect([r.found, r.total, r.extra]).toEqual([1, 1, []]);
+  });
+});
+
+describe('lineLength and shortCount', () => {
+  it('counts characters without spaces, CJK one each', () => {
+    expect(lineLength('好')).toBe(1);
+    expect(lineLength(' 可 以 ')).toBe(2);
+    expect(lineLength('你说什么')).toBe(4);
+    expect(lineLength('𠀀好')).toBe(2);
+  });
+
+  it('counts lines of 1 to 2 characters', () => {
+    expect(shortCount([{ text: '好' }, { text: '可以' }, { text: '怎么了' }, { text: '' }, { text: ' ' }])).toBe(2);
   });
 });

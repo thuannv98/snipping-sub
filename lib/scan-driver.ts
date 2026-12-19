@@ -8,10 +8,12 @@ import { regionToCapturePercent } from './capture-region';
 import { captionsToCues } from './captions';
 import { JobError, type ScanHooks, type ScanOutcome, type ScanRequest } from './job';
 import { SCAN_DIAG_KEY } from './job-protocol';
+import { scanWall } from './timing';
 import {
   DEFAULT_SETTINGS as OCR_DEFAULTS,
   type OffscreenMsg,
   type Reply,
+  type ScanResult,
   type ScanState,
   type VideoTimeMsg,
 } from './messages';
@@ -53,6 +55,12 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
+/** Snap breakdown and OCR backlog (B-02) for the diagnostic line. */
+function snapNote(res: ScanResult): string {
+  const perSecond = res.videoSeconds > 0 ? (res.frames / res.videoSeconds).toFixed(1) : '0';
+  return `Snaps: ${perSecond} per video second, ${res.snapsByChange} on change, ${res.snapsByCadence} on cadence, ${res.cadenceSkipped} cadence stretches skipped for a long OCR queue; OCR queue at end of playback ${res.queueAtEnd} frames (about ${res.backlogAtEnd} s).`;
+}
+
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 export interface ScanDriver {
@@ -79,9 +87,13 @@ export function createScanDriver(): ScanDriver {
 
   async function scan(req: ScanRequest, { signal, onProgress }: ScanHooks): Promise<ScanOutcome> {
     signal.throwIfAborted();
-    const { tabId, region, rate } = req;
+    const { tabId, region, control } = req;
+    // A control scan (B-01) plays at 1x for a set stretch and snaps on a fixed beat; a normal scan runs to the end.
+    const rate = control ? 1 : req.rate;
+    const seconds = control ? control.seconds : TO_THE_END_SECONDS;
     // Pieces of the diagnostic line (rule 6), joined in `finally` so failed scans are recorded too.
     let diag = '';
+    const modeNote = control ? `Control scan: 1x for ${control.seconds} s, snap every ${control.snapMs} ms. ` : '';
     let cropNote = '';
     let pinNote = '';
     let resultNote = '';
@@ -95,7 +107,7 @@ export function createScanDriver(): ScanDriver {
       if (m.note) pageNote = m.note;
       if (m.done && m.holes) holes = m.holes;
       if (!box) return;
-      const end = box.duration > 0 ? box.duration - 0.2 : NaN;
+      const end = Math.min(box.duration > 0 ? box.duration - 0.2 : NaN, box.currentTime + seconds);
       const span = end - box.currentTime;
       if (span > 0) onProgress(Math.min(1, Math.max(0, (m.t - box.currentTime) / span)) * PLAYBACK_SHARE);
     };
@@ -105,7 +117,7 @@ export function createScanDriver(): ScanDriver {
       const probes = await browser.scripting.executeScript({
         target: { tabId, allFrames: true },
         func: pageScan,
-        args: [rate, TO_THE_END_SECONDS, 0.5, 0.5, false, region],
+        args: [rate, seconds, 0.5, 0.5, false, region],
       });
       const best = probes
         .filter((p) => (p.result?.score ?? 0) > 0)
@@ -138,7 +150,9 @@ export function createScanDriver(): ScanDriver {
         to: 'offscreen',
         type: 'scan-start',
         streamId,
-        settings: { ...OCR_DEFAULTS, region: crop },
+        settings: control
+          ? { ...OCR_DEFAULTS, region: crop, snapEveryMs: control.snapMs }
+          : { ...OCR_DEFAULTS, region: crop },
       });
       if (!started.ok) {
         await toOffscreen({ to: 'offscreen', type: 'stop' }).catch(() => {});
@@ -150,7 +164,7 @@ export function createScanDriver(): ScanDriver {
       const runRes = await browser.scripting.executeScript({
         target: { tabId, frameIds: [frameId] },
         func: pageScan,
-        args: [rate, TO_THE_END_SECONDS, 0.5, 0.5, true, region],
+        args: [rate, seconds, 0.5, 0.5, true, region],
       });
       diag = runRes[0]?.result?.info ?? diag;
       const pin = await browser.scripting
@@ -171,7 +185,7 @@ export function createScanDriver(): ScanDriver {
       const res = st.result;
       if (res) {
         pageNote ||= res.pageNote ?? '';
-        resultNote = ` Result: ${res.captions.length} lines in ${res.videoSeconds} s of video, real ${res.measuredRate}x, ${res.frames} OCR frames.`;
+        resultNote = ` Result: ${res.captions.length} lines in ${res.videoSeconds} s of video, real ${res.measuredRate}x, ${res.frames} OCR frames, playback ${res.scanWallSeconds} s, OCR done at ${res.ocrWallSeconds} s. ${snapNote(res)}`;
       }
       if (st.error || !res) {
         await stopPage(tabId, [frameId]);
@@ -182,6 +196,10 @@ export function createScanDriver(): ScanDriver {
         videoSeconds: res.videoSeconds,
         scanRate: res.measuredRate,
         holes,
+        wall: scanWall(res.scanWallSeconds, res.ocrWallSeconds),
+        videoSpan:
+          res.videoStart !== undefined && res.videoEnd !== undefined ? [res.videoStart, res.videoEnd] : undefined,
+        frames: res.frames,
       };
     } catch (e) {
       if (signal.aborted) {
@@ -199,7 +217,7 @@ export function createScanDriver(): ScanDriver {
     } finally {
       clockListeners.delete(onClock);
       if (lastT !== undefined && !pageNote) pageNote = `last video clock: second ${lastT.toFixed(1)}`;
-      const line = `${diag}${cropNote}${pinNote}${resultNote}${pageNote ? ` Video page: ${pageNote}` : ''}`;
+      const line = `${modeNote}${diag}${cropNote}${pinNote}${resultNote}${pageNote ? ` Video page: ${pageNote}` : ''}`;
       await browser.storage.local.set({ [SCAN_DIAG_KEY]: line }).catch(() => {});
     }
   }

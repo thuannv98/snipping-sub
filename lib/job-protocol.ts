@@ -1,12 +1,14 @@
-import type { TranslateErrorCode } from './translate';
+import type { RetryWait, TranslateErrorCode } from './translate';
 import type { JobState } from './types';
 
 /**
  * - `auto`: use what is saved (show a complete translation, finish an incomplete one, scan when nothing is saved).
  * - `retranslate`: keep the scanned lines, translate them all again.
  * - `rescan`: scan the video again, then translate. The saved episode is replaced only once the new scan succeeds.
+ * - `control`: control scan (B-01), from the Diagnostics section. 1x with fixed snaps for `controlSeconds`, saved
+ *   apart from the episode (lib/control-scan.ts), never translated. Ends in idle.
  */
-export type StartMode = 'auto' | 'retranslate' | 'rescan';
+export type StartMode = 'auto' | 'retranslate' | 'rescan' | 'control';
 
 /**
  * Messages between the UI (popup, A-08) and the service worker's job (A-05). The job runs entirely in the service
@@ -27,14 +29,27 @@ export type JobRequest =
       url?: string;
       /** What to do with data already saved for the episode. Default `auto`: see `StartMode` in lib/job.ts. */
       mode?: StartMode;
+      /** Mode `control`: video seconds to scan (clamped by `controlSeconds` in lib/control-scan.ts). */
+      controlSeconds?: number;
     }
   | { to: 'bg'; type: 'job-stop' }
   | { to: 'bg'; type: 'job-get' };
 
+/**
+ * What the job actually stores and broadcasts: a JobState plus fields only the job and the popup read. Kept here
+ * rather than in lib/types.ts, the shared data contract. Any JobState is a valid JobStatus.
+ */
+export interface JobStatus extends JobState {
+  /** While translating: the provider is busy (5xx or network error) and the run waits before retrying. */
+  wait?: RetryWait;
+  /** With a translation error: lines still without text, which the next start ("Dịch tiếp") sends again. */
+  untranslated?: number;
+}
+
 export interface JobStateMsg {
   to: 'ui';
   type: 'job-state';
-  state: JobState;
+  state: JobStatus;
 }
 
 /** `chrome.storage.session` item holding the current JobState, so a restarted service worker knows where it was. */
@@ -62,7 +77,7 @@ export const TRANSLATE_DIAG_KEY = 'translateDiag';
  * - `no-cues`: the scan finished without reading any subtitle (wrong region?). Nothing is saved.
  * - `interrupted`: the service worker restarted during a scan; the video was put back. Start again.
  * - `overlay`: the translated cues could not be shown on the page (no video found by the overlay).
- * - `no-key`, `bad-key`, `quota`, `network`, `provider`: from translation (lib/translate.ts). Scanned cues are kept,
+ * - `no-key`, `bad-key`, `quota`, `network`, `server`, `provider`: from translation (lib/translate.ts). Scanned cues are kept,
  *   so starting again goes straight to translating.
  * - `internal`: anything unexpected.
  */
@@ -84,7 +99,7 @@ export function isJobRequest(m: unknown): m is JobRequest {
   if (o?.to !== 'bg') return false;
   if (o.type === 'job-start') {
     const mode = (m as { mode?: unknown }).mode;
-    return mode === undefined || mode === 'auto' || mode === 'retranslate' || mode === 'rescan';
+    return mode === undefined || mode === 'auto' || mode === 'retranslate' || mode === 'rescan' || mode === 'control';
   }
   return o.type === 'job-stop' || o.type === 'job-get';
 }

@@ -11,10 +11,11 @@ import {
   type ScanOutcome,
   type ScanRequest,
 } from '../../lib/job';
+import type { JobStatus } from '../../lib/job-protocol';
 import type { OverlayCuesMsg } from '../../lib/overlay-protocol';
 import { createStore, MemoryStorage, type Store } from '../../lib/store';
 import type { TranslateErrorCode, TranslateOptions, TranslateResult } from '../../lib/translate';
-import type { Cue, Episode, JobState, RegionFrac, Settings } from '../../lib/types';
+import type { Cast, Cue, Episode, JobState, RegionFrac, Settings } from '../../lib/types';
 
 const URL_A = 'https://www.douyin.com/video/7300000000000000001?x=1';
 const KEY_A = 'douyin:7300000000000000001';
@@ -356,6 +357,71 @@ describe('redoing saved work', () => {
   });
 });
 
+describe('lines the user edited (B-06)', () => {
+  const EDITED: Cue = { start: 3, end: 4, source: '再见', text: 'Hẹn gặp lại', edited: true };
+  const withEdit = (complete: boolean) =>
+    episode({
+      cues: [{ ...SCANNED[0]!, text: 'V1' }, EDITED, { ...SCANNED[2]! }],
+      translation: { provider: 'gemini', model: 'm', at: 1, complete },
+    });
+
+  it('retranslate keeps the edited line and sends it as already translated', async () => {
+    await h.store.putEpisode({
+      ...withEdit(true),
+      cues: [{ ...SCANNED[0]!, text: 'V1' }, EDITED, { ...SCANNED[2]!, text: 'V3' }],
+    });
+    await h.job.start({ tabId: TAB, url: URL_A, mode: 'retranslate' });
+    await h.job.settled();
+    expect(h.translations[0]!.cues).toEqual([{ ...SCANNED[0]! }, EDITED, { ...SCANNED[2]! }]);
+    expect(h.translations[0]!.keep).toBe(true);
+    const ep = (await h.store.getEpisode(KEY_A))!;
+    // okTranslate answers every line; the edit still wins.
+    expect(ep.cues.map((c) => c.text)).toEqual(['V1', 'Hẹn gặp lại', 'V3']);
+    expect(ep.cues[1]!.edited).toBe(true);
+    expect(h.overlays.at(-1)!.msg.cues[1]).toEqual(EDITED);
+  });
+
+  it('continue keeps the edited line', async () => {
+    await h.store.putEpisode(withEdit(false));
+    await h.job.start({ tabId: TAB, url: URL_A });
+    await h.job.settled();
+    const ep = (await h.store.getEpisode(KEY_A))!;
+    expect(ep.cues[1]).toEqual(EDITED);
+    expect(ep.cues[2]!.text).toBe('V3');
+  });
+
+  it('an edit saved while the translation runs is not overwritten', async () => {
+    await h.store.putEpisode(episode());
+    const gate = deferred();
+    h.translate.impl = async (cues, _s, o) => {
+      const out = translated(cues);
+      o.onProgress?.(1, 2, out.slice(0, 1).concat(cues.slice(1).map((c) => ({ ...c }))));
+      await gate.promise;
+      o.onProgress?.(2, 2, out);
+      return { cues: out, errors: [], diag: '', calls: 2 };
+    };
+    await h.job.start({ tabId: TAB, url: URL_A });
+    await new Promise((r) => setTimeout(r, 0));
+    // What the service worker does on an overlay-edit, mid-run.
+    const stored = (await h.store.getEpisode(KEY_A))!;
+    await h.store.putEpisode({ ...stored, cues: stored.cues.map((c, i) => (i === 1 ? EDITED : c)) });
+    gate.resolve();
+    await h.job.settled();
+    const ep = (await h.store.getEpisode(KEY_A))!;
+    expect(ep.cues.map((c) => c.text)).toEqual(['V1', 'Hẹn gặp lại', 'V3']);
+    expect(ep.translation?.complete).toBe(true);
+  });
+
+  it('rescan replaces the episode, edits included', async () => {
+    await h.store.putEpisode(withEdit(true));
+    await h.job.start({ tabId: TAB, url: URL_A, mode: 'rescan' });
+    await h.job.settled();
+    const ep = (await h.store.getEpisode(KEY_A))!;
+    expect(ep.cues.some((c) => c.edited)).toBe(false);
+    expect(ep.cues[1]!.text).toBe('V2');
+  });
+});
+
 describe('lines the model left without text', () => {
   it('leave the translation incomplete, and the next start sends only those lines', async () => {
     h.translate.impl = async (cues) => ({
@@ -378,6 +444,62 @@ describe('lines the model left without text', () => {
     expect(h.translations[1]!.cues.map((c) => c.text)).toEqual(['V1', undefined, 'V3']);
     expect(h.translations[1]!.keep).toBe(true);
     expect((await h.store.getEpisode(KEY_A))!.translation?.complete).toBe(true);
+  });
+});
+
+describe('busy provider (B-03)', () => {
+  it('shows the wait for the server while translating, then clears it', async () => {
+    h.translate.impl = async (cues, _s, o) => {
+      o.onWait?.({ seconds: 2 });
+      o.onWait?.({ seconds: 1 });
+      o.onWait?.(null);
+      return okTranslate(cues, _s, o);
+    };
+    await h.job.start({ tabId: TAB, url: URL_A });
+    await h.job.settled();
+    const states = h.states as JobStatus[];
+    expect(states.flatMap((s) => (s.wait ? [s.wait.seconds] : []))).toEqual([2, 1]);
+    const last = states.findIndex((s) => s.wait?.seconds === 1);
+    expect(states[last]).toMatchObject({ phase: 'translating' });
+    // The next state is still translating, with the wait gone.
+    expect(states[last + 1]).toMatchObject({ phase: 'translating' });
+    expect(states[last + 1]).not.toHaveProperty('wait');
+    expect(h.phases()).toEqual(['scanning', 'translating', 'ready']);
+    expect((await h.job.get()) as JobStatus).not.toHaveProperty('wait');
+  });
+
+  it('a translation error carries the exact number of lines still without text', async () => {
+    h.translate.impl = async (cues, _s, o) => {
+      const out = cues.map((c, k) => (k === 1 ? { ...c } : { ...c, text: `V${k + 1}` }));
+      o.onProgress?.(1, 1, out);
+      return { cues: out, errors: [], diag: '', calls: 12, failure: { code: 'server', status: 503, message: 'x' } };
+    };
+    await h.job.start({ tabId: TAB, url: URL_A });
+    await h.job.settled();
+    expect(await h.job.get()).toMatchObject({ phase: 'error', error: { code: 'server' }, untranslated: 1 });
+    expect((await h.store.getEpisode(KEY_A))!.cues.map((c) => c.text)).toEqual(['V1', undefined, 'V3']);
+
+    // "Continue translating" hands the translator the saved lines, so only the missing one is sent.
+    h.translate.impl = okTranslate;
+    await h.job.start({ tabId: TAB, url: URL_A });
+    await h.job.settled();
+    expect(h.translations[1]!.cues.map((c) => c.text)).toEqual(['V1', undefined, 'V3']);
+    expect(h.translations[1]!.keep).toBe(true);
+    expect(await h.job.get()).not.toHaveProperty('untranslated');
+  });
+
+  it('passes the advanced batch size from the store, or none for the default', async () => {
+    const sizes: Array<number | undefined> = [];
+    h.translate.impl = async (cues, s, o) => {
+      sizes.push(o.batchSize);
+      return okTranslate(cues, s, o);
+    };
+    await h.job.start({ tabId: TAB, url: URL_A, mode: 'retranslate' });
+    await h.job.settled();
+    await h.store.putBatchSize(60);
+    await h.job.start({ tabId: TAB, url: URL_A, mode: 'retranslate' });
+    await h.job.settled();
+    expect(sizes).toEqual([undefined, 60]);
   });
 });
 
@@ -430,7 +552,7 @@ describe('errors at each step', () => {
     expect(await h.store.getEpisode(KEY_A)).toBeUndefined();
   });
 
-  it.each(['no-key', 'bad-key', 'quota', 'network', 'provider'] as TranslateErrorCode[])(
+  it.each(['no-key', 'bad-key', 'quota', 'network', 'server', 'provider'] as TranslateErrorCode[])(
     'translating: failure %s keeps the scanned episode in the store',
     async (code) => {
       h.translate.impl = async (cues) => ({
@@ -645,5 +767,94 @@ describe('concurrency and service worker restarts', () => {
     }
     expect(h.cleanups).toEqual([]);
     expect(h.translations).toEqual([]);
+  });
+});
+
+describe('character table (B-05)', () => {
+  const NEW_CAST: Cast = { members: [{ name: '甲', gender: 'male' }], address: [] };
+  const OLD_CAST: Cast = { members: [{ name: '乙' }], address: [] };
+  let seenOptions: TranslateOptions[];
+  beforeEach(() => {
+    seenOptions = [];
+    // Like translateCues: reuses the saved table when on, otherwise generates one; reports it before the first batch.
+    h.translate.impl = async (cues, _s, o) => {
+      seenOptions.push(o);
+      const cast = o.useCast ? (o.savedCast ?? NEW_CAST) : undefined;
+      if (cast) o.onCast?.(cast);
+      const out = translated(cues);
+      o.onProgress?.(1, 1, out);
+      return { cues: out, errors: [], diag: '', calls: 1, ...(cast ? { cast } : {}) };
+    };
+  });
+
+  it('is off by default', async () => {
+    await h.job.start({ tabId: TAB, url: URL_A });
+    await h.job.settled();
+    expect(seenOptions[0]!.useCast).toBe(false);
+    expect((await h.store.getEpisode(KEY_A))!.cast).toBeUndefined();
+  });
+
+  it('turned on: saved on the episode after a fresh scan', async () => {
+    await h.store.putCastEnabled(true);
+    await h.job.start({ tabId: TAB, url: URL_A });
+    await h.job.settled();
+    expect(seenOptions[0]).toMatchObject({ useCast: true, savedCast: undefined });
+    expect((await h.store.getEpisode(KEY_A))!.cast).toEqual(NEW_CAST);
+  });
+
+  it('Continue reuses the saved table', async () => {
+    await h.store.putCastEnabled(true);
+    await h.store.putEpisode(
+      episode({ cast: OLD_CAST, translation: { provider: 'gemini', model: 'm', at: 1, complete: false } }),
+    );
+    await h.job.start({ tabId: TAB, url: URL_A });
+    await h.job.settled();
+    expect(seenOptions[0]).toMatchObject({ useCast: true, savedCast: OLD_CAST });
+    expect((await h.store.getEpisode(KEY_A))!.cast).toEqual(OLD_CAST);
+  });
+
+  it('Retranslate drops the saved table and makes a new one', async () => {
+    await h.store.putCastEnabled(true);
+    await h.store.putEpisode(
+      episode({
+        cues: translated(SCANNED),
+        cast: OLD_CAST,
+        translation: { provider: 'gemini', model: 'm', at: 1, complete: true },
+      }),
+    );
+    await h.job.start({ tabId: TAB, url: URL_A, mode: 'retranslate' });
+    await h.job.settled();
+    expect(seenOptions[0]!.savedCast).toBeUndefined();
+    expect((await h.store.getEpisode(KEY_A))!.cast).toEqual(NEW_CAST);
+  });
+
+  it('turned off: no table asked for; Retranslate saves none, Continue keeps the old one untouched', async () => {
+    await h.store.putCastEnabled(false);
+    await h.store.putEpisode(
+      episode({ cast: OLD_CAST, translation: { provider: 'gemini', model: 'm', at: 1, complete: false } }),
+    );
+    await h.job.start({ tabId: TAB, url: URL_A });
+    await h.job.settled();
+    expect(seenOptions[0]!.useCast).toBe(false);
+    expect((await h.store.getEpisode(KEY_A))!.cast).toEqual(OLD_CAST);
+
+    await h.job.start({ tabId: TAB, url: URL_A, mode: 'retranslate' });
+    await h.job.settled();
+    expect(seenOptions[1]!.useCast).toBe(false);
+    expect((await h.store.getEpisode(KEY_A))!.cast).toBeUndefined();
+  });
+
+  it('a run whose cast call failed saves no table and still ends ready', async () => {
+    h.translate.impl = async (cues, _s, o) => {
+      const out = translated(cues);
+      o.onProgress?.(1, 1, out);
+      return { cues: out, errors: [], diag: 'cast: skipped, Server error (HTTP 503)', calls: 3 };
+    };
+    await h.job.start({ tabId: TAB, url: URL_A });
+    await h.job.settled();
+    expect(await h.job.get()).toMatchObject({ phase: 'ready' });
+    const ep = (await h.store.getEpisode(KEY_A))!;
+    expect(ep.cast).toBeUndefined();
+    expect(ep.translation).toMatchObject({ complete: true });
   });
 });

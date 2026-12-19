@@ -8,7 +8,7 @@ export type Preset = {
   provider: ProviderId;
   model: string;
   baseUrl: string;
-  /** USD per million tokens, taken from price aggregator sites in December 2026. Editable on the bench page. */
+  /** USD per million tokens, checked against the providers' official pricing pages on 18 Dec 2026 (docs/SPEC.md, B-10). Editable on the bench page. */
   priceIn: number;
   priceOut: number;
   /** Pause between two calls (ms). The Gemini free tier limits calls per minute. */
@@ -70,6 +70,11 @@ export type LlmRequest = {
   system: string;
   user: string;
   maxTokens: number;
+  /**
+   * Ask for a JSON reply. Only Gemini gets a JSON mode (responseMimeType); Anthropic has none, and many
+   * OpenAI-compatible servers reject `response_format`, so there the prompt alone asks for JSON.
+   */
+  json?: boolean;
   /** Extra parameters merged into the request body, e.g. {"reasoning_effort":"low"} for reasoning models. */
   extra?: Record<string, unknown>;
   signal?: AbortSignal;
@@ -84,6 +89,11 @@ export type LlmResult = {
   outTokens: number | null;
   /** Why the model stopped, in each provider's own terms. Used to detect output cut off midway. */
   finish: string | null;
+  /**
+   * The stream broke after the provider had answered 200 (connection reset, server gone). `text` then holds what
+   * arrived before the break and `finish` is usually null, so a caller can keep the lines it got.
+   */
+  broken?: boolean;
 };
 
 /** Reads an SSE stream and calls onData with the JSON payload of each `data:` line. */
@@ -128,7 +138,11 @@ function buildFetch(req: LlmRequest): { url: string; init: RequestInit } {
           {
             systemInstruction: { parts: [{ text: req.system }] },
             contents: [{ role: 'user', parts: [{ text: req.user }] }],
-            generationConfig: { temperature: 0.3, maxOutputTokens: req.maxTokens },
+            generationConfig: {
+              temperature: 0.3,
+              maxOutputTokens: req.maxTokens,
+              ...(req.json ? { responseMimeType: 'application/json' } : {}),
+            },
           },
         ),
       };
@@ -200,7 +214,8 @@ export async function callLlm(req: LlmRequest): Promise<LlmResult> {
     text += piece;
   };
 
-  await readSse(res, (j) => {
+  let broken = false;
+  const reading = readSse(res, (j) => {
     switch (req.provider) {
       case 'gemini': {
         for (const p of j.candidates?.[0]?.content?.parts ?? []) if (!p.thought) add(p.text);
@@ -233,8 +248,25 @@ export async function callLlm(req: LlmRequest): Promise<LlmResult> {
       }
     }
   });
+  try {
+    await reading;
+  } catch (e) {
+    // Aborting is the caller's doing and must still reject. Any other read error is a stream cut midway: return
+    // what arrived, so the lines already streamed are not lost.
+    if (req.signal?.aborted) throw e;
+    broken = true;
+  }
 
-  return { text: text.trim(), firstMs, totalMs: Math.round(performance.now() - t0), inTokens, outTokens, finish };
+  const result: LlmResult = {
+    text: text.trim(),
+    firstMs,
+    totalMs: Math.round(performance.now() - t0),
+    inTokens,
+    outTokens,
+    finish,
+  };
+  if (broken) result.broken = true;
+  return result;
 }
 
 /** System prompt for the bench page's line-by-line mode. Not used by the product. */
@@ -269,14 +301,40 @@ export function isNormalFinish(finish: string | null): boolean {
 }
 
 /** Why a translation cannot be shown, or null if it can. */
-export type BadOutputReason = 'empty' | 'han-chars' | 'markup';
+export type BadOutputReason = 'empty' | 'han-chars' | 'markup' | 'english';
 
-/** Output unfit for display: empty, Chinese characters left over, or markup such as <tool_call>. */
+/**
+ * English function words that mark a line as English. Words that are also everyday Vietnamese written without marks
+ * (do, an, in, no, me, say, can, con, a...) are left out, so a short unaccented Vietnamese line is not caught.
+ */
+const ENGLISH_WORDS = new Set(
+  (
+    'the and later you your yours is are was were am be been of to what who why how where when which this that these ' +
+    "those it it's its i i'm i'll my we we're our they they're their them he he's his him she she's her will " +
+    "would should could not don't doesn't didn't won't can't isn't aren't have has had with for from at by please " +
+    "yes there here just then now let's about into because"
+  ).split(' '),
+);
+
+/** Any Latin letter with a mark: Vietnamese text almost always has some. */
+const MARKED_LETTER = /[À-ỹ]/i;
+
+/**
+ * Output unfit for display: empty, Chinese characters left over, markup such as <tool_call>, or English (two words
+ * or more, no marked letter at all, and at least one English function word).
+ */
 export function badOutput(text: string): BadOutputReason | null {
   if (!text.trim()) return 'empty';
   if (/[㐀-鿿]/.test(text)) return 'han-chars';
   if (/<\/?[a-z_]+>?/i.test(text)) return 'markup';
+  if (isEnglish(text)) return 'english';
   return null;
+}
+
+function isEnglish(text: string): boolean {
+  if (MARKED_LETTER.test(text)) return false;
+  const words = text.toLowerCase().match(/[a-z]+(?:['’][a-z]+)*/g) ?? [];
+  return words.length >= 2 && words.some((w) => ENGLISH_WORDS.has(w.replace('’', "'")));
 }
 
 // The prompts below must stay free of examples taken from a specific film.

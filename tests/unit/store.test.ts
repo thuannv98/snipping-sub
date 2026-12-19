@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+  BATCH_SIZE_MAX,
+  BATCH_SIZE_MIN,
   createStore,
   DEFAULT_SETTINGS,
   episodeKey,
@@ -193,6 +195,66 @@ describe('settings', () => {
     const mem = new MemoryStorage();
     await mem.set({ 'settings.v1': { scanRate: 16, provider: 'nope', model: '', cueLeadSeconds: 'x', extra: 1 } });
     expect(await createStore(mem).getSettings()).toEqual(DEFAULT_SETTINGS);
+  });
+});
+
+describe('batch size (advanced)', () => {
+  it('is undefined (the default) until set, then rounded and clamped, and removable', async () => {
+    const mem = new MemoryStorage();
+    const store = createStore(mem);
+    expect(await store.getBatchSize()).toBeUndefined();
+    expect(await store.putBatchSize(60.4)).toBe(60);
+    expect(await store.getBatchSize()).toBe(60);
+    expect(await store.putBatchSize(1)).toBe(BATCH_SIZE_MIN);
+    expect(await store.putBatchSize(5000)).toBe(BATCH_SIZE_MAX);
+    expect(await store.putBatchSize(Number.NaN)).toBeUndefined();
+    expect(await store.getBatchSize()).toBeUndefined();
+    await store.putBatchSize(100);
+    expect(await store.putBatchSize(undefined)).toBeUndefined();
+    expect(await store.getBatchSize()).toBeUndefined();
+  });
+
+  it('stays out of Settings', async () => {
+    const store = createStore(new MemoryStorage());
+    await store.putBatchSize(60);
+    expect(await store.getSettings()).toEqual(DEFAULT_SETTINGS);
+  });
+});
+
+describe('character table toggle (B-05, advanced)', () => {
+  it('is off until turned on, stored apart from Settings', async () => {
+    const mem = new MemoryStorage();
+    const store = createStore(mem);
+    expect(await store.getCastEnabled()).toBe(false);
+    await store.putCastEnabled(true);
+    expect(await store.getCastEnabled()).toBe(true);
+    expect(await mem.get('translate.cast')).toEqual({ 'translate.cast': true });
+    expect(await store.getSettings()).toEqual(DEFAULT_SETTINGS);
+    await store.putCastEnabled(false);
+    expect(await store.getCastEnabled()).toBe(false);
+    expect(await mem.get('translate.cast')).toEqual({});
+  });
+});
+
+describe('dubbing options (B-11)', () => {
+  it('defaults to off at 0.25 and base speed 1.65, merges patches and clamps the duck factor and speed', async () => {
+    const storage = new MemoryStorage();
+    const store = createStore(storage);
+    expect(await store.getDubOptions()).toEqual({ on: false, duck: 0.25, rate: 1.65 });
+    expect(await store.putDubOptions({ on: true })).toEqual({ on: true, duck: 0.25, rate: 1.65 });
+    expect(await store.putDubOptions({ duck: 1.7 })).toEqual({ on: true, duck: 1, rate: 1.65 });
+    expect(await store.putDubOptions({ duck: -1 })).toEqual({ on: true, duck: 0, rate: 1.65 });
+    expect(await store.putDubOptions({ rate: 1.45 })).toEqual({ on: true, duck: 0, rate: 1.45 });
+    expect(await store.putDubOptions({ rate: 5 })).toEqual({ on: true, duck: 0, rate: 2 });
+    expect(await store.putDubOptions({ rate: 0.1 })).toEqual({ on: true, duck: 0, rate: 0.8 });
+    await storage.set({ 'dub.v1': { on: 'yes', duck: 'loud', rate: 'fast' } });
+    expect(await store.getDubOptions()).toEqual({ on: false, duck: 0.25, rate: 1.65 });
+  });
+
+  it('reads options stored before the base speed existed with the default speed', async () => {
+    const storage = new MemoryStorage();
+    await storage.set({ 'dub.v1': { on: true, duck: 0.4 } });
+    expect(await createStore(storage).getDubOptions()).toEqual({ on: true, duck: 0.4, rate: 1.65 });
   });
 });
 

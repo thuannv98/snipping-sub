@@ -11,6 +11,11 @@ export type Settings = {
   ocrMaxWidth: number;
   /** Drop text that repeats across many different lines (watermark). */
   dropWatermark: boolean;
+  /**
+   * Control scan (B-01): snap the region every this many ms whether or not it changed. Absent in normal scans, which
+   * snap only when the region changes.
+   */
+  snapEveryMs?: number;
 };
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -53,9 +58,23 @@ export type ScanResult = {
   /** Measured real rate: video seconds elapsed per wall-clock second. */
   measuredRate: number;
   videoSeconds: number;
+  /** Video clock at the first and last report of the page (seconds, 0.1 s precision). */
+  videoStart?: number;
+  videoEnd?: number;
   scanWallSeconds: number;
   ocrWallSeconds: number;
   frames: number;
+  /**
+   * Why frames were snapped (B-02), normal scans only: the region changed, or the minimum cadence fired with no
+   * change. A control scan snaps every tick and leaves both at 0. The first frame is in neither.
+   */
+  snapsByChange: number;
+  snapsByCadence: number;
+  /** Stretches of cadence snaps dropped because the OCR queue was long. */
+  cadenceSkipped: number;
+  /** OCR queue when playback ended: frames waiting, and the estimated wall seconds to read them. */
+  queueAtEnd: number;
+  backlogAtEnd: number;
   /** Text segments dropped for lying outside the subtitle band (watermarks, scene text). */
   droppedByBand: number;
   /** Diagnostic note from the video page: real rate, page rate resets, buffer state. */

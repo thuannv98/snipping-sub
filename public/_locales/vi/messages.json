@@ -68,7 +68,7 @@
     "description": "Tooltip of the rescan button."
   },
   "actionRetranslateHint": {
-    "message": "Giữ các câu đã quét, dịch lại toàn bộ.",
+    "message": "Giữ các câu đã quét, dịch lại toàn bộ. Câu bạn đã sửa tay được giữ nguyên.",
     "description": "Tooltip of the retranslate button."
   },
   "phaseScanning": {
@@ -78,6 +78,10 @@
   "phaseTranslating": {
     "message": "Đang dịch: $1%",
     "description": "Progress text while translating. $1 is a percentage."
+  },
+  "phaseWaitingServer": {
+    "message": "Máy chủ dịch đang bận, thử lại sau $1 giây (đã dịch $2%)",
+    "description": "While translating, the provider answered 5xx or the network failed and the run waits before retrying. $1 is the seconds left, $2 the percentage done."
   },
   "phaseReady": {
     "message": "Bản dịch đã sẵn sàng. Bấm phát để xem, nếu không thấy thì bấm Hiện bản dịch.",
@@ -136,16 +140,24 @@
     "description": "Job error bad-key."
   },
   "errorQuota": {
-    "message": "Đã hết hạn mức gọi của nhà cung cấp. Đợi một lúc rồi bấm Quét và dịch để dịch tiếp.",
+    "message": "Đã hết hạn mức gọi của nhà cung cấp. Đợi một lúc rồi bấm Dịch tiếp.",
     "description": "Job error quota. Scanned cues are kept."
   },
   "errorNetwork": {
-    "message": "Mất kết nối tới nhà cung cấp. Kiểm tra mạng rồi bấm Quét và dịch để dịch tiếp.",
+    "message": "Mất kết nối tới nhà cung cấp. Kiểm tra mạng rồi bấm Dịch tiếp.",
     "description": "Job error network. Scanned cues are kept."
   },
   "errorProvider": {
     "message": "Nhà cung cấp báo lỗi. Kiểm tra tên mô hình trong Cài đặt rồi thử lại.",
     "description": "Job error provider."
+  },
+  "errorServer": {
+    "message": "Máy chủ dịch đang quá tải, đã thử lại nhiều lần vẫn chưa được. Đợi một lúc rồi bấm Dịch tiếp.",
+    "description": "Job error server: the provider kept answering 5xx after every retry and the final round. Scanned cues and translated lines are kept."
+  },
+  "errorLinesLeft": {
+    "message": "Còn $1 câu chưa dịch. Dịch tiếp chỉ gửi những câu này.",
+    "description": "Added after a translation error. $1 is the number of lines still without a translation."
   },
   "errorInternal": {
     "message": "Có lỗi không mong muốn. Hãy thử lại.",
@@ -271,6 +283,26 @@
     "message": "Nhà cung cấp báo lỗi. Kiểm tra tên mô hình.",
     "description": "Test call: other HTTP error."
   },
+  "keyTestServer": {
+    "message": "Máy chủ của nhà cung cấp đang quá tải. Thử lại sau.",
+    "description": "Test call: HTTP 5xx."
+  },
+  "settingsBatchSize": {
+    "message": "Số câu mỗi lần gọi dịch (nâng cao)",
+    "description": "Label of the advanced batch size field: how many subtitle lines go in one translation call."
+  },
+  "settingsBatchSizeHint": {
+    "message": "Mặc định $1. Giảm xuống nếu nhà cung cấp hay trả thiếu câu hoặc ngắt giữa chừng.",
+    "description": "Hint under the batch size field. $1 is the default."
+  },
+  "settingsCast": {
+    "message": "Lập bảng nhân vật trước khi dịch (nâng cao, thử nghiệm)",
+    "description": "Checkbox in advanced settings: before translating, ask the model for a table of the characters and how they address each other, and send it with every batch (B-05)."
+  },
+  "settingsCastHint": {
+    "message": "Thêm một lần gọi để mô hình đoán ai là ai, giúp xưng hô đúng vai. Dịch tiếp dùng lại bảng cũ, Dịch lại lập bảng mới.",
+    "description": "Hint under the character table checkbox."
+  },
   "settingsScanRate": {
     "message": "Tốc độ quét",
     "description": "Label of the scan rate choice."
@@ -343,8 +375,180 @@
     "message": "Mở trang thử dịch",
     "description": "Opens the translation bench page (developer tool)."
   },
+  "controlTitle": {
+    "message": "Quét đối chứng",
+    "description": "Diagnostics subsection heading: the control scan (1x, fixed snaps) used to count missed lines."
+  },
+  "controlHint": {
+    "message": "Quét ở 1x, chụp vùng phụ đề mỗi 100 ms, từ chỗ đang xem. Kết quả lưu riêng, không thay tập đã lưu và không gửi đi dịch.",
+    "description": "Explains the control scan."
+  },
+  "controlSeconds": {
+    "message": "Số giây video cần quét",
+    "description": "Label of the control scan length field, in video seconds."
+  },
+  "controlStart": {
+    "message": "Quét đối chứng",
+    "description": "Button that starts a control scan of the video in the active tab."
+  },
+  "controlCompare": {
+    "message": "So với lượt đối chứng",
+    "description": "Button that compares the saved episode with the control scan of the same video."
+  },
+  "controlCopy": {
+    "message": "Chép kết quả so khớp",
+    "description": "Button that copies the comparison result."
+  },
+  "controlNone": {
+    "message": "Chưa có lượt đối chứng cho video này.",
+    "description": "No control scan saved for the video in the active tab."
+  },
+  "controlSaved": {
+    "message": "Lượt đối chứng: $1 câu, giây $2 đến $3, quét lúc $4.",
+    "description": "Saved control scan. $1 line count, $2 and $3 video times (m:ss.s), $4 date and time."
+  },
+  "controlNoEpisode": {
+    "message": "Chưa có lượt quét thường của video này để so.",
+    "description": "Comparison impossible: no normal scan saved for this video."
+  },
+  "controlNoTab": {
+    "message": "Không có trang video nào đang mở.",
+    "description": "Control scan impossible: no usable tab."
+  },
+  "controlSummary": {
+    "message": "So với lượt đối chứng (giây $1 đến $2): bắt được $3/$4 câu ($5%).",
+    "description": "Comparison result. $1 and $2 video times (m:ss.s), $3 lines found, $4 lines in the control scan, $5 percentage."
+  },
+  "controlMissed": {
+    "message": "Sót $1 câu, trong đó $2 câu dài 1 đến 2 chữ:",
+    "description": "Comparison result: missed lines. $1 count, $2 count of lines 1 to 2 characters long. The list follows."
+  },
+  "controlExtra": {
+    "message": "Có thêm $1 câu không có trong lượt đối chứng:",
+    "description": "Comparison result: lines of the normal scan absent from the control scan. $1 count. The list follows."
+  },
+  "controlPartial": {
+    "message": "Lưu ý: lượt quét thường không phủ hết đoạn đối chứng (bắt đầu muộn hơn hoặc dừng sớm hơn). Câu sót ở hai đầu có thể chỉ vì nằm ngoài đoạn đã quét.",
+    "description": "Warning: the normal scan does not cover the whole control span."
+  },
   "commandPickRegion": {
     "message": "Chọn vùng phụ đề trên trang đang mở",
     "description": "Keyboard shortcut description in chrome://extensions/shortcuts."
+  },
+  "autoshowOffer": {
+    "message": "Tự hiện bản dịch trên trang này",
+    "description": "Popup button: ask for access to this site so the saved translation shows by itself after a page reload."
+  },
+  "autoshowOfferHint": {
+    "message": "Cho phép extension chạy trên $1 để bản dịch đã lưu tự hiện khi tải lại trang. Chỉ xin quyền cho trang này.",
+    "description": "Tooltip of the auto-show button. $1 is the site's host."
+  },
+  "autoshowOn": {
+    "message": "Bản dịch đã lưu sẽ tự hiện trên $1.",
+    "description": "Auto-show is on for the site. $1 is the host."
+  },
+  "autoshowDenied": {
+    "message": "Chưa được cấp quyền. Sau khi tải lại trang, bấm Hiện bản dịch như trước.",
+    "description": "The user refused the site access asked for auto-show."
+  },
+  "autoshowFailed": {
+    "message": "Không bật được tự hiện bản dịch. Thử lại sau.",
+    "description": "Turning auto-show on failed after the permission was granted."
+  },
+  "autoshowSitesTitle": {
+    "message": "Trang tự hiện bản dịch",
+    "description": "Settings heading: sites where the saved translation shows by itself."
+  },
+  "autoshowSitesEmpty": {
+    "message": "Chưa có trang nào.",
+    "description": "No site has auto-show on."
+  },
+  "autoshowRemove": {
+    "message": "Gỡ",
+    "description": "Button that turns auto-show off for a site and gives its access back."
+  },
+  "overlayEditHint": {
+    "message": "Enter: lưu · Esc: huỷ",
+    "description": "Help under the field where the user edits a translated line on the video overlay."
+  },
+  "rescanEditedWarning": {
+    "message": "Tập này có $1 câu bạn đã sửa tay. Quét lại sẽ thay cả tập và mất các câu đã sửa.",
+    "description": "Popup: asked before Rescan when the episode has lines the user edited. $1 = number of edited lines."
+  },
+  "rescanConfirm": {
+    "message": "Vẫn quét lại",
+    "description": "Popup: button that confirms a rescan that will drop edited lines."
+  },
+  "rescanCancel": {
+    "message": "Huỷ",
+    "description": "Popup: button that cancels the rescan."
+  },
+  "commandToggleDub": {
+    "message": "Bật hoặc tắt lồng tiếng trên trang đang mở",
+    "description": "Keyboard shortcut description in chrome://extensions/shortcuts (B-11 dubbing)."
+  },
+  "dubToggle": {
+    "message": "Lồng tiếng (đọc bản dịch thành tiếng)",
+    "description": "Popup checkbox that turns dubbing on: the translation is read aloud with the computer's Vietnamese voice."
+  },
+  "dubShortcut": {
+    "message": "Phím tắt: $1",
+    "description": "Popup: the keyboard shortcut that toggles dubbing. $1 is the key combination."
+  },
+  "dubOn": {
+    "message": "Đang lồng tiếng bằng giọng $1.",
+    "description": "Popup: dubbing is on. $1 is the voice name and language."
+  },
+  "dubNoOverlay": {
+    "message": "Đã bật. Lồng tiếng bắt đầu khi bản dịch hiện trên video (bấm Hiện bản dịch).",
+    "description": "Popup: dubbing is on, but no translation is shown on the page yet."
+  },
+  "dubNeedsClick": {
+    "message": "Nếu không nghe thấy tiếng, bấm vào video một lần: Chrome chỉ cho trang phát tiếng đọc sau khi bạn đã bấm vào trang.",
+    "description": "Popup: the page has had no click yet, and Chrome may block speech until it has."
+  },
+  "dubNoVoice": {
+    "message": "Máy chưa có giọng đọc tiếng Việt nên chưa bật được. Cài một giọng rồi khởi động lại Chrome. macOS: Cài đặt hệ thống → Trợ năng → Nội dung được đọc → Giọng hệ thống → Quản lý giọng → Tiếng Việt (ví dụ Linh). Windows: Cài đặt → Thời gian và ngôn ngữ → Giọng nói → Thêm giọng → Tiếng Việt.",
+    "description": "Popup: dubbing could not start because no Vietnamese voice is installed; how to install one."
+  },
+  "dubUnavailable": {
+    "message": "Không bật được lồng tiếng trên trang này.",
+    "description": "Popup: the page could not be reached (a page extensions cannot run on)."
+  },
+  "dubNoticeOn": {
+    "message": "Lồng tiếng: bật",
+    "description": "Short message on the video overlay: dubbing turned on."
+  },
+  "dubNoticeOff": {
+    "message": "Lồng tiếng: tắt",
+    "description": "Short message on the video overlay: dubbing turned off."
+  },
+  "dubNoticeNoVoice": {
+    "message": "Lồng tiếng: máy chưa có giọng đọc tiếng Việt. Mở popup của extension để xem cách cài.",
+    "description": "Message on the video overlay: no Vietnamese voice installed."
+  },
+  "dubNoticeNoSynth": {
+    "message": "Lồng tiếng: trình duyệt này không có chức năng đọc thành tiếng.",
+    "description": "Message on the video overlay: the browser has no speech synthesis."
+  },
+  "dubNoticeBlocked": {
+    "message": "Lồng tiếng: Chrome chưa cho trang này phát tiếng đọc. Bấm vào video một lần.",
+    "description": "Message on the video overlay: Chrome blocked speech until the user clicks the page."
+  },
+  "settingsDuck": {
+    "message": "Âm lượng video khi đang đọc (0 đến 1)",
+    "description": "Settings label: video volume while a dubbed line is read, as a fraction of the user's volume."
+  },
+  "settingsDuckHint": {
+    "message": "Mặc định 0,25: tiếng video còn một phần tư trong lúc đọc, đọc xong thì trả lại như cũ.",
+    "description": "Settings hint for the dubbing volume factor."
+  },
+  "settingsDubRate": {
+    "message": "Tốc độ đọc (0,8 đến 2)",
+    "description": "Settings label: base reading speed for dubbing, a multiple of the voice's normal speed."
+  },
+  "settingsDubRateHint": {
+    "message": "Mặc định 1,65: nhanh hơn giọng thường khá nhiều, hợp để theo kịp lời thoại. Câu dài được đọc nhanh thêm để kịp câu sau.",
+    "description": "Settings hint for the dubbing base speed."
   }
 }

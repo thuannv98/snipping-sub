@@ -83,6 +83,31 @@ describe('badOutput', () => {
     expect(badOutput('a <b')).toBe('markup');
   });
 
+  it('flags English lines (B-04)', () => {
+    for (const en of ['Two days later', 'What are you doing', 'two days later.', "I don't know", 'Stop him!'])
+      expect(badOutput(en), en).toBe('english');
+  });
+
+  it('does not flag short Vietnamese, names or laughter as English', () => {
+    for (const vi of [
+      'Anh ta',
+      'Sao',
+      'Ok',
+      'Thiên Cơ Ẩm',
+      'Ha ha ha',
+      'Huệ Nương!',
+      'Do anh',
+      'Can ca',
+      'OK, đi thôi',
+    ])
+      expect(badOutput(vi), vi).toBeNull();
+  });
+
+  it('flags no line of the LLM column of the 55-line fixture as English', () => {
+    const flagged = batchFixture().filter((l) => badOutput(l.vi) === 'english');
+    expect(flagged).toEqual([]);
+  });
+
   it('does not flag a lone "<" or the "-" placeholder', () => {
     expect(badOutput('1 < 2')).toBeNull();
     expect(badOutput('-')).toBeNull();

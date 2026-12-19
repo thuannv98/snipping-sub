@@ -7,11 +7,25 @@
 // written to the store and never read back into the page: the key field is always emptied after a save, and the
 // popup only ever learns whether a key exists.
 
+import { autoshowOrigin, type Autoshow } from '../../lib/autoshow';
+import { editedCount } from '../../lib/cue-edit';
+import { clampBaseRate, DEFAULT_BASE_RATE, MAX_BASE_RATE, MIN_BASE_RATE } from '../../lib/dub';
+import {
+  CONTROL_DEFAULT_SECONDS,
+  CONTROL_MAX_SECONDS,
+  CONTROL_MIN_SECONDS,
+  controlReport,
+  controlSeconds,
+  formatControlReport,
+  formatVideoTime,
+  type ControlStore,
+} from '../../lib/control-scan';
 import { t, type MessageKey } from '../../lib/i18n';
 import type { JobRequest, StartMode } from '../../lib/job-protocol';
 import { keyTestMessageKey, type KeyTestOutcome } from '../../lib/key-test';
 import { PRESETS } from '../../lib/llm';
 import type { Reply } from '../../lib/messages';
+import type { DubOptions, DubSetReply } from '../../lib/overlay-protocol';
 import {
   popupView,
   savedState,
@@ -22,8 +36,8 @@ import {
   type SavedState,
 } from '../../lib/popup-view';
 import type { RegionPickResult } from '../../lib/region-protocol';
-import { episodeKey, PROVIDERS, type Provider, type Store } from '../../lib/store';
-import { toLlmProvider } from '../../lib/translate';
+import { BATCH_SIZE_MAX, BATCH_SIZE_MIN, episodeKey, PROVIDERS, type Provider, type Store } from '../../lib/store';
+import { DEFAULT_BATCH_SIZE, toLlmProvider } from '../../lib/translate';
 import type { JobState, Settings } from '../../lib/types';
 
 export interface PopupDeps {
@@ -36,13 +50,22 @@ export interface PopupDeps {
   pickRegion(tabId: number): Promise<RegionPickResult>;
   /** Asks for an optional host permission, e.g. `https://example.com/*`. Must run inside a click. */
   requestOrigin(pattern: string): Promise<boolean>;
-  /** The latest diagnostic lines: scan (`SCAN_DIAG_KEY`), then translation (`TRANSLATE_DIAG_KEY`). */
+  /**
+   * The latest diagnostic lines: scan (`SCAN_DIAG_KEY`), translation (`TRANSLATE_DIAG_KEY`), timing
+   * (`TIMING_DIAG_KEY`), dubbing (`DUB_DIAG_KEY`).
+   */
   readDiag(): Promise<string | undefined>;
   copyText(text: string): Promise<void>;
   openBench(): void;
   testKey(settings: Settings, apiKey: string | undefined): Promise<KeyTestOutcome>;
-  /** The key combination bound to region picking, if any. */
-  shortcut(): Promise<string | undefined>;
+  /** The key combination bound to a manifest command (`pick-region`, `toggle-dub`), if any. */
+  shortcut(command: string): Promise<string | undefined>;
+  /** Dubbing (B-11): store the change and apply it on the active tab, through the service worker. Call from the click. */
+  setDub(tabId: number, patch: Partial<DubOptions>): Promise<DubSetReply>;
+  /** Auto-show after a reload (B-07). `grant` must be called straight from the click. */
+  autoshow: Pick<Autoshow, 'list' | 'grant' | 'revoke'>;
+  /** Control scans (B-01). Without it the Diagnostics section has no control scan tools. */
+  controlScans?: ControlStore;
 }
 
 const PROVIDER_LABELS: Record<Provider, MessageKey> = {
@@ -87,6 +110,29 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
     rescan: el('button', { id: 'rescan', title: t('actionRescanHint') }, t('actionRescan')),
   };
   const redoRow = el('div', { id: 'redo', class: 'row', hidden: '' }, redoBtns.retranslate, redoBtns.rescan);
+  const autoshowBtn = el('button', { id: 'autoshow-on', hidden: '' }, t('autoshowOffer'));
+  // Dubbing (B-11): read the translation aloud.
+  const dubInput = el('input', { id: 'dub', type: 'checkbox' });
+  const dubShortcut = el('p', { id: 'dub-shortcut', class: 'status' });
+  const dubStatus = el('p', { id: 'dub-status', class: 'status', 'aria-live': 'polite' });
+  const dubBox = el(
+    'div',
+    { id: 'dub-box' },
+    el('label', { class: 'check' }, dubInput, t('dubToggle')),
+    dubStatus,
+    dubShortcut,
+  );
+  const autoshowStatus = el('p', { id: 'autoshow-status', class: 'status', 'aria-live': 'polite' });
+  // Asked before a rescan drops lines the user edited on the overlay (B-06).
+  const rescanWarnText = el('p', { id: 'rescan-warning' });
+  const rescanConfirmBtn = el('button', { id: 'rescan-confirm' }, t('rescanConfirm'));
+  const rescanCancelBtn = el('button', { id: 'rescan-cancel' }, t('rescanCancel'));
+  const rescanAsk = el(
+    'div',
+    { id: 'rescan-ask', class: 'error', role: 'alert', hidden: '' },
+    rescanWarnText,
+    el('div', { class: 'row' }, rescanConfirmBtn, rescanCancelBtn),
+  );
 
   // ---------- Settings ----------
 
@@ -116,10 +162,29 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
   const rateSel = el('select', { id: 'scan-rate' });
   rateSel.add(option(t('scanRate4'), '4'));
   rateSel.add(option(t('scanRate8'), '8'));
+  const batchInput = el('input', {
+    id: 'batch-size',
+    type: 'number',
+    min: String(BATCH_SIZE_MIN),
+    max: String(BATCH_SIZE_MAX),
+    step: '10',
+    placeholder: String(DEFAULT_BATCH_SIZE),
+  });
+  const castInput = el('input', { id: 'cast', type: 'checkbox' });
+  const duckInput = el('input', { id: 'dub-duck', type: 'number', min: '0', max: '1', step: '0.05' });
+  const dubRateInput = el('input', {
+    id: 'dub-rate',
+    type: 'number',
+    min: String(MIN_BASE_RATE),
+    max: String(MAX_BASE_RATE),
+    step: '0.05',
+    placeholder: String(DEFAULT_BASE_RATE),
+  });
   const repickBtn = el('button', { id: 'repick' }, t('actionRepickRegion'));
   const shortcutHint = el('p', { id: 'shortcut', class: 'status' });
   const regionStatus = el('p', { id: 'region-status', class: 'status' });
   const episodesList = el('ul', { id: 'episodes', class: 'episodes' });
+  const autoshowList = el('ul', { id: 'autoshow-sites', class: 'episodes' });
 
   const settings = el(
     'details',
@@ -132,9 +197,19 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
     el('div', { class: 'row' }, keySaveBtn, keyTestBtn, keyClearBtn),
     keyStatus,
     el('label', {}, t('settingsScanRate'), rateSel),
+    el('label', {}, t('settingsBatchSize'), batchInput),
+    el('p', { class: 'status' }, t('settingsBatchSizeHint', String(DEFAULT_BATCH_SIZE))),
+    el('label', { class: 'check' }, castInput, t('settingsCast')),
+    el('p', { class: 'status' }, t('settingsCastHint')),
+    el('label', {}, t('settingsDuck'), duckInput),
+    el('p', { class: 'status' }, t('settingsDuckHint')),
+    el('label', {}, t('settingsDubRate'), dubRateInput),
+    el('p', { class: 'status' }, t('settingsDubRateHint')),
     el('div', { class: 'field' }, el('span', {}, t('settingsRegion')), repickBtn, shortcutHint, regionStatus),
     el('h2', {}, t('episodesTitle')),
     episodesList,
+    el('h2', {}, t('autoshowSitesTitle')),
+    autoshowList,
   );
 
   // ---------- Diagnostics ----------
@@ -143,6 +218,32 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
   const diagCopyBtn = el('button', { id: 'diag-copy' }, t('diagCopy'));
   const benchBtn = el('button', { id: 'open-bench' }, t('diagOpenBench'));
   const diagStatus = el('p', { id: 'diag-status', class: 'status' });
+  // Control scan (B-01): a 1x scan with fixed snaps, saved apart, to count the lines a normal scan misses.
+  const controlStatus = el('p', { id: 'control-status', class: 'status' });
+  const controlSecondsInput = el('input', {
+    id: 'control-seconds',
+    type: 'number',
+    min: String(CONTROL_MIN_SECONDS),
+    max: String(CONTROL_MAX_SECONDS),
+    step: '10',
+    value: String(CONTROL_DEFAULT_SECONDS),
+  });
+  const controlStartBtn = el('button', { id: 'control-start' }, t('controlStart'));
+  const controlCompareBtn = el('button', { id: 'control-compare' }, t('controlCompare'));
+  const controlCopyBtn = el('button', { id: 'control-copy', hidden: '' }, t('controlCopy'));
+  const controlResult = el('pre', { id: 'control-result', hidden: '' });
+  const controlBox = el(
+    'div',
+    { id: 'control' },
+    el('h2', {}, t('controlTitle')),
+    el('p', { class: 'status' }, t('controlHint')),
+    el('label', {}, t('controlSeconds'), controlSecondsInput),
+    el('div', { class: 'row' }, controlStartBtn, controlCompareBtn),
+    controlStatus,
+    controlResult,
+    controlCopyBtn,
+  );
+  controlBox.hidden = !deps.controlScans;
   const diag = el(
     'details',
     { id: 'diag' },
@@ -150,9 +251,23 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
     diagText,
     el('div', { class: 'row' }, diagCopyBtn, benchBtn),
     diagStatus,
+    controlBox,
   );
 
-  root.replaceChildren(el('h1', {}, t('popupTitle')), mainBtn, progress, message, errorBox, redoRow, settings, diag);
+  root.replaceChildren(
+    el('h1', {}, t('popupTitle')),
+    mainBtn,
+    progress,
+    message,
+    errorBox,
+    redoRow,
+    autoshowBtn,
+    autoshowStatus,
+    rescanAsk,
+    dubBox,
+    settings,
+    diag,
+  );
 
   // ---------- State ----------
 
@@ -164,13 +279,20 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
     tabKey = undefined;
   }
   let saved: SavedState = 'none';
+  /** Lines of the tab's episode the user edited by hand. */
+  let edited = 0;
   let lastState: JobState | undefined;
   let view: PopupView = popupView(undefined, tab);
   let errorActionKind: ErrorAction | undefined;
+  /** The tab's https origin, where auto-show can be offered. */
+  const tabOrigin = autoshowOrigin(tab?.url);
+  let autoshowOrigins: string[] = [];
 
   /** Re-reads what is saved for the tab's video. A run that ends changes it, so this follows every broadcast. */
   async function refreshSaved(): Promise<void> {
-    saved = tabKey ? savedState(await store.getEpisode(tabKey).catch(() => undefined)) : 'none';
+    const episode = tabKey ? await store.getEpisode(tabKey).catch(() => undefined) : undefined;
+    saved = savedState(episode);
+    edited = editedCount(episode?.cues);
   }
 
   function render(state: JobState | undefined): void {
@@ -178,6 +300,7 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
     view = popupView(state, tab, saved);
     redoRow.hidden = !view.redo.length;
     for (const [kind, btn] of Object.entries(redoBtns)) btn.hidden = !view.redo.includes(kind as RedoAction);
+    if (!view.redo.includes('rescan')) rescanAsk.hidden = true;
     mainBtn.textContent = t(view.button.label);
     mainBtn.disabled = !view.button.enabled;
     if (view.progress) {
@@ -186,10 +309,17 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
     } else progress.hidden = true;
     message.textContent = view.message ? t(view.message.key, ...view.message.subs) : '';
     if (state?.phase === 'scanning' || state?.phase === 'translating') message.textContent += ' ' + t('busyHint');
+    // Offered once the tab's video has a translation to show, on a site where auto-show is not on yet.
+    const ready = saved === 'translated' || (state?.phase === 'ready' && view.message?.key === 'phaseReady');
+    autoshowBtn.hidden = !tabOrigin || !ready || autoshowOrigins.includes(tabOrigin);
+    if (tabOrigin) autoshowBtn.title = t('autoshowOfferHint', new URL(tabOrigin).host);
     errorBox.hidden = !view.error;
     errorText.textContent = view.error ? t(view.error.key) : '';
+    if (view.error?.untranslated) errorText.textContent += ' ' + t('errorLinesLeft', String(view.error.untranslated));
     errorActionKind = view.error?.action;
     errorBtn.hidden = !errorActionKind;
+    // A control scan shares the job (one run at a time): it cannot start while a run is active.
+    controlStartBtn.disabled = !tab || view.button.action === 'stop';
     errorBtn.textContent =
       errorActionKind === 'pick-region'
         ? t('actionPickRegion')
@@ -231,7 +361,17 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
   }
 
   redoBtns.retranslate.addEventListener('click', () => start('retranslate'));
-  redoBtns.rescan.addEventListener('click', () => start('rescan'));
+  redoBtns.rescan.addEventListener('click', () => {
+    if (!edited) return start('rescan');
+    rescanWarnText.textContent = t('rescanEditedWarning', String(edited));
+    rescanAsk.hidden = false;
+  });
+  // The confirming click is itself a user gesture, so the scan still gets its tab capture grant.
+  rescanConfirmBtn.addEventListener('click', () => {
+    rescanAsk.hidden = true;
+    start('rescan');
+  });
+  rescanCancelBtn.addEventListener('click', () => (rescanAsk.hidden = true));
 
   // The popup closes as soon as the user clicks the page, so the pick usually outlives it; that is fine.
   repickBtn.addEventListener('click', () => void pick());
@@ -371,6 +511,57 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
     current = await store.putSettings({ scanRate: rateSel.value === '4' ? 4 : 8 });
   });
 
+  // Empty means the default. The store clamps and rounds what is typed; the field shows what was kept.
+  batchInput.addEventListener('change', async () => {
+    const raw = batchInput.value.trim();
+    const kept = await store.putBatchSize(raw ? Number(raw) : undefined);
+    batchInput.value = kept === undefined ? '' : String(kept);
+  });
+
+  castInput.addEventListener('change', () => void store.putCastEnabled(castInput.checked));
+
+  // ---------- Dubbing behaviour ----------
+
+  function showDub(reply: DubSetReply): void {
+    dubInput.checked = reply.on;
+    let text = '';
+    if (reply.result === 'on') text = t('dubOn', reply.voice ?? '');
+    else if (reply.result === 'no-overlay') text = t('dubNoOverlay');
+    else if (reply.result === 'no-voice') text = t('dubNoVoice');
+    else if (reply.result === 'unavailable') text = t('dubUnavailable');
+    if (reply.on && reply.activation === false) text += ' ' + t('dubNeedsClick');
+    dubStatus.textContent = text.trim();
+  }
+
+  function sendDub(patch: Partial<DubOptions>): void {
+    if (!tab) return void (dubStatus.textContent = t('dubUnavailable'));
+    // Nothing awaited first: the service worker injects the overlay with the activeTab grant.
+    void deps.setDub(tab.id, patch).then(showDub, () => showDub({ on: false, result: 'unavailable' }));
+  }
+
+  dubInput.addEventListener('change', () => sendDub({ on: dubInput.checked }));
+  dubInput.disabled = !tab;
+
+  duckInput.addEventListener('change', async () => {
+    const raw = Number(duckInput.value);
+    const duck = Number.isFinite(raw) ? Math.min(1, Math.max(0, raw)) : undefined;
+    const kept = duck === undefined ? await store.getDubOptions() : await store.putDubOptions({ duck });
+    duckInput.value = String(kept.duck);
+    // Applies at once where dubbing runs; stored only when it is off.
+    if (kept.on && tab) sendDub({ duck: kept.duck });
+  });
+
+  dubRateInput.addEventListener('change', async () => {
+    const raw = dubRateInput.value.trim();
+    const kept =
+      raw === '' || !Number.isFinite(Number(raw))
+        ? await store.getDubOptions()
+        : await store.putDubOptions({ rate: clampBaseRate(Number(raw)) });
+    dubRateInput.value = String(kept.rate);
+    // Applies from the next line where dubbing runs; stored only when it is off.
+    if (kept.on && tab) sendDub({ rate: kept.rate });
+  });
+
   async function renderEpisodes(): Promise<void> {
     const episodes = await store.listEpisodes();
     if (!episodes.length) {
@@ -401,6 +592,43 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
     );
   }
 
+  // ---------- Auto-show behaviour ----------
+
+  async function renderAutoshow(): Promise<void> {
+    autoshowOrigins = await deps.autoshow.list().catch(() => []);
+    if (!autoshowOrigins.length) {
+      autoshowList.replaceChildren(el('li', { class: 'empty' }, t('autoshowSitesEmpty')));
+    } else {
+      autoshowList.replaceChildren(
+        ...autoshowOrigins.map((origin) => {
+          const del = el('button', { class: 'delete', 'data-origin': origin }, t('autoshowRemove'));
+          del.addEventListener('click', async () => {
+            await deps.autoshow.revoke(origin).catch(() => {});
+            if (origin === tabOrigin) autoshowStatus.textContent = '';
+            await renderAutoshow();
+          });
+          return el('li', {}, el('span', { class: 'ep-key', title: origin }, new URL(origin).host), del);
+        }),
+      );
+    }
+    render(lastState);
+  }
+
+  autoshowBtn.addEventListener('click', () => {
+    if (!tabOrigin) return;
+    // Nothing awaited before the call: the permission prompt needs the click.
+    void deps.autoshow
+      .grant(tabOrigin)
+      .then(
+        (on) => t(on ? 'autoshowOn' : 'autoshowDenied', new URL(tabOrigin).host),
+        () => t('autoshowFailed'),
+      )
+      .then(async (text) => {
+        autoshowStatus.textContent = text;
+        await renderAutoshow();
+      });
+  });
+
   // ---------- Diagnostics behaviour ----------
 
   diagCopyBtn.addEventListener('click', async () => {
@@ -411,26 +639,84 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
   });
   benchBtn.addEventListener('click', () => deps.openBench());
 
+  async function renderControl(): Promise<void> {
+    const scan = tabKey ? await deps.controlScans?.get(tabKey).catch(() => undefined) : undefined;
+    controlStatus.textContent = scan
+      ? t(
+          'controlSaved',
+          String(scan.cues.length),
+          formatVideoTime(scan.videoStart),
+          formatVideoTime(scan.videoEnd),
+          new Date(scan.scannedAt).toLocaleString(),
+        )
+      : t('controlNone');
+    controlCompareBtn.disabled = !scan;
+  }
+
+  controlStartBtn.addEventListener('click', () => {
+    if (!tab) return void (controlStatus.textContent = t('controlNoTab'));
+    // Sent straight from the click, like the main button: tabCapture needs the click's activeTab grant.
+    const req: JobRequest = {
+      to: 'bg',
+      type: 'job-start',
+      tabId: tab.id,
+      url: tab.url,
+      mode: 'control',
+      controlSeconds: controlSeconds(controlSecondsInput.value),
+    };
+    void deps.sendJob(req).then(applyReply, () => applyReply(undefined));
+  });
+
+  controlCompareBtn.addEventListener('click', async () => {
+    const [scan, episode] = tabKey
+      ? await Promise.all([deps.controlScans?.get(tabKey), store.getEpisode(tabKey)])
+      : [undefined, undefined];
+    controlResult.hidden = false;
+    controlCopyBtn.hidden = true;
+    if (!scan) return void (controlResult.textContent = t('controlNone'));
+    if (!episode?.cues.length) return void (controlResult.textContent = t('controlNoEpisode'));
+    controlResult.textContent = formatControlReport(controlReport(scan, episode), t);
+    controlCopyBtn.hidden = false;
+  });
+
+  controlCopyBtn.addEventListener('click', async () => {
+    await deps.copyText(controlResult.textContent ?? '');
+    controlStatus.textContent = t('diagCopied');
+  });
+
   // ---------- First paint ----------
 
   deps.onJobState((state) => {
     render(state);
     // A run that just ended may have saved something new for this video.
-    if (state.phase !== 'scanning' && state.phase !== 'translating')
+    if (state.phase !== 'scanning' && state.phase !== 'translating') {
       void refreshSaved().then(() => lastState === state && render(state));
+      if (deps.controlScans) void renderControl();
+    }
   });
   await refreshSaved();
   render(undefined);
   renderModel();
-  const [reply, diagLine, keys] = await Promise.all([
+  const [reply, diagLine, keys, dubKeys] = await Promise.all([
     deps.sendJob({ to: 'bg', type: 'job-get' }).catch(() => undefined),
     deps.readDiag(),
-    deps.shortcut().catch(() => undefined),
+    deps.shortcut('pick-region').catch(() => undefined),
+    deps.shortcut('toggle-dub').catch(() => undefined),
     renderKeyState(),
     renderEpisodes(),
+    renderAutoshow(),
+    store.getBatchSize().then((n) => void (batchInput.value = n === undefined ? '' : String(n))),
+    store.getCastEnabled().then((on) => void (castInput.checked = on)),
+    store.getDubOptions().then((d) => {
+      dubInput.checked = d.on;
+      duckInput.value = String(d.duck);
+      dubRateInput.value = String(d.rate);
+    }),
+    deps.controlScans ? renderControl() : undefined,
   ]);
   if (reply?.ok) render(reply.data);
   diagText.textContent = diagLine || t('diagEmpty');
   diagCopyBtn.disabled = !diagLine;
   shortcutHint.textContent = keys ? t('regionShortcut', keys) : '';
+  dubShortcut.textContent = dubKeys ? t('dubShortcut', dubKeys) : '';
 }

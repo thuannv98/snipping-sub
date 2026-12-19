@@ -11,6 +11,7 @@ import {
   savedState,
 } from '../../lib/popup-view';
 import { DEFAULT_SETTINGS } from '../../lib/store';
+import type { JobStatus } from '../../lib/job-protocol';
 import type { JobPhase, JobState } from '../../lib/types';
 
 const messages = JSON.parse(
@@ -142,6 +143,7 @@ describe('error messages', () => {
     'bad-key': 'errorBadKey',
     quota: 'errorQuota',
     network: 'errorNetwork',
+    server: 'errorServer',
     provider: 'errorProvider',
     internal: 'errorInternal',
   };
@@ -200,6 +202,29 @@ describe('isSameTarget', () => {
   });
 });
 
+describe('translation waiting and lines left (B-03)', () => {
+  it('says the run waits for the server, and how many seconds remain', () => {
+    const waiting: JobStatus = { ...state('translating'), wait: { seconds: 14 } };
+    const v = popupView(waiting, TAB, 'scanned');
+    expect(v.message).toEqual({ key: 'phaseWaitingServer', subs: ['14', '42'] });
+    expect(v.button.action).toBe('stop');
+    expect(vi('phaseWaitingServer')).toMatch(/máy chủ/i);
+    expect(vi('phaseWaitingServer')).toContain('$1 giây');
+    expect(popupView(state('translating'), TAB).message?.key).toBe('phaseTranslating');
+  });
+
+  it('adds the exact count of lines left to a translation error', () => {
+    const failed: JobStatus = { ...state('error', { error: { code: 'server', message: '' } }), untranslated: 80 };
+    const v = popupView(failed, TAB, 'scanned');
+    expect(v.error).toEqual({ key: 'errorServer', action: undefined, untranslated: 80 });
+    expect(v.button.label).toBe('actionContinueTranslation');
+    expect(vi('errorLinesLeft')).toContain('$1 câu');
+    expect(popupView(state('error', { error: { code: 'server', message: '' } }), TAB).error?.untranslated).toBe(
+      undefined,
+    );
+  });
+});
+
 describe('key test', () => {
   it('classifies like the translator', () => {
     expect(classifyKeyTestError(new LlmError(401, 'HTTP 401'))).toBe('bad-key');
@@ -207,12 +232,12 @@ describe('key test', () => {
     expect(classifyKeyTestError(new LlmError(400, 'HTTP 400: API_KEY_INVALID'))).toBe('bad-key');
     expect(classifyKeyTestError(new LlmError(400, 'HTTP 400: bad model'))).toBe('provider');
     expect(classifyKeyTestError(new LlmError(429, 'HTTP 429'))).toBe('quota');
-    expect(classifyKeyTestError(new LlmError(500, 'HTTP 500'))).toBe('provider');
+    expect(classifyKeyTestError(new LlmError(500, 'HTTP 500'))).toBe('server');
     expect(classifyKeyTestError(new TypeError('Failed to fetch'))).toBe('network');
   });
 
   it('has a message for every outcome', () => {
-    const outcomes: KeyTestOutcome[] = ['ok', 'no-key', 'bad-key', 'quota', 'network', 'provider'];
+    const outcomes: KeyTestOutcome[] = ['ok', 'no-key', 'bad-key', 'quota', 'network', 'server', 'provider'];
     for (const o of outcomes) expect(vi(keyTestMessageKey(o))).toBeTruthy();
   });
 

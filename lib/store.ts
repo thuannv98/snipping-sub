@@ -7,6 +7,10 @@
 //   region:<origin>        RegionFrac
 //   settings.v1            Settings
 //   apiKey:<provider>      string
+//   translate.batchSize    number (advanced; absent means DEFAULT_BATCH_SIZE in lib/translate.ts)
+//   translate.cast         false when the character table (B-05) is turned off (advanced; absent means on)
+//   dub.v1                 DubOptions: dubbing on or off, the duck factor and the base speed (B-11; absent means
+//                          off, 0.25, 1.2; a missing field takes its default)
 //
 // One item per episode (rather than one big array) keeps each write small and lets the service worker and the
 // popup write different episodes at the same time without one overwriting the other. There is no separate index:
@@ -15,6 +19,9 @@
 //
 // API keys sit under their own items. Only getKey returns one, and no error thrown here contains one.
 
+import { clampBaseRate, DEFAULT_BASE_RATE } from './dub';
+import { clampDuck, DEFAULT_DUCK } from './dub-driver';
+import type { DubOptions } from './overlay-protocol';
 import type { Episode, RegionFrac, Settings } from './types';
 
 /** The subset of chrome.storage.StorageArea the store uses. `browser.storage.local` satisfies it. */
@@ -47,6 +54,21 @@ const EPISODE_PREFIX = 'episode:';
 const REGION_PREFIX = 'region:';
 const SETTINGS_ITEM = 'settings.v1';
 const KEY_PREFIX = 'apiKey:';
+// Kept outside Settings: lib/types.ts is the shared data contract and stays unchanged in M2.
+const BATCH_SIZE_ITEM = 'translate.batchSize';
+const CAST_ITEM = 'translate.cast';
+const DUB_ITEM = 'dub.v1';
+
+/** Dubbing defaults (B-11): off, video at a quarter of the user's volume while a line is read, base speed 1.65 (DEFAULT_BASE_RATE). */
+export const DEFAULT_DUB: Readonly<DubOptions> = Object.freeze({
+  on: false,
+  duck: DEFAULT_DUCK,
+  rate: DEFAULT_BASE_RATE,
+});
+
+/** Bounds of the advanced batch size setting (lines per translation call). */
+export const BATCH_SIZE_MIN = 10;
+export const BATCH_SIZE_MAX = 300;
 
 /**
  * Stable key for the video at `url`, so the same video maps to the same episode whatever tracking params it has.
@@ -96,6 +118,26 @@ export interface Store {
   getSettings(): Promise<Settings>;
   /** Merges `patch` into the current settings and returns the result. Only Settings fields are stored. */
   putSettings(patch: Partial<Settings>): Promise<Settings>;
+
+  /** Lines per translation call chosen by the user, or undefined for the default. */
+  getBatchSize(): Promise<number | undefined>;
+  /**
+   * Stores `size` rounded and clamped to BATCH_SIZE_MIN..BATCH_SIZE_MAX and returns what was stored. Undefined or a
+   * value that is not a finite number goes back to the default (returns undefined).
+   */
+  putBatchSize(size: number | undefined): Promise<number | undefined>;
+
+  /**
+   * Whether to generate and send a character table before translating (B-05). Default false: the author's check on
+   * 19/12/2026 found it no clearly better (some forms of address improved, others got worse), so it is opt-in.
+   */
+  getCastEnabled(): Promise<boolean>;
+  putCastEnabled(on: boolean): Promise<void>;
+
+  /** Dubbing options (B-11). */
+  getDubOptions(): Promise<DubOptions>;
+  /** Merges `patch` (duck clamped to 0..1) and returns the result. */
+  putDubOptions(patch: Partial<DubOptions>): Promise<DubOptions>;
 
   getKey(provider: Provider): Promise<string | undefined>;
   /** Stores the trimmed key; an empty key removes it. */
@@ -161,6 +203,41 @@ export function createStore(area: StorageArea, maxEpisodes = MAX_EPISODES): Stor
       return next;
     },
 
+    async getBatchSize() {
+      const n = (await area.get(BATCH_SIZE_ITEM))[BATCH_SIZE_ITEM];
+      return typeof n === 'number' && Number.isFinite(n) ? clampBatchSize(n) : undefined;
+    },
+
+    async putBatchSize(size) {
+      if (typeof size !== 'number' || !Number.isFinite(size)) {
+        await area.remove(BATCH_SIZE_ITEM);
+        return undefined;
+      }
+      const n = clampBatchSize(size);
+      await area.set({ [BATCH_SIZE_ITEM]: n });
+      return n;
+    },
+
+    async getCastEnabled() {
+      return (await area.get(CAST_ITEM))[CAST_ITEM] === true;
+    },
+
+    async putCastEnabled(on) {
+      if (on) await area.set({ [CAST_ITEM]: true });
+      else await area.remove(CAST_ITEM);
+    },
+
+    async getDubOptions() {
+      return sanitizeDub((await area.get(DUB_ITEM))[DUB_ITEM]);
+    },
+
+    async putDubOptions(patch) {
+      const current = sanitizeDub((await area.get(DUB_ITEM))[DUB_ITEM]);
+      const next = sanitizeDub({ ...current, ...patch });
+      await area.set({ [DUB_ITEM]: next });
+      return next;
+    },
+
     async getKey(provider) {
       const item = KEY_PREFIX + checkProvider(provider);
       const key = (await area.get(item))[item];
@@ -179,6 +256,19 @@ export function createStore(area: StorageArea, maxEpisodes = MAX_EPISODES): Stor
       }
     },
   };
+}
+
+function sanitizeDub(v: unknown): DubOptions {
+  const o = isObject(v) ? v : {};
+  return {
+    on: o.on === true,
+    duck: typeof o.duck === 'number' ? clampDuck(o.duck) : DEFAULT_DUCK,
+    rate: clampBaseRate(o.rate),
+  };
+}
+
+function clampBatchSize(n: number): number {
+  return Math.min(BATCH_SIZE_MAX, Math.max(BATCH_SIZE_MIN, Math.round(n)));
 }
 
 function byOldest(a: Episode, b: Episode): number {

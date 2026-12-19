@@ -1,3 +1,4 @@
+import { applyCueEdit, type CueEdit } from './cue-edit';
 import type { OverlayCuesMsg, OverlayMsg, OverlayReply } from './overlay-protocol';
 import { episodeKey } from './store';
 
@@ -32,7 +33,17 @@ export interface EpisodeFollower {
   show(msg: OverlayCuesMsg): OverlayReply;
   /** The overlay was removed on request: stop following until new cues arrive. */
   removed(): void;
+  /**
+   * Start following without cues from the service worker: look up the page's saved translation and show it if there
+   * is one, then follow the URL. For the copy registered per origin (B-07, lib/autoshow.ts), which runs on every page
+   * load. With nothing saved it draws nothing. Cues that arrive while the lookup is out win over its answer.
+   */
+  start(): Promise<void>;
   tick(): Promise<void>;
+  /** The episode of the cues being shown, if known. */
+  readonly episodeKey: string | undefined;
+  /** A line was edited and saved (B-06): keep it in the cues drawn again later (a swapped video element, a retry). */
+  edited(edit: CueEdit): void;
 }
 
 function keyOf(url: string): string | undefined {
@@ -70,6 +81,8 @@ export function createEpisodeFollower(deps: FollowDeps): EpisodeFollower {
   return {
     show(msg) {
       active = true;
+      // A lookup still out (start, or a URL change) must not draw over these cues.
+      generation++;
       pageKey = keyOf(deps.currentUrl());
       const key = msg.episodeKey ?? pageKey;
       // The run finished after the page moved on: nothing to draw here. Saved, so it comes back with the URL.
@@ -81,8 +94,32 @@ export function createEpisodeFollower(deps: FollowDeps): EpisodeFollower {
 
     removed() {
       active = false;
+      generation++;
       drawn = false;
       cues = null;
+    },
+
+    async start() {
+      active = true;
+      const url = deps.currentUrl();
+      const key = keyOf(url);
+      pageKey = key;
+      if (!key || cues) return;
+      const gen = ++generation;
+      const found = await deps.lookup(url).catch(() => null);
+      if (gen !== generation || !found) return;
+      cues = { ...found, episodeKey: key };
+      retries = 0;
+      draw(cues);
+    },
+
+    get episodeKey() {
+      return cues?.episodeKey ?? pageKey;
+    },
+
+    edited(edit) {
+      const next = cues && applyCueEdit(cues.cues, edit);
+      if (next) cues = { ...cues!, cues: next };
     },
 
     async tick() {

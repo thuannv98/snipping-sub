@@ -7,3 +7,4 @@ public/ort
 test-results
 playwright-report
 .claude
+spike-tests/tts-trial/out

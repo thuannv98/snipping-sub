@@ -7,11 +7,14 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mountPopup, type PopupDeps } from '../../entrypoints/popup/app';
+import { createAutoshow } from '../../lib/autoshow';
 import type { JobRequest } from '../../lib/job-protocol';
 import { testKey } from '../../lib/key-test';
 import type { Reply } from '../../lib/messages';
+import type { DubOptions, DubSetReply } from '../../lib/overlay-protocol';
 import { createStore, MemoryStorage } from '../../lib/store';
 import type { Episode, JobPhase, JobState } from '../../lib/types';
+import { FakePermissions, FakeScripting } from '../support/fake-autoshow';
 
 const SECRET = 'AIzaSy-popup-secret-0123456789';
 const TAB = { id: 7, url: 'https://www.douyin.com/video/7412345678901234567' };
@@ -22,11 +25,15 @@ type Harness = {
   sent: JobRequest[];
   emit: (s: JobState) => void;
   root: HTMLElement;
+  permissions: FakePermissions;
+  scripting: FakeScripting;
 };
 
 function harness(initial: JobState = { phase: 'idle', progress: 0 }, storage = new MemoryStorage()): Harness {
   const sent: JobRequest[] = [];
   let listener: ((s: JobState) => void) | undefined;
+  const permissions = new FakePermissions();
+  const scripting = new FakeScripting();
   const deps: PopupDeps = {
     store: createStore(storage),
     activeTab: async () => TAB,
@@ -43,11 +50,17 @@ function harness(initial: JobState = { phase: 'idle', progress: 0 }, storage = n
     copyText: vi.fn(async () => {}),
     openBench: vi.fn(),
     testKey: vi.fn(testKey),
-    shortcut: async () => 'Alt+Shift+R',
+    shortcut: async (command) => (command === 'toggle-dub' ? 'Alt+Shift+D' : 'Alt+Shift+R'),
+    setDub: vi.fn(async (_tabId: number, patch: Partial<DubOptions>): Promise<DubSetReply> =>
+      patch.on === false
+        ? { on: false, result: 'off' }
+        : { on: true, result: 'on', voice: 'Linh (vi-VN)', activation: true },
+    ),
+    autoshow: createAutoshow({ permissions, scripting, storage }),
   };
   document.body.innerHTML = '<div id="app"></div>';
   const root = document.getElementById('app')!;
-  return { deps, storage, sent, emit: (s) => listener?.(s), root };
+  return { deps, storage, sent, emit: (s) => listener?.(s), root, permissions, scripting };
 }
 
 async function mount(h: Harness): Promise<void> {
@@ -166,6 +179,29 @@ describe('popup with a saved episode', () => {
     h.emit({ phase: 'idle', progress: 0 });
     $<HTMLButtonElement>('#rescan').click();
     await flush();
+    expect(h.sent.at(-1)).toEqual({ to: 'bg', type: 'job-start', tabId: TAB.id, url: TAB.url, mode: 'rescan' });
+  });
+
+  it('asks before a rescan drops lines the user edited', async () => {
+    const h = harness();
+    const ep = saved(true);
+    ep.cues = [...ep.cues, { start: 2, end: 3, source: '走', text: 'Đi thôi', edited: true }];
+    await h.deps.store.putEpisode(ep);
+    await mount(h);
+    const before = h.sent.length;
+    $<HTMLButtonElement>('#rescan').click();
+    await flush();
+    expect(h.sent.length).toBe(before);
+    expect($('#rescan-ask').hidden).toBe(false);
+    expect($('#rescan-warning').textContent).toBe('rescanEditedWarning');
+    $<HTMLButtonElement>('#rescan-cancel').click();
+    await flush();
+    expect($('#rescan-ask').hidden).toBe(true);
+    expect(h.sent.length).toBe(before);
+    $<HTMLButtonElement>('#rescan').click();
+    $<HTMLButtonElement>('#rescan-confirm').click();
+    await flush();
+    expect($('#rescan-ask').hidden).toBe(true);
     expect(h.sent.at(-1)).toEqual({ to: 'bg', type: 'job-start', tabId: TAB.id, url: TAB.url, mode: 'rescan' });
   });
 
@@ -370,6 +406,34 @@ describe('popup settings', () => {
     await vi.waitFor(async () => expect((await h.deps.store.getSettings()).scanRate).toBe(4));
   });
 
+  it('saves the advanced batch size, empty meaning the default', async () => {
+    const h = harness();
+    await h.deps.store.putBatchSize(60);
+    await mount(h);
+    const input = $<HTMLInputElement>('#batch-size');
+    expect(input.value).toBe('60');
+    input.value = '5';
+    input.dispatchEvent(new Event('change'));
+    await vi.waitFor(async () => expect(await h.deps.store.getBatchSize()).toBe(10));
+    await vi.waitFor(() => expect(input.value).toBe('10'));
+    input.value = '';
+    input.dispatchEvent(new Event('change'));
+    await vi.waitFor(async () => expect(await h.deps.store.getBatchSize()).toBeUndefined());
+  });
+
+  it('turns the character table (B-05) on and off, off by default', async () => {
+    const h = harness();
+    await mount(h);
+    const box = $<HTMLInputElement>('#cast');
+    expect(box.checked).toBe(false);
+    box.checked = true;
+    box.dispatchEvent(new Event('change'));
+    await vi.waitFor(async () => expect(await h.deps.store.getCastEnabled()).toBe(true));
+    box.checked = false;
+    box.dispatchEvent(new Event('change'));
+    await vi.waitFor(async () => expect(await h.deps.store.getCastEnabled()).toBe(false));
+  });
+
   it('re-picks the region and shows the shortcut', async () => {
     const h = harness();
     await mount(h);
@@ -432,7 +496,14 @@ describe('popup leftovers from the measurement UI', () => {
   it('has no region percent inputs and no Translator test buttons', async () => {
     const h = harness();
     await mount(h);
-    expect(document.querySelectorAll('input[type="number"]').length).toBe(0);
+    // Number fields: the advanced batch size (B-03), the control scan length (B-01, Diagnostics) and the dubbing
+    // volume factor and base speed (B-11).
+    expect([...document.querySelectorAll('input[type="number"]')].map((e) => e.id).sort()).toEqual([
+      'batch-size',
+      'control-seconds',
+      'dub-duck',
+      'dub-rate',
+    ]);
     for (const id of ['x', 'y', 'w', 'h', 'scanSeconds', 'scanToBench', 'bench'])
       expect(document.getElementById(id)).toBe(null);
     const sources = ['app.ts', 'main.ts', 'index.html'].map((f) =>
@@ -444,5 +515,166 @@ describe('popup leftovers from the measurement UI', () => {
       // No Vietnamese literals in code: every user string goes through t().
       expect(src).not.toMatch(/[ăâđêôơưạảấầẩẫậắằẳẵặẹẻẽếềểễệỉịọỏốồổỗộớờởỡợụủứừửữựỳỵỷỹ]/i);
     }
+  });
+});
+
+describe('popup auto-show (B-07)', () => {
+  const ORIGIN = 'https://www.douyin.com';
+  const translated: Episode = {
+    key: 'douyin:7412345678901234567',
+    url: TAB.url,
+    site: ORIGIN,
+    scannedAt: 1,
+    videoSeconds: 60,
+    scanRate: 8,
+    holes: [],
+    cues: [{ start: 0, end: 1, source: '好', text: 'Được' }],
+    translation: { provider: 'gemini', model: 'm', at: 1, complete: true },
+  };
+
+  it('is not offered before the episode is translated', async () => {
+    const h = harness();
+    await mount(h);
+    expect($('#autoshow-on').hidden).toBe(true);
+    expect($('#autoshow-sites').textContent).toBe('autoshowSitesEmpty');
+  });
+
+  it('offered when ready; the click asks for this origin only and registers the overlay once', async () => {
+    const h = harness();
+    await h.deps.store.putEpisode(translated);
+    await mount(h);
+    const btn = $<HTMLButtonElement>('#autoshow-on');
+    expect(btn.hidden).toBe(false);
+    btn.click();
+    // The request goes out inside the click, before anything is awaited.
+    expect(h.permissions.requests).toEqual([[`${ORIGIN}/*`]]);
+    await flush();
+    await flush();
+    expect([...h.scripting.scripts.keys()]).toEqual([`autoshow:${ORIGIN}`]);
+    expect($('#autoshow-status').textContent).toBe('autoshowOn');
+    expect(btn.hidden).toBe(true);
+    expect($('#autoshow-sites').textContent).toContain('www.douyin.com');
+  });
+
+  it('denied: nothing registered, the offer stays', async () => {
+    const h = harness();
+    h.permissions.answer = 'deny';
+    await h.deps.store.putEpisode(translated);
+    await mount(h);
+    $<HTMLButtonElement>('#autoshow-on').click();
+    await flush();
+    await flush();
+    expect(h.scripting.scripts.size).toBe(0);
+    expect($('#autoshow-status').textContent).toBe('autoshowDenied');
+    expect($('#autoshow-on').hidden).toBe(false);
+  });
+
+  it('settings list a granted site; removing it drops the registration and the permission', async () => {
+    const h = harness();
+    await h.deps.store.putEpisode(translated);
+    await h.deps.autoshow.grant(ORIGIN);
+    await mount(h);
+    expect($('#autoshow-on').hidden).toBe(true);
+    $<HTMLButtonElement>('#autoshow-sites .delete').click();
+    await flush();
+    await flush();
+    expect(h.scripting.scripts.size).toBe(0);
+    expect(h.permissions.granted.size).toBe(0);
+    expect($('#autoshow-sites').textContent).toBe('autoshowSitesEmpty');
+    expect($('#autoshow-on').hidden).toBe(false);
+  });
+
+  it('not offered on a page that is not https', async () => {
+    const h = harness();
+    h.deps.activeTab = async () => ({ id: 7, url: 'http://127.0.0.1:8080/v' });
+    await mount(h);
+    h.emit({ phase: 'ready', tabId: 7, progress: 1 });
+    expect($('#autoshow-on').hidden).toBe(true);
+  });
+});
+
+describe('popup dubbing toggle (B-11)', () => {
+  it('starts off, shows the shortcut, and turns on for the active tab', async () => {
+    const h = harness();
+    await mount(h);
+    const box = $<HTMLInputElement>('#dub');
+    expect(box.checked).toBe(false);
+    expect($('#dub-shortcut').textContent).toBe('dubShortcut');
+    box.checked = true;
+    box.dispatchEvent(new Event('change'));
+    await flush();
+    expect(h.deps.setDub).toHaveBeenCalledWith(TAB.id, { on: true });
+    expect($('#dub-status').textContent).toBe('dubOn');
+    expect(box.checked).toBe(true);
+  });
+
+  it('says how to install a voice when there is none, and unticks the box', async () => {
+    const h = harness();
+    h.deps.setDub = vi.fn(async () => ({ on: false, result: 'no-voice' as const }));
+    await mount(h);
+    const box = $<HTMLInputElement>('#dub');
+    box.checked = true;
+    box.dispatchEvent(new Event('change'));
+    await flush();
+    expect($('#dub-status').textContent).toBe('dubNoVoice');
+    expect(box.checked).toBe(false);
+  });
+
+  it('warns that a click on the page may be needed, and when there is no translation on it yet', async () => {
+    const h = harness();
+    h.deps.setDub = vi.fn(async () => ({ on: true, result: 'no-overlay' as const, activation: false }));
+    await mount(h);
+    const box = $<HTMLInputElement>('#dub');
+    box.checked = true;
+    box.dispatchEvent(new Event('change'));
+    await flush();
+    expect($('#dub-status').textContent).toBe('dubNoOverlay dubNeedsClick');
+  });
+
+  it('shows the stored choice and stores the duck factor, clamped; applies it at once when dubbing is on', async () => {
+    const storage = new MemoryStorage();
+    await createStore(storage).putDubOptions({ on: true, duck: 0.4 });
+    const h = harness(undefined, storage);
+    await mount(h);
+    expect($<HTMLInputElement>('#dub').checked).toBe(true);
+    const duck = $<HTMLInputElement>('#dub-duck');
+    expect(duck.value).toBe('0.4');
+    duck.value = '3';
+    duck.dispatchEvent(new Event('change'));
+    await flush();
+    await flush();
+    expect(duck.value).toBe('1');
+    expect(await h.deps.store.getDubOptions()).toEqual({ on: true, duck: 1, rate: 1.65 });
+    expect(h.deps.setDub).toHaveBeenCalledWith(TAB.id, { duck: 1 });
+  });
+
+  it('shows and stores the base speed, clamped; applies it at once when dubbing is on', async () => {
+    const storage = new MemoryStorage();
+    await createStore(storage).putDubOptions({ on: true, rate: 1.4 });
+    const h = harness(undefined, storage);
+    await mount(h);
+    const rate = $<HTMLInputElement>('#dub-rate');
+    expect(rate.value).toBe('1.4');
+    expect([rate.min, rate.max, rate.step]).toEqual(['0.8', '2', '0.05']);
+    rate.value = '2.6';
+    rate.dispatchEvent(new Event('change'));
+    await flush();
+    await flush();
+    expect(rate.value).toBe('2');
+    expect((await h.deps.store.getDubOptions()).rate).toBe(2);
+    expect(h.deps.setDub).toHaveBeenCalledWith(TAB.id, { rate: 2 });
+  });
+
+  it('stores the base speed without touching the tab when dubbing is off', async () => {
+    const h = harness();
+    await mount(h);
+    const rate = $<HTMLInputElement>('#dub-rate');
+    expect(rate.value).toBe('1.65');
+    rate.value = '1.35';
+    rate.dispatchEvent(new Event('change'));
+    await flush();
+    await flush();
+    expect((await h.deps.store.getDubOptions()).rate).toBe(1.35);
+    expect(h.deps.setDub).not.toHaveBeenCalled();
   });
 });
