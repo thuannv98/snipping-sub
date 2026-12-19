@@ -1,7 +1,7 @@
 // Chrome side of the job's scan step (A-05): probe the page for the video, map the region onto the capture frame,
 // open the tab capture in the offscreen document, fast-forward the page to the end of the video, wait for OCR to
-// drain, and write the diagnostic line. Not unit-tested (needs chrome); the pure parts live in lib/capture-region.ts
-// and lib/job.ts.
+// drain, and write the diagnostic line. Not unit-tested (needs chrome); the pure parts live in lib/capture-region.ts,
+// lib/scan-diag.ts and lib/job.ts.
 
 import { browser } from 'wxt/browser';
 import { regionToCapturePercent } from './capture-region';
@@ -13,11 +13,21 @@ import {
   DEFAULT_SETTINGS as OCR_DEFAULTS,
   type OffscreenMsg,
   type Reply,
+  type LastOcrImage,
   type ScanResult,
   type ScanState,
   type VideoTimeMsg,
 } from './messages';
 import { pagePin, pageScan, pageScanStop, type PageVideoBox } from './page-scan';
+import {
+  SCAN_CROP_KEY,
+  describeAgent,
+  formatScanDiag,
+  type AgentHints,
+  type AgentInfo,
+  type CaptureStats,
+  type CropImage,
+} from './scan-diag';
 
 const OFFSCREEN_URL = 'offscreen.html';
 /** "Scan to the end": pageScan stops at the video's duration long before this many seconds. Must be JSON-safe. */
@@ -61,6 +71,37 @@ function snapNote(res: ScanResult): string {
   return `Snaps: ${perSecond} per video second, ${res.snapsByChange} on change, ${res.snapsByCadence} on cadence, ${res.cadenceSkipped} cadence stretches skipped for a long OCR queue; OCR queue at end of playback ${res.queueAtEnd} frames (about ${res.backlogAtEnd} s).`;
 }
 
+/** OS and browser of this machine, from `navigator.userAgentData` where the browser has it (C-02). Never throws. */
+async function readAgent(): Promise<AgentInfo> {
+  type UaData = {
+    brands?: AgentHints['brands'];
+    platform?: string;
+    getHighEntropyValues?(hints: string[]): Promise<Pick<AgentHints, 'platformVersion' | 'fullVersionList'>>;
+  };
+  const nav = (globalThis as { navigator?: { userAgent?: string; userAgentData?: UaData } }).navigator;
+  const uad = nav?.userAgentData;
+  let hints: AgentHints | undefined;
+  if (uad) {
+    hints = { brands: uad.brands, platform: uad.platform };
+    try {
+      const high = await uad.getHighEntropyValues?.(['platformVersion', 'fullVersionList']);
+      hints = { ...hints, platformVersion: high?.platformVersion, fullVersionList: high?.fullVersionList };
+    } catch {
+      // Low-entropy hints and the user agent string are enough.
+    }
+  }
+  return describeAgent(hints, nav?.userAgent);
+}
+
+/** Keeps the image OCR read last for the popup's "save the crop" button. Local only (rule 4). Best effort. */
+async function keepLastOcrImage(): Promise<void> {
+  const r = await toOffscreen({ to: 'offscreen', type: 'last-ocr-image' });
+  const img = r.ok ? (r.data as LastOcrImage | null) : null;
+  if (!img) return;
+  const item: CropImage = { ...img, at: Date.now() };
+  await browser.storage.session.set({ [SCAN_CROP_KEY]: item });
+}
+
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 export interface ScanDriver {
@@ -98,6 +139,12 @@ export function createScanDriver(): ScanDriver {
     let pinNote = '';
     let resultNote = '';
     let pageNote = '';
+    // Capture, OCR and machine facts (C-02): kept from every poll so a stopped or failed scan still has them.
+    let capture: CaptureStats | undefined;
+    let captureOpened = false;
+    const agent = readAgent();
+    // The previous scan's crop image must not pass for this one's.
+    await browser.storage.session.remove(SCAN_CROP_KEY).catch(() => {});
     let holes: Array<[number, number]> = [];
     let frameId: number | undefined;
     let box: PageVideoBox | undefined;
@@ -154,6 +201,7 @@ export function createScanDriver(): ScanDriver {
           ? { ...OCR_DEFAULTS, region: crop, snapEveryMs: control.snapMs }
           : { ...OCR_DEFAULTS, region: crop },
       });
+      captureOpened = started.ok;
       if (!started.ok) {
         await toOffscreen({ to: 'offscreen', type: 'stop' }).catch(() => {});
         throw new JobError('capture', `Offscreen scan did not start: ${started.error}`);
@@ -179,6 +227,7 @@ export function createScanDriver(): ScanDriver {
         const r = await toOffscreen({ to: 'offscreen', type: 'scan-state' });
         if (!r.ok) throw new JobError('scan', `Offscreen state unavailable: ${r.error}`);
         st = r.data as ScanState;
+        capture = st.capture ?? capture;
         if (st.phase === 'ocr') onProgress(PLAYBACK_SHARE + (1 - PLAYBACK_SHARE) / (1 + st.queued / 10));
         if (st.phase === 'done') break;
       }
@@ -217,7 +266,14 @@ export function createScanDriver(): ScanDriver {
     } finally {
       clockListeners.delete(onClock);
       if (lastT !== undefined && !pageNote) pageNote = `last video clock: second ${lastT.toFixed(1)}`;
-      const line = `${modeNote}${diag}${cropNote}${pinNote}${resultNote}${pageNote ? ` Video page: ${pageNote}` : ''}`;
+      const envNote = formatScanDiag({
+        capture,
+        viewport: box ? { width: box.viewWidth, height: box.viewHeight } : undefined,
+        dpr: box?.dpr,
+        agent: await agent,
+      });
+      if (captureOpened) await keepLastOcrImage().catch(() => {});
+      const line = `${modeNote}${diag}${cropNote}${pinNote}${resultNote}${envNote}${pageNote ? ` Video page: ${pageNote}` : ''}`;
       await browser.storage.local.set({ [SCAN_DIAG_KEY]: line }).catch(() => {});
     }
   }

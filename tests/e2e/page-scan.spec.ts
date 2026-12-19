@@ -184,6 +184,8 @@ test.describe('job scan (A-05)', () => {
     expect(probe.box).toMatchObject({ left: 0, top: 0, width: 640, isTop: true, currentTime: 30 });
     expect(probe.box!.duration).toBeCloseTo(40, 0);
     expect(probe.box!.viewWidth).toBe(await page.evaluate(() => innerWidth));
+    // The page's devicePixelRatio goes to the scan's diagnostic line (C-02).
+    expect(probe.box!.dpr).toBe(await page.evaluate(() => devicePixelRatio));
     await inject(page, pageScan, 8, 1e7, 0.5, 0.5, true, region);
     const done = await waitDone(page);
     expect(parseNote(done.note!).why).toMatch(/the requested seconds were scanned|the video ended/);
