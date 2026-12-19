@@ -3,6 +3,7 @@ import {
   createJob,
   JobError,
   mergeTranslations,
+  hasPageMoved,
   isFullyTranslated,
   planStart,
   type Job,
@@ -70,6 +71,8 @@ interface Harness {
   scan: { impl: ScanImpl };
   translate: { impl: TranslateImpl };
   overlay: { impl: (tabId: number, msg: OverlayCuesMsg) => Promise<void> };
+  /** The tab's current episode key (`JobDeps.pageKey`); absent by default, like a tab whose URL cannot be read. */
+  page: { key?: (tabId: number) => Promise<string | undefined> };
   /** Builds a new job on the same storage, like a restarted service worker. */
   restart(): Job;
 }
@@ -101,6 +104,7 @@ function harness(): Harness {
     scan: { impl: okScan },
     translate: { impl: okTranslate },
     overlay: { impl: async () => {} },
+    page: {},
   } as unknown as Harness;
   const deps = (): JobDeps => ({
     store,
@@ -122,6 +126,7 @@ function harness(): Harness {
       h.overlays.push({ tabId, msg });
       return h.overlay.impl(tabId, msg);
     },
+    pageKey: (tabId) => (h.page.key ? h.page.key(tabId) : Promise.resolve(undefined)),
     now: () => 1_000,
   });
   h.job = createJob(deps());
@@ -856,5 +861,66 @@ describe('character table (B-05)', () => {
     const ep = (await h.store.getEpisode(KEY_A))!;
     expect(ep.cast).toBeUndefined();
     expect(ep.translation).toMatchObject({ complete: true });
+  });
+});
+
+describe('the page moves to another video during the run (C-10)', () => {
+  const KEY_B = 'douyin:7300000000000000002';
+  const movedScan: ScanImpl = async (req, hooks) => ({ ...(await okScan(req, hooks)), pageMoved: true });
+
+  it('hasPageMoved: the tab key wins when known, else the scan report', () => {
+    expect(hasPageMoved(KEY_A, KEY_A, true)).toBe(false);
+    expect(hasPageMoved(KEY_A, KEY_B, false)).toBe(true);
+    expect(hasPageMoved(KEY_A, undefined, true)).toBe(true);
+    expect(hasPageMoved(KEY_A, undefined, false)).toBe(false);
+  });
+
+  it('the scan reports a move: saved under the scanned key, ready, and flagged', async () => {
+    h.scan.impl = movedScan;
+    await h.job.start({ tabId: TAB, url: URL_A });
+    await h.job.settled();
+    expect(h.phases()).toEqual(['scanning', 'translating', 'ready']);
+    const final = { phase: 'ready', tabId: TAB, episodeKey: KEY_A, progress: 1, pageMoved: true };
+    expect(await h.job.get()).toEqual(final);
+    expect(await persisted(h)).toEqual(final);
+    expect((await h.store.getEpisode(KEY_A))?.cues.map((c) => c.text)).toEqual(['V1', 'V2', 'V3']);
+    expect(await h.store.getEpisode(KEY_B)).toBeUndefined();
+  });
+
+  it('the tab shows another video at the end: ready and flagged, even if the overlay fails', async () => {
+    h.page.key = async () => KEY_B;
+    h.overlay.impl = async () => {
+      throw new JobError('overlay', 'no reply');
+    };
+    await h.job.start({ tabId: TAB, url: URL_A });
+    await h.job.settled();
+    expect(await h.job.get()).toEqual({ phase: 'ready', tabId: TAB, episodeKey: KEY_A, progress: 1, pageMoved: true });
+    // Still handed to the overlay, which shows the cues if the user goes back to the scanned video.
+    expect(h.overlays).toHaveLength(1);
+    expect(h.overlays[0]!.msg.episodeKey).toBe(KEY_A);
+  });
+
+  it('back on the scanned video by the end: plain ready, and an overlay failure is still an error', async () => {
+    h.scan.impl = movedScan;
+    h.page.key = async () => KEY_A;
+    await h.job.start({ tabId: TAB, url: URL_A });
+    await h.job.settled();
+    expect(await h.job.get()).toEqual({ phase: 'ready', tabId: TAB, episodeKey: KEY_A, progress: 1 });
+
+    h.overlay.impl = async () => {
+      throw new JobError('overlay', 'no-video');
+    };
+    await h.job.start({ tabId: TAB, url: URL_A });
+    await h.job.settled();
+    expect(await h.job.get()).toMatchObject({ phase: 'error', error: { code: 'overlay' } });
+  });
+
+  it('an unreadable tab key does not flag a run whose scan saw no move', async () => {
+    h.page.key = async () => {
+      throw new Error('No tab with id');
+    };
+    await h.job.start({ tabId: TAB, url: URL_A });
+    await h.job.settled();
+    expect(await h.job.get()).toEqual({ phase: 'ready', tabId: TAB, episodeKey: KEY_A, progress: 1 });
   });
 });

@@ -44,6 +44,11 @@ export interface JobStatus extends JobState {
   wait?: RetryWait;
   /** With a translation error: lines still without text, which the next start ("Dịch tiếp") sends again. */
   untranslated?: number;
+  /**
+   * With `ready`: when the run finished, the tab showed another video than the one scanned (YouTube autoplay, C-10).
+   * The translation is saved under `episodeKey`, the scanned video; the popup says so on the tab's new video.
+   */
+  pageMoved?: boolean;
 }
 
 export interface JobStateMsg {

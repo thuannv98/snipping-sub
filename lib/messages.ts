@@ -55,6 +55,8 @@ export type VideoTimeMsg = {
   note?: string;
   /** With `done`: spans of video time [from, to] (seconds) that were never painted on screen. */
   holes?: Array<[number, number]>;
+  /** With `done`: the page moved to another video during the scan (C-10), so `t` is the scanned video's last second. */
+  moved?: boolean;
 };
 
 /** One subtitle line captured by the pre-scan, with video timestamps (seconds). */
