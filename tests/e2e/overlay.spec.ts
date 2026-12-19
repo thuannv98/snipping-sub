@@ -137,6 +137,7 @@ async function openWithOverlay(page: Page, server: MockServer, noFrameCallback =
         // recorded in `__edits` and answered with `__editReply` (default: saved).
         sendMessage: async (m: { type?: string; url?: string }) => {
           if (m.type === 'overlay-lookup') return w.__saved?.[m.url!] ?? null;
+          if (m.type === 'overlay-diag') return void (w.__diag ??= []).push((m as { line: string }).line);
           if (m.type === 'overlay-edit') {
             (w.__edits ??= []).push(m);
             return w.__editReply ?? { ok: true };
@@ -421,10 +422,166 @@ test.describe('translation overlay', () => {
     await expect.poll(() => shown(page), { timeout: 3000 }).toBe('saved source 2');
   });
 
-  test('reports when there is no video to draw on', async ({ page }) => {
+  test('with no video on the page, keeps the cues pending and says why', async ({ page }) => {
     await page.evaluate(() => document.querySelectorAll('video').forEach((v) => v.remove()));
-    expect(await send(page, cuesMsg())).toEqual({ ok: false, reason: 'no-video' });
+    expect(await send(page, cuesMsg())).toEqual({
+      ok: true,
+      pending: true,
+      videos: '0 video elements: 0 shown, 0 in view, 0 with metadata (readyState >= 1), 0 all three; page visible',
+    });
     expect(await page.locator('[data-hardsub-overlay]').count()).toBe(0);
+  });
+});
+
+/** Diagnostic lines the content script sent (`overlay-diag`). */
+function diagLines(page: Page): Promise<string[]> {
+  return page.evaluate(() => ((window as any).__diag as string[] | undefined) ?? []);
+}
+
+/**
+ * The first M3 run on Douyin: the cues came when no video qualified (the cause is unknown: unloaded, no metadata,
+ * hidden). The overlay must wait for the video and the run must still end ready.
+ */
+test.describe('overlay waits for a video that is not there yet', () => {
+  let server: MockServer;
+  test.beforeAll(async () => {
+    server = await startServer(PAGE);
+  });
+  test.afterAll(async () => {
+    await server.close();
+  });
+
+  test.beforeEach(async ({ page }) => {
+    await openWithOverlay(page, server);
+    // Only `v` counts: the decoy is hidden. `v` loses its source, so it has no metadata (readyState 0).
+    await page.evaluate(() => {
+      (document.getElementById('decoy') as HTMLVideoElement).style.display = 'none';
+      const v = document.getElementById('v') as HTMLVideoElement;
+      v.removeAttribute('src');
+      v.load();
+    });
+    expect(await page.evaluate(() => (document.getElementById('v') as HTMLVideoElement).readyState)).toBe(0);
+  });
+
+  test('a video without metadata: the run ends ready, the overlay attaches once it loads', async ({ page }) => {
+    const before = await page.evaluate(() => (window as any).__leaks());
+    const store = createStore(new MemoryStorage());
+    const key = episodeKey(server.url);
+    await store.putEpisode({
+      key,
+      url: server.url,
+      site: new URL(server.url).origin,
+      scannedAt: 1,
+      videoSeconds: 40,
+      scanRate: 8,
+      holes: [],
+      cues: CUES,
+      translation: { provider: 'gemini', model: 'm', at: 1, complete: true },
+    });
+    await store.putRegion(server.url, REGION);
+    await store.putSettings({ cueLeadSeconds: 0 });
+    const replies: OverlayReply[] = [];
+    const states: JobState[] = [];
+    // The service worker's part as in entrypoints/background.ts: a pending reply is not an error.
+    const job = createJob({
+      store,
+      session: { load: async () => undefined, save: async () => {} },
+      broadcast: (st) => void states.push(st),
+      scan: async () => {
+        throw new Error('no scan expected');
+      },
+      cleanupScan: async () => {},
+      translate: async () => {
+        throw new Error('no translation expected');
+      },
+      showOverlay: async (_tab, msg) => {
+        const reply = await send(page, msg);
+        replies.push(reply);
+        if (!reply.ok) throw new Error(reply.reason);
+        return { pending: !!reply.pending };
+      },
+    });
+    await job.start({ tabId: 1, url: server.url });
+    await job.settled();
+    expect(replies).toEqual([
+      {
+        ok: true,
+        pending: true,
+        videos: '2 video elements: 1 shown, 1 in view, 1 with metadata (readyState >= 1), 0 all three; page visible',
+      },
+    ]);
+    expect(states.at(-1)).toMatchObject({ phase: 'ready', overlayPending: true });
+    expect(await page.locator('[data-hardsub-overlay]').count()).toBe(0);
+    // Waiting: the page's media events are watched.
+    const during = await page.evaluate(() => (window as any).__leaks());
+    expect(during.listeners.length).toBeGreaterThan(before.listeners.length);
+
+    // The video loads a few seconds later.
+    await page.waitForTimeout(2000);
+    await page.evaluate(() => {
+      const v = document.getElementById('v') as HTMLVideoElement;
+      v.src = '/v.mp4';
+      v.load();
+    });
+    await expect.poll(() => page.locator('[data-hardsub-overlay]').count(), { timeout: 5000 }).toBe(1);
+    await seekPaused(page, 4.6);
+    await expect.poll(() => shown(page)).toBe('line 2');
+    const lines = await diagLines(page);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatch(
+      /^Overlay: no video qualified when the cues came \(2 video elements: .*0 all three; page visible\); attached after [2-6]\.\d s/,
+    );
+  });
+
+  test('a hidden video: attaches when it is shown, at the next tick', async ({ page }) => {
+    await page.evaluate(() => {
+      const v = document.getElementById('v') as HTMLVideoElement;
+      v.style.display = 'none';
+      v.src = '/v.mp4';
+      v.load();
+    });
+    await page.waitForFunction(() => (document.getElementById('v') as HTMLVideoElement).readyState >= 1);
+    const reply = await send(page, cuesMsg());
+    expect(reply).toMatchObject({ ok: true, pending: true });
+    expect((reply as { videos: string }).videos).toContain('0 shown');
+    await page.waitForTimeout(1500);
+    expect(await page.locator('[data-hardsub-overlay]').count()).toBe(0);
+    await page.evaluate(() => ((document.getElementById('v') as HTMLVideoElement).style.display = ''));
+    await seekPaused(page, 6.6);
+    await expect.poll(() => shown(page), { timeout: 3000 }).toBe('line 3');
+    expect((await diagLines(page))[0]).toMatch(/attached after/);
+  });
+
+  test('a video that never comes: gives up after the bound, leaving no listener behind', async ({ page }) => {
+    const before = await page.evaluate(() => (window as any).__leaks());
+    // Fake the clock from here on (the follower reads Date.now; its tick keeps running on the real timer).
+    await page.clock.install();
+    expect(await send(page, cuesMsg())).toMatchObject({ ok: true, pending: true });
+    const during = await page.evaluate(() => (window as any).__leaks());
+    expect(during.listeners.length).toBeGreaterThan(before.listeners.length);
+    await page.waitForTimeout(1200);
+    expect(await diagLines(page)).toEqual([]);
+
+    await page.clock.fastForward(61_000);
+    await expect.poll(() => diagLines(page), { timeout: 3000 }).toHaveLength(1);
+    expect((await diagLines(page))[0]).toMatch(
+      /^Overlay: no video qualified when the cues came \(.*\); gave up after 6\d\.\d s \(6\d\.\d s visible, \d+ tries\); at the end: 2 video elements: .*0 all three; page visible\.$/,
+    );
+    const after = await page.evaluate(() => (window as any).__leaks());
+    expect(after).toEqual(before);
+    expect(await page.locator('[data-hardsub-overlay]').count()).toBe(0);
+
+    // Given up: a video that loads now is not drawn on (the popup's button shows the translation again).
+    await page.evaluate(() => {
+      const v = document.getElementById('v') as HTMLVideoElement;
+      v.src = '/v.mp4';
+      v.load();
+    });
+    await page.waitForTimeout(1500);
+    expect(await page.locator('[data-hardsub-overlay]').count()).toBe(0);
+    expect(await diagLines(page)).toHaveLength(1);
+    // A new push draws at once.
+    expect(await send(page, cuesMsg())).toEqual({ ok: true });
   });
 });
 

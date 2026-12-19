@@ -8,6 +8,7 @@ import {
   planStart,
   type Job,
   type JobDeps,
+  type OverlayOutcome,
   type ScanHooks,
   type ScanOutcome,
   type ScanRequest,
@@ -70,7 +71,7 @@ interface Harness {
   /** Replaceable behaviours. */
   scan: { impl: ScanImpl };
   translate: { impl: TranslateImpl };
-  overlay: { impl: (tabId: number, msg: OverlayCuesMsg) => Promise<void> };
+  overlay: { impl: (tabId: number, msg: OverlayCuesMsg) => Promise<OverlayOutcome | void> };
   /** The tab's current episode key (`JobDeps.pageKey`); absent by default, like a tab whose URL cannot be read. */
   page: { key?: (tabId: number) => Promise<string | undefined> };
   /** Builds a new job on the same storage, like a restarted service worker. */
@@ -621,6 +622,26 @@ describe('errors at each step', () => {
     // The translation is complete, so the next click goes straight to ready.
     h.overlay.impl = async () => {};
     expect(await h.job.start({ tabId: TAB, url: URL_A })).toMatchObject({ phase: 'ready' });
+  });
+
+  it('ready: an overlay still waiting for its video is ready, flagged pending (the translation is saved)', async () => {
+    h.overlay.impl = async () => ({ pending: true });
+    await h.job.start({ tabId: TAB, url: URL_A });
+    await h.job.settled();
+    expect(h.phases()).toEqual(['scanning', 'translating', 'ready']);
+    expect(await h.job.get()).toEqual({
+      phase: 'ready',
+      tabId: TAB,
+      episodeKey: KEY_A,
+      progress: 1,
+      overlayPending: true,
+    });
+    expect((await h.store.getEpisode(KEY_A))?.translation?.complete).toBe(true);
+    // Shown at once next time: no flag.
+    h.overlay.impl = async () => ({});
+    await h.job.start({ tabId: TAB, url: URL_A });
+    await h.job.settled();
+    expect(await h.job.get()).toEqual({ phase: 'ready', tabId: TAB, episodeKey: KEY_A, progress: 1 });
   });
 
   it('ready shortcut: overlay failure is an error too', async () => {

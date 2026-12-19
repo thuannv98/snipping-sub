@@ -12,6 +12,7 @@ import {
 } from '../../lib/popup-view';
 import { DEFAULT_SETTINGS } from '../../lib/store';
 import type { JobStatus } from '../../lib/job-protocol';
+import { jobErrorDiag } from '../../lib/popup-view';
 import type { JobPhase } from '../../lib/types';
 
 const messages = JSON.parse(
@@ -117,6 +118,14 @@ describe('popupView main button', () => {
     expect(popupView(state('ready', { pageMoved: true }), TAB).message?.key).toBe('phaseReady');
     // Another tab: nothing about this run.
     expect(popupView(state('ready', { pageMoved: true }), { id: 8, url: other.url }).message).toBe(undefined);
+  });
+
+  it('ready while the overlay waits for the video: says it will show once the video is there', () => {
+    const v = popupView(state('ready', { overlayPending: true }), TAB, 'translated');
+    expect(v.message?.key).toBe('phaseReadyOverlayPending');
+    expect(v.button).toEqual({ label: 'actionShowTranslation', enabled: true, action: 'start' });
+    expect(vi('phaseReadyOverlayPending')).toMatch(/Hiện bản dịch/);
+    expect(popupView(state('ready'), TAB, 'translated').message?.key).toBe('phaseReady');
   });
 
   it('keeps Stop on any tab while a run is active', () => {
@@ -267,5 +276,17 @@ describe('key test', () => {
 describe('messages.json', () => {
   it('has no em dashes', () => {
     for (const [key, { message }] of Object.entries(messages)) expect(message, key).not.toMatch(/[—–]/);
+  });
+});
+
+describe('jobErrorDiag', () => {
+  it('is the code and message of a job in error, and nothing otherwise', () => {
+    expect(
+      jobErrorDiag(state('error', { error: { code: 'overlay', message: 'Overlay refused the cues: no reply' } })),
+    ).toBe('Job error (overlay): Overlay refused the cues: no reply');
+    expect(jobErrorDiag(state('error', { error: { code: 'internal', message: '' } }))).toBe('Job error (internal)');
+    expect(jobErrorDiag(state('error'))).toBe(undefined);
+    expect(jobErrorDiag(state('ready', { error: { code: 'x', message: 'y' } }))).toBe(undefined);
+    expect(jobErrorDiag(undefined)).toBe(undefined);
   });
 });

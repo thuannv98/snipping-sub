@@ -5,6 +5,7 @@ import { createDubDriver, type DubSynth, type DubUtterance } from '../../lib/dub
 import { t } from '../../lib/i18n';
 import { createOverlayController } from '../../lib/overlay';
 import { createEpisodeFollower } from '../../lib/overlay-follow';
+import { formatVideoCensus, videoCensus } from '../../lib/video-target';
 import {
   type CaptionStylePutMsg,
   type DubOptions,
@@ -16,6 +17,7 @@ import {
   type DubStatus,
   type OverlayCuesMsg,
   type OverlayEditMsg,
+  type OverlayDiagMsg,
   type OverlayLookupMsg,
   type OverlayMsg,
   type OverlayReply,
@@ -25,6 +27,12 @@ import {
 const FOLLOW_MS = 500;
 
 /**
+ * Events after which cues waiting for a video try again at once, rather than at the next tick: a video got metadata or
+ * started playing (media events do not bubble, so they are caught in the capture phase), or the page became visible.
+ */
+const WAIT_MEDIA_EVENTS = ['loadedmetadata', 'loadeddata', 'playing', 'resize'] as const;
+
+/**
  * Translation overlay content script (A-06). Not listed in the manifest and no host permission is requested:
  * after the user clicks the extension action, the service worker injects it with the `activeTab` grant:
  *
@@ -32,6 +40,10 @@ const FOLLOW_MS = 500;
  *   await chrome.tabs.sendMessage(tabId, { type: 'overlay-cues', cues, region, cueLeadSeconds });
  *
  * Injecting twice is harmless (the second run does nothing). Message shapes: `lib/overlay-protocol.ts`.
+ *
+ * Cues that find no video to draw on (none shown, in view and with metadata yet) are kept, and the reply says
+ * `pending`: the follower waits for a video, bounded (lib/overlay-follow.ts), and reports how the wait ended as a
+ * diagnostic line (`overlay-diag`).
  *
  * Once it has shown cues, it follows the page URL (lib/overlay-follow.ts): another video hides them and shows that
  * video's saved translation, if any. A full page reload ends the script; clicking the action shows them again.
@@ -161,6 +173,22 @@ export default defineContentScript({
       },
       handle,
       overlayLost: () => !!controller.overlay && !controller.overlay.video.isConnected,
+      now: () => Date.now(),
+      visible: () => document.visibilityState === 'visible',
+      census: () => formatVideoCensus(videoCensus(document)),
+      watch(retry) {
+        const fn = () => retry();
+        for (const type of WAIT_MEDIA_EVENTS) document.addEventListener(type, fn, true);
+        document.addEventListener('visibilitychange', fn);
+        return () => {
+          for (const type of WAIT_MEDIA_EVENTS) document.removeEventListener(type, fn, true);
+          document.removeEventListener('visibilitychange', fn);
+        };
+      },
+      report(line) {
+        const msg: OverlayDiagMsg = { to: 'bg', type: 'overlay-diag', line };
+        void Promise.resolve(browser.runtime.sendMessage(msg)).catch(() => {});
+      },
     });
     const onMessage = (msg: unknown, _sender: unknown, sendResponse: (r: unknown) => void) => {
       if (isOverlayStyleMsg(msg)) {
@@ -184,6 +212,7 @@ export default defineContentScript({
     // The extension was reloaded or updated: this copy can no longer talk to it, so clean up fully.
     ctx.onInvalidated(() => {
       browser.runtime.onMessage.removeListener(onMessage);
+      follower.removed();
       dub.destroy();
       controller.dispose();
       g.__hardsubOverlay = false;

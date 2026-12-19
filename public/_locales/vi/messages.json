@@ -87,6 +87,10 @@
     "message": "Bản dịch đã sẵn sàng. Bấm phát để xem, nếu không thấy thì bấm Hiện bản dịch.",
     "description": "Shown when the job is ready on this tab."
   },
+  "phaseReadyOverlayPending": {
+    "message": "Đã dịch xong. Video trên trang chưa sẵn sàng nên bản dịch sẽ tự hiện khi video hiện ra; nếu không thấy thì bấm Hiện bản dịch.",
+    "description": "Shown when the job is ready but the overlay found no video on the page yet and waits for it."
+  },
   "phaseReadyPageMoved": {
     "message": "Bản dịch của video vừa quét đã sẵn sàng và đã được lưu, nhưng trang đã tự chuyển sang video khác. Mở lại video vừa quét (nút quay lại của trình duyệt) để xem bản dịch.",
     "description": "Shown when the job finished but the tab had moved on to another video (YouTube autoplay). The translation is saved under the scanned video."
@@ -132,7 +136,7 @@
     "description": "Job error interrupted."
   },
   "errorOverlay": {
-    "message": "Đã dịch xong nhưng không hiện được bản dịch trên trang. Tải lại trang rồi bấm Quét và dịch.",
+    "message": "Đã dịch xong nhưng không hiện được bản dịch trên trang. Tải lại trang rồi bấm Hiện bản dịch.",
     "description": "Job error overlay."
   },
   "errorNoKey": {

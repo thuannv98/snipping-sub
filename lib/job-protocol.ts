@@ -49,6 +49,11 @@ export interface JobStatus extends JobState {
    * The translation is saved under `episodeKey`, the scanned video; the popup says so on the tab's new video.
    */
   pageMoved?: boolean;
+  /**
+   * With `ready`: the overlay found no video to draw on when the run sent the cues, and waits for one by itself
+   * (bounded, lib/overlay-follow.ts). The popup says the translation shows once the video is there.
+   */
+  overlayPending?: boolean;
 }
 
 export interface JobStateMsg {
@@ -81,7 +86,8 @@ export const TRANSLATE_DIAG_KEY = 'translateDiag';
  * - `scan`: the scan started but failed (e.g. the video never moved). See the diagnostic line.
  * - `no-cues`: the scan finished without reading any subtitle (wrong region?). Nothing is saved.
  * - `interrupted`: the service worker restarted during a scan; the video was put back. Start again.
- * - `overlay`: the translated cues could not be shown on the page (no video found by the overlay).
+ * - `overlay`: the overlay script could not be injected or did not answer. No video on the page is not an error: the
+ *   run ends ready with `overlayPending` and the overlay waits for the video.
  * - `no-key`, `bad-key`, `quota`, `network`, `server`, `provider`: from translation (lib/translate.ts). Scanned cues are kept,
  *   so starting again goes straight to translating.
  * - `internal`: anything unexpected.

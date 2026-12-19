@@ -7,6 +7,7 @@ import { testKey } from '../../lib/key-test';
 import type { Reply } from '../../lib/messages';
 import {
   DUB_DIAG_KEY,
+  OVERLAY_DIAG_KEY,
   type CaptionStyleModeMsg,
   type CaptionStyleModeReply,
   type DubSetMsg,
@@ -57,7 +58,7 @@ void mountPopup(document.getElementById('app')!, {
   pickRegion,
   requestOrigin: (pattern) => browser.permissions.request({ origins: [pattern] }),
   async readDiag() {
-    const keys = [SCAN_DIAG_KEY, TRANSLATE_DIAG_KEY, TIMING_DIAG_KEY, DUB_DIAG_KEY];
+    const keys = [SCAN_DIAG_KEY, TRANSLATE_DIAG_KEY, TIMING_DIAG_KEY, OVERLAY_DIAG_KEY, DUB_DIAG_KEY];
     const items = await browser.storage.local.get(keys);
     const lines = keys.map((k) => items[k]).filter((v): v is string => typeof v === 'string' && !!v);
     return lines.length ? lines.join('\n') : undefined;
