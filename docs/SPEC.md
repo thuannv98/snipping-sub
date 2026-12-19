@@ -194,8 +194,8 @@ Quét ở 8x bắt đủ 55/55 câu của một đoạn 180 giây trong 32 giây
 
 | Mục | Kết quả |
 | --- | --- |
-| B-01 Lượt đối chứng | Hỏng ở lần chạy đầu: đoạn 2:31.9–4:31.9 chỉ ra 1 dòng, là logo "抖音原创：云梦说". Lượt quét thường bắt được 26 câu trong cùng đoạn. Nguyên nhân: chụp mỗi 100 ms làm mỗi câu thoại đứng cạnh nhiều mảnh logo chạy chữ, nên bộ lọc logo coi chính câu thoại là logo. Đã sửa: trong lượt đối chứng, chữ phải ở trên màn hình trải dài từ 10 giây video trở lên mới được coi là logo. Cần chạy lại. |
-| B-02 Bớt sót câu ngắn | Chưa so được, chờ lượt đối chứng chạy lại. |
+| B-01 Lượt đối chứng | Lần chạy đầu hỏng: chỉ ra 1 dòng, là logo "抖音原创：云梦说". Chụp mỗi 100 ms làm mỗi câu thoại đứng cạnh nhiều mảnh logo chạy chữ, nên bộ lọc logo coi chính câu thoại là logo. Đã sửa: trong lượt đối chứng, chữ phải ở trên màn hình trải dài từ 10 giây video trở lên mới bị coi là logo. Chạy lại cùng đoạn 2:31–4:31 ra 38 câu, dùng làm con số gốc. |
+| B-02 Bớt sót câu ngắn | Đạt. Con số thô là bắt được 31/38 (81,6%). Cả 7 câu "sót" đều là câu đối chứng có dính logo, trong khoảng 10 giây đầu khi lượt đối chứng chưa nhận ra logo, hoặc chỉ có logo. Mỗi câu đều có câu tương ứng đã bỏ logo bên lượt quét thường ("今日来此", "几道邪愿的小娃娃吧怎么"...). Không sót câu thoại thật nào, kể cả câu 1–2 chữ. Lượt quét thường lọt một mảnh logo ("云罗说"). Việc còn lại: phép so nên bỏ logo khỏi câu đối chứng trước khi so. |
 | B-03 503 thật | Bỏ qua, không gặp. |
 | B-05 Bảng nhân vật | Không hơn rõ: có chỗ chọn đại từ sai trong khi bản không có bảng đúng, có chỗ làm tốt hơn. Chỉ có lời thoại, nhiều câu không gọi tên, nên mô hình không biết ai nói với ai. **Mặc định đổi sang tắt**, người dùng tự bật trong phần nâng cao. |
 | B-06 Sửa câu | Đạt |
@@ -203,6 +203,7 @@ Quét ở 8x bắt đủ 55/55 câu của một đoạn 180 giây trong 32 giây
 | B-08 Toàn màn hình | Đạt |
 | B-09 YouTube | Phụ đề tiếng Trung trên YouTube chạy ổn. Phần tiếng Anh chuyển sang M3. |
 | B-11 Lồng tiếng | Đạt. Một tập với Linh, tốc độ cơ bản 1,65: đọc 134 lượt cho 122 câu, 27 lần đọc xong trước khi câu hết (trung bình 0,77 giây). |
+| H-03 Nghiệm thu | Tác giả xem nhiều tập trên Douyin, kết quả tạm ổn. Không có bảng số liệu từng tập, tác giả tóm tắt lại. Thời gian chờ ngoài phần quét (8x theo thời lượng video) gồm phần OCR cuối và dịch, tổng không quá 7 giây. Không phải bấm lại lần nào. Không thấy câu sót. Có câu phải sửa. "Nói." chen vào ba chỗ: chữ gốc là "说", mảnh cuối của logo bị lọt. "Cùng ta tiêu vong đi, Ngang.": OCR đọc ra "跟我一起消亡吧昂", có chữ 昂 thừa ở cuối. Cả hai được ghi vào TODO của ISSUES-M2. |
 
 ## Rủi ro và ẩn số
 
