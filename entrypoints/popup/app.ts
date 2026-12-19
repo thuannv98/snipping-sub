@@ -10,6 +10,7 @@
 import { autoshowOrigin, type Autoshow } from '../../lib/autoshow';
 import { editedCount } from '../../lib/cue-edit';
 import { clampBaseRate, DEFAULT_BASE_RATE, MAX_BASE_RATE, MIN_BASE_RATE } from '../../lib/dub';
+import { defaultVoice, rateFor, resolveVoice, vietnameseVoices, type DubVoice } from '../../lib/dub-voice';
 import {
   CONTROL_DEFAULT_SECONDS,
   CONTROL_MAX_SECONDS,
@@ -74,6 +75,21 @@ export interface PopupDeps {
    * Diagnostics section has no "save the crop" button. The image never leaves the machine.
    */
   cropImage?: { read(): Promise<CropImage | undefined>; save(image: CropImage): void };
+  /** The popup's own speechSynthesis (C-06): the voice list and the preview. Without it no voice list is shown. */
+  speech?: PopupSpeech;
+}
+
+/**
+ * The browser's voices, seen from the popup (C-06). The popup and the page share the browser's voice list, so the
+ * choice made here by name is found again by the dubbing driver in the content script.
+ */
+export interface PopupSpeech {
+  /** speechSynthesis.getVoices(); may be empty until the list has loaded. */
+  getVoices(): DubVoice[];
+  /** Calls `cb` on every `voiceschanged` (the list loaded, or Edge added its online voices). */
+  onVoicesChanged(cb: () => void): void;
+  /** Reads `text` with `voice` (the browser's default when undefined) at `rate`, stopping anything read before. */
+  speak(text: string, voice: DubVoice | undefined, rate: number): void;
 }
 
 const PROVIDER_LABELS: Record<Provider, MessageKey> = {
@@ -190,6 +206,18 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
     step: '0.05',
     placeholder: String(DEFAULT_BASE_RATE),
   });
+  // Dubbing voice (C-06): the browser's Vietnamese voices, '' for the default.
+  const dubVoiceSel = el('select', { id: 'dub-voice' });
+  const dubVoiceTestBtn = el('button', { id: 'dub-voice-test' }, t('settingsDubVoiceTest'));
+  const dubVoiceStatus = el('p', { id: 'dub-voice-status', class: 'status', 'aria-live': 'polite' });
+  const dubVoiceBox = el(
+    'div',
+    { id: 'dub-voice-box' },
+    el('label', {}, t('settingsDubVoice'), el('div', { class: 'row' }, dubVoiceSel, dubVoiceTestBtn)),
+    dubVoiceStatus,
+    el('p', { class: 'status' }, t('settingsDubVoiceHint')),
+  );
+  dubVoiceBox.hidden = !deps.speech;
   const repickBtn = el('button', { id: 'repick' }, t('actionRepickRegion'));
   const shortcutHint = el('p', { id: 'shortcut', class: 'status' });
   const regionStatus = el('p', { id: 'region-status', class: 'status' });
@@ -214,6 +242,7 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
     el('p', { class: 'status' }, t('settingsCastHint')),
     el('label', {}, t('settingsDuck'), duckInput),
     el('p', { class: 'status' }, t('settingsDuckHint')),
+    dubVoiceBox,
     el('label', {}, t('settingsDubRate'), dubRateInput),
     el('p', { class: 'status' }, t('settingsDubRateHint')),
     el('div', { class: 'field' }, el('span', {}, t('settingsRegion')), repickBtn, shortcutHint, regionStatus),
@@ -565,15 +594,68 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
     if (kept.on && tab) sendDub({ duck: kept.duck });
   });
 
+  // ---------- Dubbing voice (C-06) ----------
+
+  /** The stored options, as last read or written here. */
+  let dubOpts: DubOptions | undefined;
+
+  /** The voice that reads with the current choice (the default when none or missing), from the popup's list. */
+  const voiceInUse = () => resolveVoice(deps.speech?.getVoices() ?? [], dubOpts?.voice);
+
+  /** The speed shown and edited is that of the voice in use; without a known voice, the fallback speed. */
+  function renderDubRate(): void {
+    if (dubOpts) dubRateInput.value = String(rateFor(dubOpts, voiceInUse().voice?.name));
+  }
+
+  function renderVoices(): void {
+    if (!deps.speech || !dubOpts) return;
+    const voices = deps.speech.getVoices();
+    const vi = vietnameseVoices(voices);
+    const fallback = defaultVoice(voices);
+    const choice = dubOpts.voice;
+    const pick = resolveVoice(voices, choice);
+    dubVoiceSel.replaceChildren(
+      option(fallback ? t('settingsDubVoiceDefault', fallback.name) : t('settingsDubVoiceDefaultNone'), ''),
+      ...vi.map((v) => option(`${v.name} (${v.lang})`, v.name)),
+    );
+    // A choice this browser does not have stays listed and selected: choosing again is the user's call.
+    if (choice && pick.missing) dubVoiceSel.add(option(t('settingsDubVoiceMissingOption', choice), choice));
+    dubVoiceSel.value = choice && !pick.missing ? (pick.voice?.name ?? '') : (choice ?? '');
+    if (!vi.length) dubVoiceStatus.textContent = t('settingsDubVoiceNone');
+    else if (choice && pick.missing && pick.voice)
+      dubVoiceStatus.textContent = t('settingsDubVoiceMissing', choice, pick.voice.name);
+    else dubVoiceStatus.textContent = '';
+    dubVoiceTestBtn.disabled = !vi.length;
+    renderDubRate();
+  }
+
+  dubVoiceSel.addEventListener('change', async () => {
+    // A new choice: the overlay may tell again if this one goes missing.
+    dubOpts = await store.putDubOptions({ voice: dubVoiceSel.value || undefined, voiceMissingTold: undefined });
+    renderVoices();
+    // Stored above; an empty patch has the worker send the stored options to the tab where dubbing runs.
+    if (dubOpts.on && tab) sendDub({});
+  });
+
+  dubVoiceTestBtn.addEventListener('click', () => {
+    const v = voiceInUse().voice;
+    if (!deps.speech || !v || !dubOpts) return;
+    deps.speech.speak(t('dubVoiceSample'), v, rateFor(dubOpts, v.name));
+  });
+
+  deps.speech?.onVoicesChanged(() => renderVoices());
+
   dubRateInput.addEventListener('change', async () => {
     const raw = dubRateInput.value.trim();
-    const kept =
+    const name = voiceInUse().voice?.name;
+    dubOpts =
       raw === '' || !Number.isFinite(Number(raw))
         ? await store.getDubOptions()
-        : await store.putDubOptions({ rate: clampBaseRate(Number(raw)) });
-    dubRateInput.value = String(kept.rate);
-    // Applies from the next line where dubbing runs; stored only when it is off.
-    if (kept.on && tab) sendDub({ rate: kept.rate });
+        : await store.putDubRate(clampBaseRate(Number(raw)), name);
+    renderDubRate();
+    // Applies from the next line where dubbing runs; stored only when it is off. A per-voice speed is already stored,
+    // so the worker just sends the stored options (an empty patch).
+    if (dubOpts.on && tab) sendDub(name ? {} : { rate: dubOpts.rate });
   });
 
   async function renderEpisodes(): Promise<void> {
@@ -729,9 +811,11 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
     store.getBatchSize().then((n) => void (batchInput.value = n === undefined ? '' : String(n))),
     store.getCastEnabled().then((on) => void (castInput.checked = on)),
     store.getDubOptions().then((d) => {
+      dubOpts = d;
       dubInput.checked = d.on;
       duckInput.value = String(d.duck);
-      dubRateInput.value = String(d.rate);
+      renderDubRate();
+      renderVoices();
     }),
     deps.controlScans ? renderControl() : undefined,
   ]);

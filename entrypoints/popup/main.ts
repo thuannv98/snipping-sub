@@ -12,9 +12,29 @@ import { createStore } from '../../lib/store';
 import { TIMING_DIAG_KEY } from '../../lib/timing';
 import { WELCOME_PATH } from '../../lib/welcome';
 import type { JobState } from '../../lib/types';
-import { mountPopup } from './app';
+import { mountPopup, type PopupSpeech } from './app';
 
 document.title = t('popupTitle');
+
+/** The popup's speechSynthesis (C-06): the voice list and the preview button. No permission needed. */
+function popupSpeech(): PopupSpeech | undefined {
+  const synth = (globalThis as { speechSynthesis?: SpeechSynthesis }).speechSynthesis;
+  if (!synth) return undefined;
+  return {
+    getVoices: () => synth.getVoices(),
+    onVoicesChanged: (cb) => synth.addEventListener('voiceschanged', cb),
+    speak(text, voice, rate) {
+      synth.cancel();
+      const u = new SpeechSynthesisUtterance(text);
+      // The object from the current list: one from an older list is read with the browser's default voice.
+      const real = voice && synth.getVoices().find((v) => v.name === voice.name && v.voiceURI === voice.voiceURI);
+      u.lang = real?.lang ?? 'vi-VN';
+      if (real) u.voice = real;
+      u.rate = rate;
+      synth.speak(u);
+    },
+  };
+}
 
 void mountPopup(document.getElementById('app')!, {
   store: createStore(browser.storage.local),
@@ -62,6 +82,7 @@ void mountPopup(document.getElementById('app')!, {
     const msg: DubSetMsg = { to: 'bg', type: 'dub-set', tabId, ...patch };
     return browser.runtime.sendMessage(msg) as Promise<DubSetReply>;
   },
+  speech: popupSpeech(),
   autoshow: createAutoshow({
     permissions: browser.permissions,
     scripting: browser.scripting,

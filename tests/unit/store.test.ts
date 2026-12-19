@@ -10,6 +10,7 @@ import {
   type StorageArea,
 } from '../../lib/store';
 import { PRESETS } from '../../lib/llm';
+import { rateFor } from '../../lib/dub-voice';
 import type { Episode } from '../../lib/types';
 
 const SECRET = 'AIzaSy-test-secret-0123456789';
@@ -314,6 +315,48 @@ describe('dubbing options (B-11)', () => {
     const storage = new MemoryStorage();
     await storage.set({ 'dub.v1': { on: true, duck: 0.4 } });
     expect(await createStore(storage).getDubOptions()).toEqual({ on: true, duck: 0.4, rate: 1.65 });
+  });
+});
+
+describe('dubbing voice (C-06)', () => {
+  const HOAIMY = 'Microsoft HoaiMy Online (Natural) - Vietnamese (Vietnam)';
+
+  it('keeps the chosen voice and the per-voice speeds across a reload of the settings', async () => {
+    const storage = new MemoryStorage();
+    const before = createStore(storage);
+    await before.putDubOptions({ on: true, voice: HOAIMY });
+    await before.putDubRate(1.25, HOAIMY);
+    await before.putDubRate(1.7, 'Linh');
+    // A new store on the same storage: what the popup, the worker or a new session reads.
+    const after = await createStore(storage).getDubOptions();
+    expect(after).toEqual({ on: true, duck: 0.25, rate: 1.65, voice: HOAIMY, rates: { [HOAIMY]: 1.25, Linh: 1.7 } });
+    expect(rateFor(after, HOAIMY)).toBe(1.25);
+    expect(rateFor(after, 'Microsoft An - Vietnamese (Vietnam)')).toBe(1.65);
+  });
+
+  it('clears the choice, clamps per-voice speeds, and sets the fallback speed without a voice name', async () => {
+    const store = createStore(new MemoryStorage());
+    await store.putDubOptions({ voice: HOAIMY, voiceMissingTold: HOAIMY });
+    expect(await store.putDubRate(9, HOAIMY)).toMatchObject({ rate: 1.65, rates: { [HOAIMY]: 2 } });
+    expect(await store.putDubRate(1.1)).toMatchObject({ rate: 1.1, rates: { [HOAIMY]: 2 } });
+    const cleared = await store.putDubOptions({ voice: undefined, voiceMissingTold: undefined });
+    expect(cleared).toEqual({ on: false, duck: 0.25, rate: 1.1, rates: { [HOAIMY]: 2 } });
+    expect(await store.putDubOptions({ voice: '' })).not.toHaveProperty('voice');
+  });
+
+  it('options stored before C-06 keep their speed for every voice (no migration needed)', async () => {
+    const storage = new MemoryStorage();
+    await storage.set({ 'dub.v1': { on: true, duck: 0.3, rate: 1.4 } });
+    const opts = await createStore(storage).getDubOptions();
+    expect(opts).toEqual({ on: true, duck: 0.3, rate: 1.4 });
+    expect(rateFor(opts, 'Linh')).toBe(1.4);
+    expect(rateFor(opts, HOAIMY)).toBe(1.4);
+  });
+
+  it('drops bad stored voice fields', async () => {
+    const storage = new MemoryStorage();
+    await storage.set({ 'dub.v1': { on: true, voice: 3, rates: { a: 'x' }, voiceMissingTold: '' } });
+    expect(await createStore(storage).getDubOptions()).toEqual({ on: true, duck: 0.25, rate: 1.65 });
   });
 });
 

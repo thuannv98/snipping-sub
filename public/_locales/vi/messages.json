@@ -560,11 +560,11 @@
     "description": "Settings hint for the dubbing volume factor."
   },
   "settingsDubRate": {
-    "message": "Tốc độ đọc (0,8 đến 2)",
-    "description": "Settings label: base reading speed for dubbing, a multiple of the voice's normal speed."
+    "message": "Tốc độ đọc của giọng này (0,8 đến 2)",
+    "description": "Settings label: base reading speed for dubbing, a multiple of the voice's normal speed. Stored per voice (C-06)."
   },
   "settingsDubRateHint": {
-    "message": "Mặc định 1,65: nhanh hơn giọng thường khá nhiều, hợp để theo kịp lời thoại. Câu dài được đọc nhanh thêm để kịp câu sau.",
+    "message": "Mặc định 1,65 (chọn cho giọng Linh): nhanh hơn giọng thường khá nhiều, hợp để theo kịp lời thoại. Mỗi giọng nhớ tốc độ riêng. Câu dài được đọc nhanh thêm để kịp câu sau.",
     "description": "Settings hint for the dubbing base speed."
   },
   "welcomeTitle": {
@@ -682,5 +682,45 @@
   "welcomeOpen": {
     "message": "Hướng dẫn bắt đầu",
     "description": "Popup settings button that opens the welcome page again."
+  },
+  "dubNoticeVoiceMissing": {
+    "message": "Lồng tiếng: không thấy giọng $1 trên trình duyệt này, tạm đọc bằng giọng $2. Chọn giọng khác trong phần Cài đặt của popup.",
+    "description": "Message on the video overlay, shown once: the voice the user chose is not available. $1 is the chosen voice, $2 the voice reading instead."
+  },
+  "settingsDubVoice": {
+    "message": "Giọng lồng tiếng",
+    "description": "Settings label: the voice that reads the dub (C-06)."
+  },
+  "settingsDubVoiceDefault": {
+    "message": "Mặc định ($1)",
+    "description": "Settings: first entry of the voice list, meaning no choice. $1 is the voice the default gives on this browser."
+  },
+  "settingsDubVoiceDefaultNone": {
+    "message": "Mặc định",
+    "description": "Settings: first entry of the voice list when the browser has no Vietnamese voice."
+  },
+  "settingsDubVoiceMissingOption": {
+    "message": "$1 (không có trên trình duyệt này)",
+    "description": "Settings: the chosen voice, listed although the browser does not have it. $1 is its name."
+  },
+  "settingsDubVoiceMissing": {
+    "message": "Không thấy giọng $1 trên trình duyệt này, đang đọc bằng giọng $2. Khi giọng $1 có lại, lồng tiếng tự dùng lại giọng đó.",
+    "description": "Settings: the chosen voice is missing. $1 is the chosen voice, $2 the one reading instead."
+  },
+  "settingsDubVoiceNone": {
+    "message": "Trình duyệt chưa có giọng đọc tiếng Việt nào.",
+    "description": "Settings: the browser has no Vietnamese voice."
+  },
+  "settingsDubVoiceHint": {
+    "message": "Mặc định là giọng có chữ Natural hoặc Online trong tên (giọng trực tuyến của Edge như HoaiMy, NamMinh), không có thì lấy giọng tiếng Việt đầu tiên.",
+    "description": "Settings hint for the dubbing voice list."
+  },
+  "settingsDubVoiceTest": {
+    "message": "Nghe thử",
+    "description": "Settings: button that reads a sample sentence with the selected voice and speed."
+  },
+  "dubVoiceSample": {
+    "message": "Sư huynh, chúng ta phải rời khỏi đây trước khi trời tối.",
+    "description": "Sample sentence read by the preview button: a typical translated drama line."
   }
 }

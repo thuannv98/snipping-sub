@@ -35,8 +35,18 @@ export interface DubOptions {
   /**
    * Base reading speed, a multiple of the voice's normal rate (`MIN_BASE_RATE..MAX_BASE_RATE` in lib/dub.ts).
    * Stored options from before this field read as `DEFAULT_BASE_RATE`; a message without it gets the default too.
+   * Since C-06 this is the fallback for a voice without its own entry in `rates` (see lib/dub-voice.ts).
    */
   rate: number;
+  /** The voice the user chose in the popup, by name (C-06). Absent: the default voice (`defaultVoice`). */
+  voice?: string;
+  /** Base reading speed per voice name (C-06), same range as `rate`. */
+  rates?: Record<string, number>;
+  /**
+   * The chosen voice the user was already told is missing (C-06), so the overlay says it once, not on every page.
+   * Cleared when the user chooses a voice again.
+   */
+  voiceMissingTold?: string;
 }
 
 /** Turn dubbing on or off in the tab, or change its options (B-11). Reply: `DubStatus`. */
@@ -70,7 +80,10 @@ export function isOverlayDubMsg(m: unknown): m is OverlayDubMsg {
     o.dub !== null &&
     typeof o.dub.on === 'boolean' &&
     Number.isFinite(o.dub.duck) &&
-    (o.dub.rate === undefined || Number.isFinite(o.dub.rate))
+    (o.dub.rate === undefined || Number.isFinite(o.dub.rate)) &&
+    (o.dub.voice === undefined || typeof o.dub.voice === 'string') &&
+    (o.dub.rates === undefined || (typeof o.dub.rates === 'object' && o.dub.rates !== null)) &&
+    (o.dub.voiceMissingTold === undefined || typeof o.dub.voiceMissingTold === 'string')
   );
 }
 
@@ -86,12 +99,28 @@ export function isDubDiagMsg(m: unknown): m is DubDiagMsg {
   return o?.to === 'bg' && o.type === 'dub-diag' && typeof o.line === 'string';
 }
 
+/**
+ * Content script -> service worker: the overlay told the user that their chosen voice is missing and which one reads
+ * instead (C-06). The worker stores it as `DubOptions.voiceMissingTold`, so other pages do not tell it again. No reply.
+ */
+export interface DubVoiceToldMsg {
+  to: 'bg';
+  type: 'dub-voice-told';
+  voice: string;
+}
+
+export function isDubVoiceToldMsg(m: unknown): m is DubVoiceToldMsg {
+  const o = m as { to?: unknown; type?: unknown; voice?: unknown } | null;
+  return o?.to === 'bg' && o.type === 'dub-voice-told' && typeof o.voice === 'string' && o.voice !== '';
+}
+
 /** `chrome.storage.local` item holding the latest dubbing diagnostic line, shown with the other diagnostic lines. */
 export const DUB_DIAG_KEY = 'dubDiag';
 
 /**
  * Popup -> service worker: change the dubbing options (B-11) and apply them to tab `tabId`. Turning on injects the
- * overlay script there (the popup's activeTab grant). Reply: `DubSetReply`.
+ * overlay script there (the popup's activeTab grant). Reply: `DubSetReply`. With no option set it re-sends the stored
+ * options: the popup stores the voice and the per-voice speeds itself (C-06), then asks for them to be applied.
  */
 export interface DubSetMsg {
   to: 'bg';

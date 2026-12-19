@@ -10,6 +10,7 @@ import {
   isOverlayDubMsg,
   isOverlayMsg,
   type DubDiagMsg,
+  type DubVoiceToldMsg,
   type DubStatus,
   type OverlayCuesMsg,
   type OverlayEditMsg,
@@ -106,6 +107,15 @@ export default defineContentScript({
       notice(kind) {
         if (kind === 'no-voice') controller.overlay?.notice(t('dubNoticeNoVoice'), 8000);
         else controller.overlay?.notice(kind ? t('dubNoticeBlocked') : null, 0);
+      },
+      voiceMissing(choice, using) {
+        // Told only once the overlay shows it; the worker remembers it so other pages stay quiet (C-06).
+        const o = controller.overlay;
+        if (!o) return false;
+        o.notice(t('dubNoticeVoiceMissing', choice, using.name), 8000);
+        const msg: DubVoiceToldMsg = { to: 'bg', type: 'dub-voice-told', voice: choice };
+        void Promise.resolve(browser.runtime.sendMessage(msg)).catch(() => {});
+        return true;
       },
     });
     /** Apply dubbing options and tell the user on the overlay what happened. */

@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 import {
   createDubDriver,
   formatDubDiag,
-  pickVoice,
   VOICE_WAIT_MS,
   type DubDriverDeps,
   type DubSource,
@@ -12,6 +11,7 @@ import {
 } from '../../lib/dub-driver';
 import { DEFAULT_BASE_RATE, SYLLABLES_PER_SECOND, countSyllables, createCalibration } from '../../lib/dub';
 import { FADE_STEPS, HOLD_GAP_S, RESTORE_FADE_MS, tailLevel } from '../../lib/duck';
+import type { DubOptions } from '../../lib/overlay-protocol';
 import type { Cue } from '../../lib/types';
 
 const LINH: DubVoice = { name: 'Linh', lang: 'vi-VN', localService: true, voiceURI: 'Linh' };
@@ -118,6 +118,9 @@ function harness() {
   let activationCb: (() => void) | null = null;
   const reports: string[] = [];
   const notices: Array<string | null> = [];
+  /** "choice -> voice used" each time the user was shown that the chosen voice is missing. */
+  const missing: string[] = [];
+  let canTell = true;
   const deps: DubDriverDeps = {
     synth,
     createUtterance: (text) => ({ text, lang: '', rate: 1, voice: null, onstart: null, onend: null, onerror: null }),
@@ -144,6 +147,11 @@ function harness() {
     },
     report: (line) => reports.push(line),
     notice: (kind) => notices.push(kind),
+    voiceMissing: (choice, using) => {
+      if (!canTell) return false;
+      missing.push(`${choice} -> ${using.name}`);
+      return true;
+    },
   };
   const driver = createDubDriver(deps);
   /** Advance the wall clock (timers) and run one frame at video time `t`. */
@@ -171,6 +179,8 @@ function harness() {
     texts,
     reports,
     notices,
+    missing,
+    setCanTell: (v: boolean) => (canTell = v),
     setSource: (s: DubSource | null) => (src = s),
     source: () => src!,
     setUserActive: (v: boolean) => (userActive = v),
@@ -184,19 +194,6 @@ async function playing(h: ReturnType<typeof harness>, duck = 0.25, rate = DEFAUL
   h.video.paused = false;
   return status;
 }
-
-describe('pickVoice', () => {
-  it('takes only Vietnamese voices, Linh first, then a local one', () => {
-    const en = SAMANTHA;
-    const net = { name: 'Google tiếng Việt', lang: 'vi-VN', localService: false };
-    const local = { name: 'Other', lang: 'vi_VN', localService: true };
-    expect(pickVoice([en])).toBeUndefined();
-    expect(pickVoice([en, net])).toBe(net);
-    expect(pickVoice([en, net, local])).toBe(local);
-    expect(pickVoice([net, local, { name: 'Linh', lang: 'vi-VN' }])!.name).toBe('Linh');
-    expect(pickVoice([{ name: 'x', lang: 'vie' }])).toBeUndefined();
-  });
-});
 
 describe('dub driver', () => {
   it('reads each line once during continuous play, with the chosen voice', async () => {
@@ -800,5 +797,134 @@ describe('formatDubDiag', () => {
         { voice: undefined, duck: 0.25, base: 1.2, calibration: createCalibration() },
       ),
     ).toContain('voice none; duck 0.25; base 1.2, speed none (before the playback rate); 4.5 syllables/s');
+  });
+});
+
+describe('dub driver: chosen voice and speed per voice (C-06)', () => {
+  const AN: DubVoice = { name: 'Microsoft An - Vietnamese (Vietnam)', lang: 'vi-VN', localService: true };
+  const HOAIMY: DubVoice = {
+    name: 'Microsoft HoaiMy Online (Natural) - Vietnamese (Vietnam)',
+    lang: 'vi-VN',
+    localService: false,
+  };
+  const NAMMINH: DubVoice = {
+    name: 'Microsoft NamMinh Online (Natural) - Vietnamese (Vietnam)',
+    lang: 'vi-VN',
+    localService: false,
+  };
+  const EDGE = [SAMANTHA, AN, HOAIMY, NAMMINH];
+
+  /** Turn on with `opts` on top of the defaults and play; read the line at 0.6 s. */
+  async function start(h: ReturnType<typeof harness>, opts: Partial<DubOptions> = {}) {
+    const status = await h.driver.configure({ on: true, duck: 0.25, rate: DEFAULT_BASE_RATE, ...opts });
+    h.video.paused = false;
+    h.frame(0.6);
+    return status;
+  }
+
+  it('with no choice reads with a Natural voice when there is one, else the first Vietnamese voice', async () => {
+    const edge = harness();
+    edge.synth.voices = EDGE;
+    expect(await start(edge)).toMatchObject({ on: true, voice: `${HOAIMY.name} (vi-VN)` });
+    expect(edge.synth.used).toEqual([HOAIMY]);
+
+    const windowsChrome = harness();
+    windowsChrome.synth.voices = [SAMANTHA, AN, LINH];
+    await start(windowsChrome);
+    expect(windowsChrome.synth.used).toEqual([AN]);
+
+    const none = harness();
+    none.synth.voices = [SAMANTHA];
+    const status = none.driver.configure({ on: true, duck: 0.25, rate: DEFAULT_BASE_RATE });
+    none.advance(VOICE_WAIT_MS);
+    expect(await status).toMatchObject({ on: false, reason: 'no-voice' });
+  });
+
+  it("reads with the user's choice over the default, at that voice's own base speed", async () => {
+    const h = harness();
+    h.synth.voices = EDGE;
+    await start(h, { voice: NAMMINH.name, rate: 1.65, rates: { [NAMMINH.name]: 1.2, [HOAIMY.name]: 1.4 } });
+    expect(h.synth.used).toEqual([NAMMINH]);
+    expect(h.synth.spoken[0]!.rate).toBe(1.2);
+    h.synth.finish();
+    h.advance(3000);
+    h.frame(2.6);
+    expect(h.reports.at(-1)).toContain(`voice ${NAMMINH.name} (vi-VN); duck 0.25; base 1.2`);
+    expect(h.missing).toEqual([]);
+  });
+
+  it('a voice without its own speed reads at the stored single speed (from before C-06)', async () => {
+    const h = harness();
+    await start(h, { rate: 1.4, rates: { [HOAIMY.name]: 1.1 } });
+    expect(h.synth.used).toEqual([LINH]);
+    expect(h.synth.spoken[0]!.rate).toBe(1.4);
+  });
+
+  it('switches voice and speed from the next line when the choice changes while dubbing runs', async () => {
+    const h = harness();
+    h.synth.voices = EDGE;
+    const opts = { on: true, duck: 0.25, rate: 1.65, rates: { [AN.name]: 1.3 } };
+    await start(h, opts);
+    expect(h.synth.used.at(-1)).toBe(HOAIMY);
+    await h.driver.configure({ ...opts, voice: AN.name });
+    h.synth.finish();
+    h.frame(2.6);
+    expect(h.synth.used.at(-1)).toBe(AN);
+    expect(h.synth.spoken.at(-1)!.rate).toBe(1.3);
+  });
+
+  it('a chosen voice that is gone reads with the default and tells the user once; it comes back when the voice does', async () => {
+    const h = harness();
+    h.synth.voices = [SAMANTHA, LINH]; // chosen on Edge, now on Chrome
+    const status = start(h, { voice: HOAIMY.name });
+    h.advance(VOICE_WAIT_MS); // waited for the list in case the voice loads late
+    expect(await status).toMatchObject({ on: true, voice: 'Linh (vi-VN)' });
+    h.frame(0.6);
+    expect(h.synth.used).toEqual([LINH]);
+    expect(h.missing).toEqual([`${HOAIMY.name} -> Linh`]);
+    for (const t of [2.6, 4.6, 6.6]) {
+      h.synth.finish();
+      h.frame(t);
+    }
+    expect(h.synth.used).toHaveLength(4);
+    expect(h.missing).toHaveLength(1);
+    // The voice is back (Edge's online voices return with the network): used again.
+    h.synth.voicesChanged(EDGE);
+    h.synth.finish();
+    h.frame(8.6);
+    expect(h.synth.used.at(-1)).toBe(HOAIMY);
+  });
+
+  it('does not tell again when the options say the user was told, and retries until the overlay could show it', async () => {
+    const told = harness();
+    const status = start(told, { voice: HOAIMY.name, voiceMissingTold: HOAIMY.name });
+    told.advance(VOICE_WAIT_MS);
+    await status;
+    told.frame(0.6);
+    expect(told.synth.used).toEqual([LINH]);
+    expect(told.missing).toEqual([]);
+
+    const later = harness();
+    later.setCanTell(false); // no overlay to show it on yet
+    const s2 = start(later, { voice: HOAIMY.name });
+    later.advance(VOICE_WAIT_MS);
+    await s2;
+    expect(later.missing).toEqual([]);
+    later.frame(0.6); // the first line was read, the overlay could not tell yet
+    expect(later.synth.used).toEqual([LINH]);
+    expect(later.missing).toEqual([]);
+    later.setCanTell(true);
+    later.synth.finish();
+    later.frame(2.6);
+    expect(later.missing).toEqual([`${HOAIMY.name} -> Linh`]);
+  });
+
+  it('waits for a chosen voice that loads late instead of taking the default at once', async () => {
+    const h = harness();
+    h.synth.voices = [SAMANTHA, AN]; // Edge lists its online voices a moment later
+    const status = h.driver.configure({ on: true, duck: 0.25, rate: 1.65, voice: HOAIMY.name });
+    h.synth.voicesChanged(EDGE);
+    expect(await status).toMatchObject({ on: true, voice: `${HOAIMY.name} (vi-VN)` });
+    expect(h.missing).toEqual([]);
   });
 });

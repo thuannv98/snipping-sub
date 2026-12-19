@@ -15,6 +15,7 @@ import {
   DUB_DIAG_KEY,
   isDubDiagMsg,
   isDubSetMsg,
+  isDubVoiceToldMsg,
   isOverlayEditMsg,
   isOverlayLookupMsg,
   type DubDiagMsg,
@@ -22,6 +23,7 @@ import {
   type DubSetMsg,
   type DubSetReply,
   type DubStatus,
+  type DubVoiceToldMsg,
   type OverlayCuesMsg,
   type OverlayDubMsg,
   type OverlayEditMsg,
@@ -231,7 +233,15 @@ export default defineBackground(() => {
   });
   browser.runtime.onMessage.addListener(
     (
-      msg: VideoTimeMsg | JobRequest | RegionPickedMsg | OverlayLookupMsg | OverlayEditMsg | DubSetMsg | DubDiagMsg,
+      msg:
+        | VideoTimeMsg
+        | JobRequest
+        | RegionPickedMsg
+        | OverlayLookupMsg
+        | OverlayEditMsg
+        | DubSetMsg
+        | DubDiagMsg
+        | DubVoiceToldMsg,
       sender,
       sendResponse,
     ) => {
@@ -257,6 +267,12 @@ export default defineBackground(() => {
       if (isDubDiagMsg(msg)) {
         if (sender.tab?.id === undefined) return;
         void browser.storage.local.set({ [DUB_DIAG_KEY]: msg.line }).catch(() => {});
+        return;
+      }
+      if (isDubVoiceToldMsg(msg)) {
+        // The overlay told the user their chosen voice is missing (C-06): not again on other pages.
+        if (sender.tab?.id === undefined) return;
+        void store.putDubOptions({ voiceMissingTold: msg.voice }).catch(() => {});
         return;
       }
       if (isDubSetMsg(msg)) {
