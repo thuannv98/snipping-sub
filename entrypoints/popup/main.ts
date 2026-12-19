@@ -5,7 +5,13 @@ import { createControlStore } from '../../lib/control-scan';
 import { isJobStateMsg, SCAN_DIAG_KEY, TRANSLATE_DIAG_KEY } from '../../lib/job-protocol';
 import { testKey } from '../../lib/key-test';
 import type { Reply } from '../../lib/messages';
-import { DUB_DIAG_KEY, type DubSetMsg, type DubSetReply } from '../../lib/overlay-protocol';
+import {
+  DUB_DIAG_KEY,
+  type CaptionStyleModeMsg,
+  type CaptionStyleModeReply,
+  type DubSetMsg,
+  type DubSetReply,
+} from '../../lib/overlay-protocol';
 import { pickRegion } from '../../lib/region-picker';
 import { createStore } from '../../lib/store';
 import { TIMING_DIAG_KEY } from '../../lib/timing';
@@ -45,6 +51,10 @@ void mountPopup(document.getElementById('app')!, {
   setDub(tabId, patch) {
     const msg: DubSetMsg = { to: 'bg', type: 'dub-set', tabId, ...patch };
     return browser.runtime.sendMessage(msg) as Promise<DubSetReply>;
+  },
+  captionStyle(tabId) {
+    const msg: CaptionStyleModeMsg = { to: 'bg', type: 'caption-style-mode', tabId };
+    return browser.runtime.sendMessage(msg) as Promise<CaptionStyleModeReply>;
   },
   autoshow: createAutoshow({
     permissions: browser.permissions,

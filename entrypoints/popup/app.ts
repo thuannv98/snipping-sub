@@ -25,7 +25,7 @@ import type { JobRequest, StartMode } from '../../lib/job-protocol';
 import { keyTestMessageKey, type KeyTestOutcome } from '../../lib/key-test';
 import { PRESETS } from '../../lib/llm';
 import type { Reply } from '../../lib/messages';
-import type { DubOptions, DubSetReply } from '../../lib/overlay-protocol';
+import type { CaptionStyleModeReply, DubOptions, DubSetReply } from '../../lib/overlay-protocol';
 import {
   popupView,
   savedState,
@@ -62,6 +62,11 @@ export interface PopupDeps {
   shortcut(command: string): Promise<string | undefined>;
   /** Dubbing (B-11): store the change and apply it on the active tab, through the service worker. Call from the click. */
   setDub(tabId: number, patch: Partial<DubOptions>): Promise<DubSetReply>;
+  /**
+   * Caption style mode (C-11): turn it on or off on the active tab, through the service worker. Call from the click.
+   * Without it the popup has no caption style button.
+   */
+  captionStyle?(tabId: number): Promise<CaptionStyleModeReply>;
   /** Auto-show after a reload (B-07). `grant` must be called straight from the click. */
   autoshow: Pick<Autoshow, 'list' | 'grant' | 'revoke'>;
   /** Control scans (B-01). Without it the Diagnostics section has no control scan tools. */
@@ -122,6 +127,12 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
     dubStatus,
     dubShortcut,
   );
+  // Caption style mode (C-11): move and restyle the translation on the video.
+  const styleBtn = el('button', { id: 'caption-style' }, t('captionStyleButton'));
+  const styleStatus = el('p', { id: 'caption-style-status', class: 'status', 'aria-live': 'polite' });
+  const styleShortcut = el('p', { id: 'caption-style-shortcut', class: 'status' });
+  const styleBox = el('div', { id: 'caption-style-box' }, styleBtn, styleStatus, styleShortcut);
+  styleBox.hidden = !deps.captionStyle;
   const autoshowStatus = el('p', { id: 'autoshow-status', class: 'status', 'aria-live': 'polite' });
   // Asked before a rescan drops lines the user edited on the overlay (B-06).
   const rescanWarnText = el('p', { id: 'rescan-warning' });
@@ -265,6 +276,7 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
     autoshowStatus,
     rescanAsk,
     dubBox,
+    styleBox,
     settings,
     diag,
   );
@@ -520,6 +532,23 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
 
   castInput.addEventListener('change', () => void store.putCastEnabled(castInput.checked));
 
+  // ---------- Caption style behaviour (C-11) ----------
+
+  const STYLE_TEXT: Record<CaptionStyleModeReply['result'], MessageKey> = {
+    on: 'captionStyleOn',
+    off: 'captionStyleOff',
+    'no-video': 'captionStyleNoVideo',
+    unavailable: 'captionStyleUnavailable',
+  };
+  styleBtn.disabled = !tab;
+  styleBtn.addEventListener('click', () => {
+    if (!tab || !deps.captionStyle) return;
+    void deps.captionStyle(tab.id).then(
+      (reply) => void (styleStatus.textContent = t(STYLE_TEXT[reply.result])),
+      () => void (styleStatus.textContent = t('captionStyleUnavailable')),
+    );
+  });
+
   // ---------- Dubbing behaviour ----------
 
   function showDub(reply: DubSetReply): void {
@@ -697,11 +726,12 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
   await refreshSaved();
   render(undefined);
   renderModel();
-  const [reply, diagLine, keys, dubKeys] = await Promise.all([
+  const [reply, diagLine, keys, dubKeys, styleKeys] = await Promise.all([
     deps.sendJob({ to: 'bg', type: 'job-get' }).catch(() => undefined),
     deps.readDiag(),
     deps.shortcut('pick-region').catch(() => undefined),
     deps.shortcut('toggle-dub').catch(() => undefined),
+    deps.captionStyle ? deps.shortcut('caption-style').catch(() => undefined) : undefined,
     renderKeyState(),
     renderEpisodes(),
     renderAutoshow(),
@@ -719,4 +749,5 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
   diagCopyBtn.disabled = !diagLine;
   shortcutHint.textContent = keys ? t('regionShortcut', keys) : '';
   dubShortcut.textContent = dubKeys ? t('dubShortcut', dubKeys) : '';
+  styleShortcut.textContent = styleKeys ? t('captionStyleShortcut', styleKeys) : '';
 }
