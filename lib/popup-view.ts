@@ -138,6 +138,10 @@ export function popupView(
     case 'ready':
       // Still clickable: after a page reload the overlay is gone, and this brings it back.
       if (isSameTarget(state, tab)) return { button: START, message: { key: 'phaseReady', subs: [] }, redo };
+      // The run finished after the tab moved to another video (C-10): say where the translation went. The button
+      // still acts on the video the tab shows now.
+      if (state.pageMoved && tab && state.tabId === tab.id)
+        return { button: START, message: { key: 'phaseReadyPageMoved', subs: [] }, redo };
       break;
     case 'error':
       // An error with no tab (e.g. a restarted worker that lost track) is shown wherever the popup opens.

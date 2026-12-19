@@ -99,6 +99,7 @@ export function createScanDriver(): ScanDriver {
     let resultNote = '';
     let pageNote = '';
     let holes: Array<[number, number]> = [];
+    let pageMoved = false;
     let frameId: number | undefined;
     let box: PageVideoBox | undefined;
     let lastT: number | undefined;
@@ -106,6 +107,7 @@ export function createScanDriver(): ScanDriver {
       lastT = m.t;
       if (m.note) pageNote = m.note;
       if (m.done && m.holes) holes = m.holes;
+      if (m.done && m.moved) pageMoved = true;
       if (!box) return;
       const end = Math.min(box.duration > 0 ? box.duration - 0.2 : NaN, box.currentTime + seconds);
       const span = end - box.currentTime;
@@ -200,6 +202,7 @@ export function createScanDriver(): ScanDriver {
         videoSpan:
           res.videoStart !== undefined && res.videoEnd !== undefined ? [res.videoStart, res.videoEnd] : undefined,
         frames: res.frames,
+        ...(pageMoved ? { pageMoved } : {}),
       };
     } catch (e) {
       if (signal.aborted) {

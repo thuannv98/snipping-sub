@@ -87,6 +87,10 @@
     "message": "Bản dịch đã sẵn sàng. Bấm phát để xem, nếu không thấy thì bấm Hiện bản dịch.",
     "description": "Shown when the job is ready on this tab."
   },
+  "phaseReadyPageMoved": {
+    "message": "Bản dịch của video vừa quét đã sẵn sàng và đã được lưu, nhưng trang đã tự chuyển sang video khác. Mở lại video vừa quét (nút quay lại của trình duyệt) để xem bản dịch.",
+    "description": "Shown when the job finished but the tab had moved on to another video (YouTube autoplay). The translation is saved under the scanned video."
+  },
   "busyHint": {
     "message": "Có thể đóng cửa sổ này, việc vẫn chạy tiếp.",
     "description": "Shown while scanning or translating."

@@ -100,6 +100,7 @@ export type VtMsg = {
   done: boolean;
   note?: string;
   holes?: Array<[number, number]>;
+  moved?: boolean;
 };
 
 export function messages(page: Page): Promise<VtMsg[]> {

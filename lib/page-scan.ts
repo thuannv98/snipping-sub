@@ -103,9 +103,9 @@ export function pageScan(
   if (!start) return { score: scoreOf(best), info, box };
 
   w.__hardsubScan?.stop();
-  const send = (t: number, r: number, done: boolean, note?: string, holes?: Array<[number, number]>) =>
+  const send = (t: number, r: number, done: boolean, note?: string, holes?: Array<[number, number]>, moved?: boolean) =>
     (globalThis as any).chrome.runtime
-      .sendMessage({ to: 'bg', type: 'vt', t, rate: r, req: rate, done, note, holes })
+      .sendMessage({ to: 'bg', type: 'vt', t, rate: r, req: rate, done, note, holes, ...(moved ? { moved } : {}) })
       .catch(() => {});
   // Try candidates in score order. One that does not start moving within 1.5 seconds is restored and the next is tried.
   const drive = (idx: number): void => {
@@ -115,6 +115,10 @@ export function pageScan(
     const wasMuted = el.muted;
     const wasPaused = el.paused;
     const wasRate = el.playbackRate;
+    // What the element is playing and where the page is, to notice the page moving to another video mid-scan
+    // (YouTube autoplay loads the next video into the same element and changes the URL without a reload, C-10).
+    const startSrc = el.currentSrc;
+    const startHref = location.href;
     const began = performance.now();
     let last = startAt;
     let moving = false;
@@ -163,6 +167,11 @@ export function pageScan(
       const wall = (performance.now() - began) / 1000;
       return `stopped because ${why}; requested ${rate}x, real ${((last - startAt) / Math.max(0.1, wall)).toFixed(1)}x; page reset the rate on ${resets}/${ticks} ticks; video waited for data ${waits} times; average buffer ahead ${(bufSum / Math.max(1, ticks)).toFixed(1)} s${waitAt.length ? ` (waited at second ${waitAt.join(', ')})` : ''}; slowed down for a thin buffer on ${slowTicks}/${ticks} ticks; frames painted by the player: ${shown}; video spans never painted on screen: ${holes.length ? `${holes.join(', ')} (total ${holeSeconds.toFixed(0)} s)` : 'none'}`;
     };
+    /**
+     * Puts the element back (rule 7). `toStart` seeks back to where the scan began. When the page has moved to another
+     * video (`moved`), the element now holds that other video: rate, sound and the pin are put back and it is paused,
+     * but it is not seeked to the scanned video's start position, which means nothing for this video.
+     */
     const restore = (toStart: boolean) => {
       clearInterval(timer);
       alive = false;
@@ -212,21 +221,39 @@ export function pageScan(
       }
       // The video looped back to the start, or reached the end.
       const wrapped = el.currentTime + 1 < last;
-      const done = wrapped || el.currentTime >= endAt || el.ended;
+      // The page moved to another video: the element left the page, or it plays another source at another URL (both
+      // must change, so a player swapping its source for the same video, say after a stall, does not end the scan).
+      const srcChanged = el.currentSrc !== startSrc;
+      const hrefChanged = location.href !== startHref;
+      const detached = !el.isConnected;
+      const moved = detached || (srcChanged && hrefChanged) || (wrapped && (srcChanged || hrefChanged));
+      const done = moved || wrapped || el.currentTime >= endAt || el.ended;
       if (done)
-        why = wrapped
-          ? `the video clock jumped back from second ${last.toFixed(1)} to second ${el.currentTime.toFixed(1)} (the page reloaded or looped the video)`
-          : el.ended
-            ? 'the video ended'
-            : 'the requested seconds were scanned';
+        why = moved
+          ? `the page moved to another video (${detached ? 'the video element left the page' : [srcChanged && 'the video source changed', hrefChanged && 'the page address changed', wrapped && `the clock jumped back from second ${last.toFixed(1)} to second ${el.currentTime.toFixed(1)}`].filter(Boolean).join(', ')}); the scan ends at second ${last.toFixed(1)}`
+          : wrapped
+            ? `the video clock jumped back from second ${last.toFixed(1)} to second ${el.currentTime.toFixed(1)} (the page reloaded or looped the video)`
+            : el.ended
+              ? 'the video ended'
+              : 'the requested seconds were scanned';
       const nowWall = performance.now();
       const realRate =
         nowWall > lastWall ? Math.max(0, (el.currentTime - lastT) / ((nowWall - lastWall) / 1000)) : rate;
-      lastT = el.currentTime;
-      lastWall = nowWall;
-      last = Math.max(last, el.currentTime);
-      void send(last, Math.min(cur, realRate), done, done ? note() : undefined, done ? holeSpans : undefined);
-      if (done) restore(true);
+      // After a move the clock belongs to the other video: it must not extend the scanned span.
+      if (!moved) {
+        lastT = el.currentTime;
+        lastWall = nowWall;
+        last = Math.max(last, el.currentTime);
+      }
+      void send(
+        last,
+        moved ? 0 : Math.min(cur, realRate),
+        done,
+        done ? note() : undefined,
+        done ? holeSpans : undefined,
+        moved,
+      );
+      if (done) restore(!moved);
     }, 50);
     w.__hardsubScan = {
       stop: () => {

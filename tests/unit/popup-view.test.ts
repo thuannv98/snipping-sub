@@ -12,7 +12,7 @@ import {
 } from '../../lib/popup-view';
 import { DEFAULT_SETTINGS } from '../../lib/store';
 import type { JobStatus } from '../../lib/job-protocol';
-import type { JobPhase, JobState } from '../../lib/types';
+import type { JobPhase } from '../../lib/types';
 
 const messages = JSON.parse(
   readFileSync(new URL('../../public/_locales/vi/messages.json', import.meta.url), 'utf8'),
@@ -22,7 +22,7 @@ const vi = (key: string) => messages[key]?.message;
 const TAB = { id: 7, url: 'https://www.douyin.com/video/7412345678901234567' };
 const KEY = 'douyin:7412345678901234567';
 
-function state(phase: JobPhase, extra: Partial<JobState> = {}): JobState {
+function state(phase: JobPhase, extra: Partial<JobStatus> = {}): JobStatus {
   return { phase, tabId: TAB.id, episodeKey: KEY, progress: 0.42, ...extra };
 }
 
@@ -105,6 +105,18 @@ describe('popupView main button', () => {
   it('offers Start on another tab or another video when this run is ready', () => {
     expect(popupView(state('ready'), { id: 8, url: TAB.url }).button.action).toBe('start');
     expect(popupView(state('ready'), { id: 7, url: 'https://www.douyin.com/video/1' }).button.action).toBe('start');
+  });
+
+  it('on the tab that moved to another video during the run, says the translation is saved for the scanned one', () => {
+    const other = { id: 7, url: 'https://www.douyin.com/video/1' };
+    const v = popupView(state('ready', { pageMoved: true }), other, 'none');
+    expect(v.message?.key).toBe('phaseReadyPageMoved');
+    expect(v.button).toEqual({ label: 'actionScanAndTranslate', enabled: true, action: 'start' });
+    expect(vi('phaseReadyPageMoved')).toMatch(/đã được lưu/);
+    // Back on the scanned video: the plain ready message.
+    expect(popupView(state('ready', { pageMoved: true }), TAB).message?.key).toBe('phaseReady');
+    // Another tab: nothing about this run.
+    expect(popupView(state('ready', { pageMoved: true }), { id: 8, url: other.url }).message).toBe(undefined);
   });
 
   it('keeps Stop on any tab while a run is active', () => {

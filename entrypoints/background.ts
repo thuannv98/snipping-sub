@@ -170,6 +170,16 @@ const jobDeps: JobDeps = {
     return result;
   },
   showOverlay,
+  // The tab's URL is readable while the activeTab grant lasts; when it is not, the scan's own report decides (C-10).
+  pageKey: async (tabId) => {
+    const url = (await browser.tabs.get(tabId)).url;
+    if (!url) return undefined;
+    try {
+      return episodeKey(url);
+    } catch {
+      return undefined;
+    }
+  },
   saveControlScan: (scan) => controlScans.put(scan),
 };
 const job: Job = createJob(timer.wrap(jobDeps));

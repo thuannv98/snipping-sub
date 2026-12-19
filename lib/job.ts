@@ -15,6 +15,9 @@
 // Mode `control` (B-01) runs a control scan instead: 1x, fixed snaps, saved through `deps.saveControlScan` and never
 // to the episode, never translated, ending in idle.
 //
+// The episode key is taken from the URL when the run starts and is the only key the run saves under: the page may move
+// to another video mid-run (YouTube autoplay, C-10). The run then still ends ready, with `pageMoved` for the popup.
+//
 // The scan result is saved before translating, and translation progress after every batch, so a translation error or
 // a stop never forces a rescan. The state lives in chrome.storage.session (through `deps.session`) so a service worker
 // that was stopped and restarted can pick up: see `resume`.
@@ -64,6 +67,8 @@ export interface ScanOutcome {
   videoSpan?: [number, number];
   /** Frames sent to OCR. */
   frames?: number;
+  /** The page moved to another video during the scan (C-10): the scan ended there, the cues are the scanned video's. */
+  pageMoved?: boolean;
 }
 
 export interface ScanHooks {
@@ -90,6 +95,11 @@ export interface JobDeps {
   translate(cues: readonly Cue[], settings: Settings, options: TranslateOptions): Promise<TranslateResult>;
   /** Inject the overlay into the tab and send it the cues. Throws JobError('overlay') when it cannot show them. */
   showOverlay(tabId: number, msg: OverlayCuesMsg): Promise<void>;
+  /**
+   * Episode key of the video the tab shows now, or undefined when it cannot be read (C-10). Lets the run notice that
+   * the page moved to another video while it scanned or translated. Without it only the scan's own report counts.
+   */
+  pageKey?(tabId: number): Promise<string | undefined>;
   /** Saves a control scan (B-01) apart from the episodes. Mode `control` fails without it. */
   saveControlScan?(scan: ControlScan): Promise<void>;
   now?(): number;
@@ -159,6 +169,15 @@ export function mergeTranslations(previous: readonly Cue[], next: readonly Cue[]
     const old = previous[i];
     return c.text === undefined && old?.text !== undefined && old.source === c.source ? { ...c, text: old.text } : c;
   });
+}
+
+/**
+ * Has the tab moved to another video than the one scanned (C-10)? The key the run captured at start is authoritative
+ * for saving; this only decides what the user is told. The tab's current key wins when it is known (the user may have
+ * gone back to the scanned video by the time the run ends); otherwise the scan's own report of a move counts. Pure.
+ */
+export function hasPageMoved(scannedKey: string, pageKey: string | undefined, scanSawMove: boolean): boolean {
+  return pageKey !== undefined ? pageKey !== scannedKey : scanSawMove;
 }
 
 /** Progress changes smaller than this are not persisted or broadcast. */
@@ -236,6 +255,8 @@ export function createJob(deps: JobDeps): Job {
     settings: Settings;
     episode: Episode | undefined;
     control?: { seconds: number; snapMs: number };
+    /** The scan reported that the page moved to another video (C-10). */
+    scanSawMove?: boolean;
   }
 
   /** Control scan (B-01): saved apart, the episode untouched, nothing translated. Ends in idle. */
@@ -272,7 +293,9 @@ export function createJob(deps: JobDeps): Job {
       { signal: r.ctrl.signal, onProgress: (p) => progress(r, p) },
     );
     check(r);
+    if (out.pageMoved) ctx.scanSawMove = true;
     if (!out.cues.length) throw new JobError('no-cues', 'The scan read no subtitle line');
+    // Saved under the key captured when the run started, never the page's current one: the page may have moved on.
     const episode: Episode = {
       key: ctx.key,
       url: ctx.url,
@@ -348,15 +371,32 @@ export function createJob(deps: JobDeps): Job {
   }
 
   async function readyStep(r: Run, ctx: Ctx, episode: Episode): Promise<void> {
-    await deps.showOverlay(ctx.tabId, {
+    const pageKey = deps.pageKey ? await deps.pageKey(ctx.tabId).catch(() => undefined) : undefined;
+    check(r);
+    const moved = hasPageMoved(ctx.key, pageKey, !!ctx.scanSawMove);
+    const msg: OverlayCuesMsg = {
       type: 'overlay-cues',
       cues: episode.cues,
       region: ctx.region,
       cueLeadSeconds: ctx.settings.cueLeadSeconds,
       episodeKey: ctx.key,
-    });
+    };
+    if (moved) {
+      // The tab shows another video, so the overlay keeps these cues off the screen (lib/overlay-follow.ts). It is
+      // still injected so that it shows them if the user goes back without a reload; a failure must not cost the
+      // ready state, since the translation is saved and the page left the scanned video.
+      await deps.showOverlay(ctx.tabId, msg).catch(() => {});
+    } else {
+      await deps.showOverlay(ctx.tabId, msg);
+    }
     check(r);
-    await set({ phase: 'ready', tabId: ctx.tabId, episodeKey: ctx.key, progress: 1 });
+    await set({
+      phase: 'ready',
+      tabId: ctx.tabId,
+      episodeKey: ctx.key,
+      progress: 1,
+      ...(moved ? { pageMoved: true } : {}),
+    });
   }
 
   async function body(r: Run, ctx: Ctx, first: 'scanning' | 'translating' | 'ready'): Promise<void> {
