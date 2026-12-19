@@ -9,6 +9,7 @@ import {
   MemoryStorage,
   type StorageArea,
 } from '../../lib/store';
+import { PRESETS } from '../../lib/llm';
 import type { Episode } from '../../lib/types';
 
 const SECRET = 'AIzaSy-test-secret-0123456789';
@@ -167,7 +168,7 @@ describe('settings', () => {
     const store = createStore(new MemoryStorage());
     expect(await store.getSettings()).toEqual({
       provider: 'gemini',
-      model: 'gemini-3.1-flash-lite',
+      model: 'gemini-3.5-flash-lite',
       scanRate: 8,
       sourceLang: 'zh-Hans',
       targetLang: 'vi',
@@ -195,6 +196,64 @@ describe('settings', () => {
     const mem = new MemoryStorage();
     await mem.set({ 'settings.v1': { scanRate: 16, provider: 'nope', model: '', cueLeadSeconds: 'x', extra: 1 } });
     expect(await createStore(mem).getSettings()).toEqual(DEFAULT_SETTINGS);
+  });
+});
+
+describe('default model change (C-07)', () => {
+  // What M2 left in storage: putSettings always wrote the whole Settings, model included.
+  const legacy = (over: Record<string, unknown> = {}) => ({
+    provider: 'gemini',
+    model: 'gemini-3.1-flash-lite',
+    scanRate: 4,
+    sourceLang: 'zh-Hans',
+    targetLang: 'vi',
+    cueLeadSeconds: 0.2,
+    ...over,
+  });
+
+  it('moves a user who never picked a model to the new default and keeps their other settings', async () => {
+    const mem = new MemoryStorage();
+    await mem.set({ 'settings.v1': legacy() });
+    const store = createStore(mem);
+    expect(await store.getSettings()).toEqual({ ...DEFAULT_SETTINGS, scanRate: 4, model: 'gemini-3.5-flash-lite' });
+    // The next unrelated save writes the new default down, still as "never chose".
+    await store.putSettings({ cueLeadSeconds: 0.3 });
+    expect(JSON.parse(mem.data.get('settings.v1')!).model).toBe('gemini-3.5-flash-lite');
+    expect(await mem.get('settings.modelChosen')).toEqual({ 'settings.modelChosen': false });
+  });
+
+  it('keeps a model the user picked before the change', async () => {
+    for (const model of ['claude-haiku-5-5', 'gemini-2.9-pro']) {
+      const provider = model.startsWith('claude') ? 'anthropic' : 'gemini';
+      const mem = new MemoryStorage();
+      await mem.set({ 'settings.v1': legacy({ provider, model }) });
+      expect((await createStore(mem).getSettings()).model).toBe(model);
+    }
+  });
+
+  it('keeps the old default once the user picks it themselves', async () => {
+    const mem = new MemoryStorage();
+    await mem.set({ 'settings.v1': legacy() });
+    const store = createStore(mem);
+    await store.putSettings({ model: 'gemini-3.1-flash-lite' });
+    await store.putSettings({ scanRate: 8 });
+    expect((await store.getSettings()).model).toBe('gemini-3.1-flash-lite');
+    expect((await createStore(mem).getSettings()).model).toBe('gemini-3.1-flash-lite');
+  });
+
+  it('does not count a provider switch as picking a model', async () => {
+    const store = createStore(new MemoryStorage());
+    await store.putSettings({ model: 'claude-haiku-5-5', provider: 'anthropic' });
+    // The popup sends the provider together with its first preset; an old build sent the old default here.
+    await store.putSettings({ provider: 'gemini', model: 'gemini-3.1-flash-lite' });
+    expect((await store.getSettings()).model).toBe('gemini-3.5-flash-lite');
+  });
+
+  it('starts a fresh install on the new default', async () => {
+    expect(DEFAULT_SETTINGS.model).toBe('gemini-3.5-flash-lite');
+    expect((await createStore(new MemoryStorage()).getSettings()).model).toBe('gemini-3.5-flash-lite');
+    // Picking the Gemini provider in the popup takes its first preset: that must be the default.
+    expect(PRESETS.find((p) => p.provider === 'gemini')?.model).toBe(DEFAULT_SETTINGS.model);
   });
 });
 

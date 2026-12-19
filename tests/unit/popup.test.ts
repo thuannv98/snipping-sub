@@ -705,3 +705,21 @@ describe('popup dubbing toggle (B-11)', () => {
     expect(h.deps.setDub).not.toHaveBeenCalled();
   });
 });
+
+describe('popup welcome page button (C-08)', () => {
+  it('opens the welcome page from the settings', async () => {
+    const h = harness();
+    const openWelcome = vi.fn();
+    h.deps.openWelcome = openWelcome;
+    await mount(h);
+    expect($('#open-welcome').hidden).toBe(false);
+    $<HTMLButtonElement>('#open-welcome').click();
+    expect(openWelcome).toHaveBeenCalledTimes(1);
+  });
+
+  it('hides the button when there is no way to open the page', async () => {
+    const h = harness();
+    await mount(h);
+    expect($('#open-welcome').hidden).toBe(true);
+  });
+});

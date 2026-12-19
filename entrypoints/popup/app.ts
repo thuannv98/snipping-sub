@@ -59,6 +59,8 @@ export interface PopupDeps {
   copyText(text: string): Promise<void>;
   openBench(): void;
   testKey(settings: Settings, apiKey: string | undefined): Promise<KeyTestOutcome>;
+  /** Opens the welcome page with the API key guide (C-08). Without it the settings have no button for it. */
+  openWelcome?(): void;
   /** The key combination bound to a manifest command (`pick-region`, `toggle-dub`), if any. */
   shortcut(command: string): Promise<string | undefined>;
   /** Dubbing (B-11): store the change and apply it on the active tab, through the service worker. Call from the click. */
@@ -165,6 +167,8 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
   const keyTestBtn = el('button', { id: 'key-test' }, t('keyTest'));
   const keyClearBtn = el('button', { id: 'key-clear' }, t('keyClear'));
   const keyStatus = el('p', { id: 'key-status', class: 'status', 'aria-live': 'polite' });
+  const welcomeBtn = el('button', { id: 'open-welcome' }, t('welcomeOpen'));
+  welcomeBtn.hidden = !deps.openWelcome;
   const rateSel = el('select', { id: 'scan-rate' });
   rateSel.add(option(t('scanRate4'), '4'));
   rateSel.add(option(t('scanRate8'), '8'));
@@ -202,6 +206,7 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
     el('label', {}, t('settingsKey'), keyInput),
     el('div', { class: 'row' }, keySaveBtn, keyTestBtn, keyClearBtn),
     keyStatus,
+    el('div', { class: 'row' }, welcomeBtn),
     el('label', {}, t('settingsScanRate'), rateSel),
     el('label', {}, t('settingsBatchSize'), batchInput),
     el('p', { class: 'status' }, t('settingsBatchSizeHint', String(DEFAULT_BATCH_SIZE))),
@@ -491,6 +496,7 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
     return true;
   }
 
+  welcomeBtn.addEventListener('click', () => deps.openWelcome?.());
   keySaveBtn.addEventListener('click', () => void saveTypedKey());
   keyInput.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') void saveTypedKey();

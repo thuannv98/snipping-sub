@@ -18,17 +18,6 @@ export type Preset = {
 
 export const PRESETS: Preset[] = [
   {
-    id: 'gemini-3.1-flash-lite',
-    label: 'Gemini 3.1 Flash-Lite',
-    provider: 'gemini',
-    model: 'gemini-3.1-flash-lite',
-    baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
-    priceIn: 0.25,
-    priceOut: 1.5,
-    delayMs: 4500,
-    note: 'Has a free tier. Reported limits: about 15 calls/minute, 500 calls/day.',
-  },
-  {
     id: 'gemini-3.5-flash-lite',
     label: 'Gemini 3.5 Flash-Lite',
     provider: 'gemini',
@@ -36,6 +25,17 @@ export const PRESETS: Preset[] = [
     baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
     priceIn: 0.3,
     priceOut: 2.5,
+    delayMs: 4500,
+    note: 'Has a free tier. Reported limits: about 15 calls/minute, 500 calls/day.',
+  },
+  {
+    id: 'gemini-3.1-flash-lite',
+    label: 'Gemini 3.1 Flash-Lite',
+    provider: 'gemini',
+    model: 'gemini-3.1-flash-lite',
+    baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+    priceIn: 0.25,
+    priceOut: 1.5,
     delayMs: 4500,
     note: 'Has a free tier. Reported limits: about 15 calls/minute, 500 calls/day.',
   },

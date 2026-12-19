@@ -10,6 +10,7 @@ import { pickRegion } from '../../lib/region-picker';
 import { cropFileName, SCAN_CROP_KEY, type CropImage } from '../../lib/scan-diag';
 import { createStore } from '../../lib/store';
 import { TIMING_DIAG_KEY } from '../../lib/timing';
+import { WELCOME_PATH } from '../../lib/welcome';
 import type { JobState } from '../../lib/types';
 import { mountPopup } from './app';
 
@@ -38,6 +39,7 @@ void mountPopup(document.getElementById('app')!, {
   copyText: (text) => navigator.clipboard.writeText(text),
   openBench: () => void browser.tabs.create({ url: browser.runtime.getURL('/bench.html') }),
   testKey,
+  openWelcome: () => void browser.tabs.create({ url: browser.runtime.getURL(WELCOME_PATH) }),
   controlScans: createControlStore(browser.storage.local),
   cropImage: {
     async read() {

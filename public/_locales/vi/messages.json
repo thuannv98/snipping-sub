@@ -562,5 +562,121 @@
   "settingsDubRateHint": {
     "message": "Mặc định 1,65: nhanh hơn giọng thường khá nhiều, hợp để theo kịp lời thoại. Câu dài được đọc nhanh thêm để kịp câu sau.",
     "description": "Settings hint for the dubbing base speed."
+  },
+  "welcomeTitle": {
+    "message": "Chào bạn! Bắt đầu trong ba bước",
+    "description": "Welcome page (C-08): page title and heading."
+  },
+  "welcomeIntro": {
+    "message": "Tool này đọc phụ đề in sẵn trên video rồi dịch sang tiếng Việt. Để dịch, tool cần một API key của Google Gemini. Key này miễn phí, lấy trong vài phút là xong.",
+    "description": "Welcome page: intro under the heading."
+  },
+  "welcomeStep1Title": {
+    "message": "Bước 1. Lấy key miễn phí ở Google AI Studio",
+    "description": "Welcome page: step 1 heading."
+  },
+  "welcomeStep1Link": {
+    "message": "Mở trang API key của Google AI Studio",
+    "description": "Welcome page: link to the AI Studio API key page (opens a new tab)."
+  },
+  "welcomeStep1a": {
+    "message": "Bấm nút ở trên. Trang của Google mở ra trong một thẻ mới.",
+    "description": "Welcome page step 1, click 1."
+  },
+  "welcomeStep1b": {
+    "message": "Đăng nhập bằng tài khoản Google của bạn. Tài khoản Gmail là được.",
+    "description": "Welcome page step 1, click 2."
+  },
+  "welcomeStep1c": {
+    "message": "Nếu đây là lần đầu bạn vào, Google sẽ hỏi bạn có đồng ý với điều khoản sử dụng không. Đọc rồi đồng ý. Thường thì Google sẽ tự tạo sẵn cho bạn một key.",
+    "description": "Welcome page step 1, click 3. AI Studio creates a default project and key after the Terms of Service are accepted (aistudio.google.com/docs/api-key)."
+  },
+  "welcomeStep1d": {
+    "message": "Nếu trong danh sách đã có key, mở key đó ra và sao chép. Nếu chưa có, bấm nút \"Create API key\" (tạo API key) rồi làm theo hướng dẫn trên trang.",
+    "description": "Welcome page step 1, click 4. \"Create API key\" is the English button label in AI Studio; keep it in English."
+  },
+  "welcomeStep1e": {
+    "message": "Key là một chuỗi chữ và số khá dài. Hãy giữ nó như mật khẩu: đừng đăng lên mạng, đừng gửi cho người khác.",
+    "description": "Welcome page step 1, last line."
+  },
+  "welcomeStep1Note": {
+    "message": "Trang của Google có thể đổi giao diện theo thời gian. Nếu không thấy đúng tên nút như trên, hãy tìm chữ \"API key\" trên trang.",
+    "description": "Welcome page step 1: note that Google's UI may change."
+  },
+  "welcomeStep2Title": {
+    "message": "Bước 2. Dán key và kiểm tra",
+    "description": "Welcome page: step 2 heading."
+  },
+  "welcomeStep2Text": {
+    "message": "Dán key vào ô dưới đây rồi bấm \"$1\". Tool sẽ lưu key và gửi thử một lời gọi rất nhỏ tới Gemini để xem key có dùng được không.",
+    "description": "Welcome page step 2. $1 is the label of the save-and-test button (welcomeKeySaveTest)."
+  },
+  "welcomeKeySaveTest": {
+    "message": "Lưu và kiểm tra key",
+    "description": "Welcome page: button that saves the pasted Gemini key and makes one small test call."
+  },
+  "welcomeKeyOk": {
+    "message": "Key dùng được. Bạn đã sẵn sàng, xem tiếp bước 3 nhé.",
+    "description": "Welcome page: the test call succeeded."
+  },
+  "welcomeOtherProvider": {
+    "message": "Trong Cài đặt, bạn đang chọn một nhà cung cấp khác. Key Gemini lưu ở đây chỉ được dùng khi bạn chọn lại Google Gemini.",
+    "description": "Welcome page: shown when the settings use a provider other than Gemini."
+  },
+  "welcomeStep3Title": {
+    "message": "Bước 3. Cách dùng",
+    "description": "Welcome page: step 3 heading."
+  },
+  "welcomeUse1": {
+    "message": "Mở một video có phụ đề in sẵn trên hình, ví dụ một tập phim trên Douyin.",
+    "description": "Welcome page step 3, line 1."
+  },
+  "welcomeUse2": {
+    "message": "Khoanh vùng phụ đề: trên trang video, nhấn Alt+Shift+R, kéo chuột quanh dòng phụ đề rồi nhấn Enter. Mỗi trang web chỉ cần làm một lần.",
+    "description": "Welcome page step 3, line 2. Alt+Shift+R is the default pick-region shortcut in wxt.config.ts."
+  },
+  "welcomeUse3": {
+    "message": "Bấm biểu tượng của tool trên thanh công cụ của trình duyệt, rồi bấm \"$1\".",
+    "description": "Welcome page step 3, line 3. $1 is the main popup button label (actionScanAndTranslate)."
+  },
+  "welcomeUse4": {
+    "message": "Chờ đến khi tool báo bản dịch đã sẵn sàng, rồi bấm phát để xem. Bản dịch hiện ngay trên dòng phụ đề gốc.",
+    "description": "Welcome page step 3, line 4."
+  },
+  "welcomeDataTitle": {
+    "message": "Dữ liệu của bạn đi đâu",
+    "description": "Welcome page: data section heading."
+  },
+  "welcomeDataText": {
+    "message": "Thứ duy nhất rời khỏi máy của bạn là chữ phụ đề mà tool đọc được, gửi tới Google để dịch. Tool không gửi hình ảnh video, cũng không gửi địa chỉ trang bạn đang xem.",
+    "description": "Welcome page data point 1 (HANDOFF rule 4)."
+  },
+  "welcomeDataKey": {
+    "message": "API key chỉ được lưu trên máy này, trong trình duyệt. Tool không đồng bộ key sang máy khác và chỉ dùng nó khi gọi Google để dịch.",
+    "description": "Welcome page data point 2 (HANDOFF rule 1)."
+  },
+  "welcomeDataFreeTier": {
+    "message": "Với key miễn phí, Google có thể dùng nội dung bạn gửi lên, ở đây là chữ phụ đề, để cải thiện các sản phẩm của Google. Nếu bạn bật trả phí cho key thì Google không dùng nội dung đó.",
+    "description": "Welcome page data point 3 (SPEC B-10, Gemini pricing page)."
+  },
+  "welcomeDataLink": {
+    "message": "Xem điều khoản về dữ liệu trên trang giá của Google",
+    "description": "Welcome page: link to the Gemini pricing page, which states the data use of each tier."
+  },
+  "welcomeQuotaTitle": {
+    "message": "Gói miễn phí có giới hạn",
+    "description": "Welcome page: free quota heading."
+  },
+  "welcomeQuota": {
+    "message": "Key miễn phí chỉ được gọi một số lần nhất định mỗi ngày. Khi hết lượt, tool sẽ báo cho bạn. Lượt gọi được làm mới mỗi ngày, lúc đó bạn bấm dịch tiếp là được.",
+    "description": "Welcome page: free tier daily limit. Do not put a number here: the limit is not verified (SPEC B-10)."
+  },
+  "welcomeReopen": {
+    "message": "Muốn xem lại trang này, bấm biểu tượng của tool, mở Cài đặt rồi bấm \"$1\".",
+    "description": "Welcome page: how to reopen it. $1 is the popup button label (welcomeOpen)."
+  },
+  "welcomeOpen": {
+    "message": "Hướng dẫn bắt đầu",
+    "description": "Popup settings button that opens the welcome page again."
   }
 }
