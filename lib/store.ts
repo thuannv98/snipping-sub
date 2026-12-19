@@ -127,7 +127,10 @@ export interface Store {
    */
   putBatchSize(size: number | undefined): Promise<number | undefined>;
 
-  /** Whether to generate and send a character table before translating (B-05). Default true. */
+  /**
+   * Whether to generate and send a character table before translating (B-05). Default false: the author's check on
+   * 19/12/2026 found it no clearly better (some forms of address improved, others got worse), so it is opt-in.
+   */
   getCastEnabled(): Promise<boolean>;
   putCastEnabled(on: boolean): Promise<void>;
 
@@ -216,12 +219,12 @@ export function createStore(area: StorageArea, maxEpisodes = MAX_EPISODES): Stor
     },
 
     async getCastEnabled() {
-      return (await area.get(CAST_ITEM))[CAST_ITEM] !== false;
+      return (await area.get(CAST_ITEM))[CAST_ITEM] === true;
     },
 
     async putCastEnabled(on) {
-      if (on) await area.remove(CAST_ITEM);
-      else await area.set({ [CAST_ITEM]: false });
+      if (on) await area.set({ [CAST_ITEM]: true });
+      else await area.remove(CAST_ITEM);
     },
 
     async getDubOptions() {

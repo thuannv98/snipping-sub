@@ -787,7 +787,15 @@ describe('character table (B-05)', () => {
     };
   });
 
-  it('is on by default and saved on the episode after a fresh scan', async () => {
+  it('is off by default', async () => {
+    await h.job.start({ tabId: TAB, url: URL_A });
+    await h.job.settled();
+    expect(seenOptions[0]!.useCast).toBe(false);
+    expect((await h.store.getEpisode(KEY_A))!.cast).toBeUndefined();
+  });
+
+  it('turned on: saved on the episode after a fresh scan', async () => {
+    await h.store.putCastEnabled(true);
     await h.job.start({ tabId: TAB, url: URL_A });
     await h.job.settled();
     expect(seenOptions[0]).toMatchObject({ useCast: true, savedCast: undefined });
@@ -795,6 +803,7 @@ describe('character table (B-05)', () => {
   });
 
   it('Continue reuses the saved table', async () => {
+    await h.store.putCastEnabled(true);
     await h.store.putEpisode(
       episode({ cast: OLD_CAST, translation: { provider: 'gemini', model: 'm', at: 1, complete: false } }),
     );
@@ -805,6 +814,7 @@ describe('character table (B-05)', () => {
   });
 
   it('Retranslate drops the saved table and makes a new one', async () => {
+    await h.store.putCastEnabled(true);
     await h.store.putEpisode(
       episode({
         cues: translated(SCANNED),

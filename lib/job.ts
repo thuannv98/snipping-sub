@@ -295,7 +295,7 @@ export function createJob(deps: JobDeps): Job {
     const [apiKey, batchSize, useCast] = await Promise.all([
       deps.store.getKey(settings.provider),
       deps.store.getBatchSize().catch(() => undefined),
-      deps.store.getCastEnabled().catch(() => true),
+      deps.store.getCastEnabled().catch(() => false),
     ]);
     check(r);
     let latest = base;

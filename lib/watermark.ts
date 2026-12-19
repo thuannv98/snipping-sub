@@ -25,9 +25,19 @@ export class WatermarkFilter {
   /** Longest full text (punctuation removed) seen for each flagged key, to recognise variants after the scan. */
   private forms = new Map<string, string>();
   private threshold: number;
+  /** Video second each key was first seen, for `minSpanSeconds`. */
+  private firstSeen = new Map<string, number>();
+  private minSpanSeconds: number;
 
-  constructor(threshold = 3) {
+  /**
+   * `minSpanSeconds`: a key is flagged only once it has been seen across at least this many seconds of video. Off (0)
+   * in normal scans. The control scan (B-01) snaps every 100 ms at 1x, so a subtitle line on screen for 3 s sits next
+   * to dozens of readings of a scrolling watermark ("抖音原创：云", "云梦说"...) and reached the neighbour threshold
+   * itself: every line was dropped as a watermark. A watermark stays on screen for the whole episode; a line does not.
+   */
+  constructor(threshold = 3, minSpanSeconds = 0) {
     this.threshold = threshold;
+    this.minSpanSeconds = minSpanSeconds;
   }
 
   static strip(text: string): string {
@@ -39,15 +49,16 @@ export class WatermarkFilter {
   }
 
   /** Returns the segments left after dropping watermarks, and the keys flagged by this call. */
-  filter<T extends { text: string }>(items: T[]): { kept: T[]; learned: string[] } {
+  filter<T extends { text: string }>(items: T[], vt = 0): { kept: T[]; learned: string[] } {
     const keyed = items.map((it) => ({ it, key: WatermarkFilter.key(it.text) })).filter((k) => k.key.length > 0);
+    for (const k of keyed) if (!this.firstSeen.has(k.key)) this.firstSeen.set(k.key, vt);
     const live = keyed.filter((k) => !this.flagged.has(k.key));
     const learned: string[] = [];
     for (const a of live) {
       let set = this.neighbours.get(a.key);
       if (!set) this.neighbours.set(a.key, (set = new Set()));
       for (const b of live) if (b !== a && b.key !== a.key) set.add(b.key);
-      if (set.size >= this.threshold) {
+      if (set.size >= this.threshold && vt - this.firstSeen.get(a.key)! >= this.minSpanSeconds) {
         this.flagged.add(a.key);
         learned.push(a.key);
       }

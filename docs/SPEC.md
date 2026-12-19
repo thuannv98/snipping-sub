@@ -190,6 +190,20 @@ Quét ở 8x bắt đủ 55/55 câu của một đoạn 180 giây trong 32 giây
 - Số câu sót và câu dịch sai, đếm cụ thể.
 - Máy yếu hơn, máy không có WebGPU.
 
+**Kiểm tra của người cho M2 (Mac, Chrome, Douyin, 19/12/2026)**
+
+| Mục | Kết quả |
+| --- | --- |
+| B-01 Lượt đối chứng | Hỏng ở lần chạy đầu: đoạn 2:31.9–4:31.9 chỉ ra 1 dòng, là logo "抖音原创：云梦说". Lượt quét thường bắt được 26 câu trong cùng đoạn. Nguyên nhân: chụp mỗi 100 ms làm mỗi câu thoại đứng cạnh nhiều mảnh logo chạy chữ, nên bộ lọc logo coi chính câu thoại là logo. Đã sửa: trong lượt đối chứng, chữ phải ở trên màn hình trải dài từ 10 giây video trở lên mới được coi là logo. Cần chạy lại. |
+| B-02 Bớt sót câu ngắn | Chưa so được, chờ lượt đối chứng chạy lại. |
+| B-03 503 thật | Bỏ qua, không gặp. |
+| B-05 Bảng nhân vật | Không hơn rõ: có chỗ chọn đại từ sai trong khi bản không có bảng đúng, có chỗ làm tốt hơn. Chỉ có lời thoại, nhiều câu không gọi tên, nên mô hình không biết ai nói với ai. **Mặc định đổi sang tắt**, người dùng tự bật trong phần nâng cao. |
+| B-06 Sửa câu | Đạt |
+| B-07 Tự hiện sau khi tải lại trang | Đạt |
+| B-08 Toàn màn hình | Đạt |
+| B-09 YouTube | Phụ đề tiếng Trung trên YouTube chạy ổn. Phần tiếng Anh chuyển sang M3. |
+| B-11 Lồng tiếng | Đạt. Một tập với Linh, tốc độ cơ bản 1,65: đọc 134 lượt cho 122 câu, 27 lần đọc xong trước khi câu hết (trung bình 0,77 giây). |
+
 ## Rủi ro và ẩn số
 
 Rủi ro lớn nhất còn lại là mọi số đo mới chỉ đến từ năm tập phim trên một máy. Việc phải chờ quét trước khi xem đã được tác giả chấp nhận.

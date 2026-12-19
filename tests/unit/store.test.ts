@@ -222,16 +222,16 @@ describe('batch size (advanced)', () => {
 });
 
 describe('character table toggle (B-05, advanced)', () => {
-  it('is on until turned off, stored apart from Settings', async () => {
+  it('is off until turned on, stored apart from Settings', async () => {
     const mem = new MemoryStorage();
     const store = createStore(mem);
-    expect(await store.getCastEnabled()).toBe(true);
-    await store.putCastEnabled(false);
     expect(await store.getCastEnabled()).toBe(false);
-    expect(await mem.get('translate.cast')).toEqual({ 'translate.cast': false });
-    expect(await store.getSettings()).toEqual(DEFAULT_SETTINGS);
     await store.putCastEnabled(true);
     expect(await store.getCastEnabled()).toBe(true);
+    expect(await mem.get('translate.cast')).toEqual({ 'translate.cast': true });
+    expect(await store.getSettings()).toEqual(DEFAULT_SETTINGS);
+    await store.putCastEnabled(false);
+    expect(await store.getCastEnabled()).toBe(false);
     expect(await mem.get('translate.cast')).toEqual({});
   });
 });

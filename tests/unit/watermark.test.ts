@@ -83,4 +83,27 @@ describe('WatermarkFilter', () => {
     expect(f.known).toEqual(['人推荐']);
     expect(f.isWatermark('人推荐>')).toBe(false);
   });
+
+  it('with a minimum span, keeps lines read densely next to a scrolling watermark (control scan, B-01)', () => {
+    const marks = ['抖音原创：云梦说', '抖音原创：云', '原创：云梦说', '云梦说', '音原创：云梦'];
+    const lines = ['今日来此', '难道是想连我也一并封印了', '不错', '我们今日便是来重新封印你的'];
+    const dense = new WatermarkFilter(3, 10);
+    const plain = new WatermarkFilter();
+    const keptDense: string[] = [];
+    const keptPlain: string[] = [];
+    // Each line on screen for 3 s, read every 100 ms next to one of the watermark's scrolling forms.
+    let vt = 0;
+    for (const line of lines) {
+      for (let i = 0; i < 30; i++, vt += 0.1) {
+        const items = [{ text: line }, { text: marks[i % marks.length]! }];
+        keptDense.push(...dense.filter(items, vt).kept.map((it) => it.text));
+        keptPlain.push(...plain.filter(items, vt).kept.map((it) => it.text));
+      }
+    }
+    for (const line of lines) expect(keptDense).toContain(line);
+    // Without the span rule the first line is already lost: this is what the control scan hit.
+    expect(keptPlain.filter((t) => t === lines[0]).length).toBeLessThan(30);
+    // The watermark itself is still learned once it has stayed 10 s.
+    expect(dense.known.length).toBeGreaterThan(0);
+  });
 });

@@ -59,6 +59,8 @@ const smallCtx = small.getContext('2d', { willReadFrequently: true })!;
 let stream: MediaStream | null = null;
 let settings: Settings | null = null;
 let watermark = new WatermarkFilter();
+/** Control scan: video seconds a text must stay on screen before it can count as a watermark. */
+const CONTROL_WATERMARK_SPAN_S = 10;
 
 const CJK = /[㐀-鿿]/;
 
@@ -240,7 +242,7 @@ async function scanOcrLoop(): Promise<void> {
       scan.ocrMs.push(Math.round(performance.now() - t0));
       let kept = items.filter((it) => it.confidence >= s.minConfidence && CJK.test(it.text));
       scan.readings.push({ vt: shot.vt, items: kept.map((it) => withBandPosition(it, work.height)) });
-      if (s.dropWatermark) kept = watermark.filter(kept).kept;
+      if (s.dropWatermark) kept = watermark.filter(kept, shot.vt).kept;
       scan.lines.feed(readingText(kept), shot.vt);
     } catch (e) {
       console.error('[hardsub] OCR error during scan', e);
@@ -311,7 +313,8 @@ async function scanStart(streamId: string, s: Settings): Promise<Reply> {
     await stop();
     throw e;
   }
-  watermark = new WatermarkFilter();
+  // Control scan: flag a watermark only once it has stayed for 10 s of video (see WatermarkFilter).
+  watermark = new WatermarkFilter(3, s.snapEveryMs ? CONTROL_WATERMARK_SPAN_S : 0);
   Object.assign(scan, {
     active: true,
     phase: 'scanning',
