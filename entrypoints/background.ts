@@ -2,7 +2,7 @@ import { defineBackground } from 'wxt/utils/define-background';
 import { browser } from 'wxt/browser';
 import { createAutoshow } from '../lib/autoshow';
 import { createEditSaver } from '../lib/cue-edit';
-import { createJob, JobError, type Job, type JobDeps } from '../lib/job';
+import { createJob, JobError, type Job, type JobDeps, type OverlayOutcome } from '../lib/job';
 import {
   isJobRequest,
   JOB_STATE_KEY,
@@ -18,7 +18,9 @@ import {
   isDubDiagMsg,
   isDubSetMsg,
   isDubVoiceToldMsg,
+  isOverlayDiagMsg,
   isOverlayEditMsg,
+  OVERLAY_DIAG_KEY,
   isOverlayLookupMsg,
   type CaptionStyleModeMsg,
   type CaptionStyleModeReply,
@@ -30,6 +32,7 @@ import {
   type DubStatus,
   type DubVoiceToldMsg,
   type OverlayCuesMsg,
+  type OverlayDiagMsg,
   type OverlayDubMsg,
   type OverlayEditMsg,
   type OverlayLookupMsg,
@@ -37,6 +40,7 @@ import {
   type OverlayStyleMsg,
   type OverlayStyleReply,
 } from '../lib/overlay-protocol';
+import { NO_VIDEO_WAIT_MS } from '../lib/overlay-follow';
 import { pickRegion } from '../lib/region-picker';
 import { isRegionPickedMsg, shouldResetAfterRegionPick, type RegionPickedMsg } from '../lib/region-protocol';
 import { createControlStore } from '../lib/control-scan';
@@ -66,7 +70,7 @@ function injectOverlay(tabId: number) {
   return browser.scripting.executeScript({ target: { tabId }, files: ['/content-scripts/overlay.js'] });
 }
 
-async function showOverlay(tabId: number, cues: OverlayCuesMsg): Promise<void> {
+async function showOverlay(tabId: number, cues: OverlayCuesMsg): Promise<OverlayOutcome> {
   const msg: OverlayCuesMsg = { ...cues, dub: await store.getDubOptions() };
   // The site's caption style (C-11). The tab's URL is readable here: the click or shortcut granted activeTab.
   const url = (await browser.tabs.get(tabId).catch(() => undefined))?.url;
@@ -82,6 +86,17 @@ async function showOverlay(tabId: number, cues: OverlayCuesMsg): Promise<void> {
   }
   const reply = (await browser.tabs.sendMessage(tabId, msg)) as OverlayReply | undefined;
   if (!reply?.ok) throw new JobError('overlay', `Overlay refused the cues: ${reply ? reply.reason : 'no reply'}`);
+  if (!reply.pending) {
+    // Drawn at once: a line about an earlier wait would only mislead.
+    await browser.storage.local.remove(OVERLAY_DIAG_KEY).catch(() => {});
+    return {};
+  }
+  // No video to draw on yet: the overlay waits for one and reports the outcome (`overlay-diag`), which replaces this.
+  const line =
+    `Overlay: no video qualified when the cues came (${reply.videos}); ` +
+    `waiting for one, up to ${NO_VIDEO_WAIT_MS / 1000} s of visible time.`;
+  await browser.storage.local.set({ [OVERLAY_DIAG_KEY]: line }).catch(() => {});
+  return { pending: true };
 }
 
 const store = createStore(browser.storage.local);
@@ -277,6 +292,7 @@ export default defineBackground(() => {
         | OverlayEditMsg
         | DubSetMsg
         | DubDiagMsg
+        | OverlayDiagMsg
         | DubVoiceToldMsg
         | CaptionStyleModeMsg
         | CaptionStylePutMsg,
@@ -305,6 +321,12 @@ export default defineBackground(() => {
       if (isDubDiagMsg(msg)) {
         if (sender.tab?.id === undefined) return;
         void browser.storage.local.set({ [DUB_DIAG_KEY]: msg.line }).catch(() => {});
+        return;
+      }
+      if (isOverlayDiagMsg(msg)) {
+        // How the overlay's wait for a video ended (attached, given up, page moved).
+        if (sender.tab?.id === undefined) return;
+        void browser.storage.local.set({ [OVERLAY_DIAG_KEY]: msg.line }).catch(() => {});
         return;
       }
       if (isDubVoiceToldMsg(msg)) {

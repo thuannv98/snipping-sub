@@ -137,7 +137,11 @@ export function popupView(
     }
     case 'ready':
       // Still clickable: after a page reload the overlay is gone, and this brings it back.
-      if (isSameTarget(state, tab)) return { button: START, message: { key: 'phaseReady', subs: [] }, redo };
+      if (isSameTarget(state, tab)) {
+        // The overlay found no video when the cues came, and waits for one by itself (lib/overlay-follow.ts).
+        const key: MessageKey = state.overlayPending ? 'phaseReadyOverlayPending' : 'phaseReady';
+        return { button: START, message: { key, subs: [] }, redo };
+      }
       // The run finished after the tab moved to another video (C-10): say where the translation went. The button
       // still acts on the video the tab shows now.
       if (state.pageMoved && tab && state.tabId === tab.id)
@@ -155,4 +159,14 @@ export function popupView(
   }
   if (!tab) return { button: { ...START, enabled: false }, message: { key: 'noTab', subs: [] }, redo };
   return { button: START, redo };
+}
+
+/**
+ * The job's error as a diagnostic line (developer English, like the other lines): code and message from
+ * `JobState.error`, which the popup otherwise shows only as a sentence keyed on the code. Undefined unless in error.
+ */
+export function jobErrorDiag(state: JobState | undefined): string | undefined {
+  if (state?.phase !== 'error' || !state.error) return undefined;
+  const { code, message } = state.error;
+  return message ? `Job error (${code}): ${message}` : `Job error (${code})`;
 }

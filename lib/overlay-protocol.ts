@@ -232,8 +232,38 @@ export interface OverlayRemoveMsg {
 
 export type OverlayMsg = OverlayCuesMsg | OverlayRemoveMsg;
 
-/** What the content script answers. `ok: false` with `reason: 'no-video'` when no visible video was found. */
-export type OverlayReply = { ok: true } | { ok: false; reason: 'no-video' | 'bad-message' };
+/**
+ * What the content script answers.
+ * - `{ ok: true }`: drawn (or kept off the screen on purpose: the page has left the cues' episode).
+ * - `{ ok: true, pending: true, videos }`: no video qualified yet, so the cues are kept and the content script keeps
+ *   trying to draw them on its own, for a bounded time (`NO_VIDEO_WAIT_MS` in lib/overlay-follow.ts). The content
+ *   script owns that wait; the sender does not wait for it. `videos` is the page's video census at that moment
+ *   (`formatVideoCensus` in lib/video-target.ts), for the diagnostic line.
+ * - `ok: false` with `reason: 'no-video'`: the overlay controller itself found no video (lib/overlay.ts). The content
+ *   script turns that into `pending` for cues.
+ */
+export type OverlayReply =
+  | { ok: true; pending?: undefined }
+  | { ok: true; pending: true; videos: string }
+  | { ok: false; reason: 'no-video' | 'bad-message' };
+
+/**
+ * Content script -> service worker: the outcome of a wait for a video (`pending` above): attached after some time, or
+ * given up. The worker stores `line` under `OVERLAY_DIAG_KEY`, shown with the other diagnostic lines. No reply.
+ */
+export interface OverlayDiagMsg {
+  to: 'bg';
+  type: 'overlay-diag';
+  line: string;
+}
+
+export function isOverlayDiagMsg(m: unknown): m is OverlayDiagMsg {
+  const o = m as { to?: unknown; type?: unknown; line?: unknown } | null;
+  return o?.to === 'bg' && o.type === 'overlay-diag' && typeof o.line === 'string';
+}
+
+/** `chrome.storage.local` item holding the latest overlay diagnostic line (a wait for the video, English). */
+export const OVERLAY_DIAG_KEY = 'overlayDiag';
 
 /**
  * Content script -> service worker, when the page URL now names another episode than the one shown (a site that

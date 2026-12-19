@@ -29,6 +29,7 @@ import type { CropImage } from '../../lib/scan-diag';
 import type { Reply } from '../../lib/messages';
 import type { CaptionStyleModeReply, DubOptions, DubSetReply } from '../../lib/overlay-protocol';
 import {
+  jobErrorDiag,
   popupView,
   savedState,
   type ActiveTab,
@@ -54,7 +55,8 @@ export interface PopupDeps {
   requestOrigin(pattern: string): Promise<boolean>;
   /**
    * The latest diagnostic lines: scan (`SCAN_DIAG_KEY`), translation (`TRANSLATE_DIAG_KEY`), timing
-   * (`TIMING_DIAG_KEY`), dubbing (`DUB_DIAG_KEY`).
+   * (`TIMING_DIAG_KEY`), overlay (`OVERLAY_DIAG_KEY`), dubbing (`DUB_DIAG_KEY`). The popup puts the job's error, if
+   * any, above them.
    */
   readDiag(): Promise<string | undefined>;
   copyText(text: string): Promise<void>;
@@ -349,8 +351,24 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
     edited = editedCount(episode?.cues);
   }
 
+  /** Stored diagnostic lines, read once on open. */
+  let diagLine: string | undefined;
+
+  /** Diagnostics: the job's error detail (code and message) first, then the stored lines. */
+  function diagFull(): string | undefined {
+    const lines = [jobErrorDiag(lastState), diagLine].filter((l): l is string => !!l);
+    return lines.length ? lines.join('\n') : undefined;
+  }
+
+  function renderDiag(): void {
+    const text = diagFull();
+    diagText.textContent = text || t('diagEmpty');
+    diagCopyBtn.disabled = !text;
+  }
+
   function render(state: JobState | undefined): void {
     lastState = state;
+    renderDiag();
     view = popupView(state, tab, saved);
     redoRow.hidden = !view.redo.length;
     for (const [kind, btn] of Object.entries(redoBtns)) btn.hidden = !view.redo.includes(kind as RedoAction);
@@ -757,7 +775,8 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
   // ---------- Diagnostics behaviour ----------
 
   diagCopyBtn.addEventListener('click', async () => {
-    const line = await deps.readDiag();
+    diagLine = await deps.readDiag();
+    const line = diagFull();
     if (!line) return;
     await deps.copyText(line);
     diagStatus.textContent = t('diagCopied');
@@ -829,7 +848,7 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
   await refreshSaved();
   render(undefined);
   renderModel();
-  const [reply, diagLine, keys, dubKeys, styleKeys] = await Promise.all([
+  const [reply, storedDiag, keys, dubKeys, styleKeys] = await Promise.all([
     deps.sendJob({ to: 'bg', type: 'job-get' }).catch(() => undefined),
     deps.readDiag(),
     deps.shortcut('pick-region').catch(() => undefined),
@@ -849,9 +868,9 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
     }),
     deps.controlScans ? renderControl() : undefined,
   ]);
+  diagLine = storedDiag;
   if (reply?.ok) render(reply.data);
-  diagText.textContent = diagLine || t('diagEmpty');
-  diagCopyBtn.disabled = !diagLine;
+  renderDiag();
   shortcutHint.textContent = keys ? t('regionShortcut', keys) : '';
   dubShortcut.textContent = dubKeys ? t('dubShortcut', dubKeys) : '';
   styleShortcut.textContent = styleKeys ? t('captionStyleShortcut', styleKeys) : '';

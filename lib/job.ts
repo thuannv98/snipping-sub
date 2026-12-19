@@ -95,8 +95,12 @@ export interface JobDeps {
   cleanupScan(tabId: number): Promise<void>;
   /** `translateCues` from lib/translate.ts. */
   translate(cues: readonly Cue[], settings: Settings, options: TranslateOptions): Promise<TranslateResult>;
-  /** Inject the overlay into the tab and send it the cues. Throws JobError('overlay') when it cannot show them. */
-  showOverlay(tabId: number, msg: OverlayCuesMsg): Promise<void>;
+  /**
+   * Inject the overlay into the tab and send it the cues. Throws JobError('overlay') when it cannot show them. Resolves
+   * with `pending` when the page had no video to draw on yet: the overlay keeps the cues and waits for one by itself
+   * (lib/overlay-follow.ts), so the run still ends ready.
+   */
+  showOverlay(tabId: number, msg: OverlayCuesMsg): Promise<OverlayOutcome | void>;
   /**
    * Episode key of the video the tab shows now, or undefined when it cannot be read (C-10). Lets the run notice that
    * the page moved to another video while it scanned or translated. Without it only the scan's own report counts.
@@ -105,6 +109,12 @@ export interface JobDeps {
   /** Saves a control scan (B-01) apart from the episodes. Mode `control` fails without it. */
   saveControlScan?(scan: ControlScan): Promise<void>;
   now?(): number;
+}
+
+/** What `JobDeps.showOverlay` reports beyond success. */
+export interface OverlayOutcome {
+  /** No video to draw on yet: the overlay waits for one on its own, for a bounded time. */
+  pending?: boolean;
 }
 
 export interface JobStartInput {
@@ -384,13 +394,14 @@ export function createJob(deps: JobDeps): Job {
       cueLeadSeconds: ctx.settings.cueLeadSeconds,
       episodeKey: ctx.key,
     };
+    let shown: OverlayOutcome | void;
     if (moved) {
       // The tab shows another video, so the overlay keeps these cues off the screen (lib/overlay-follow.ts). It is
       // still injected so that it shows them if the user goes back without a reload; a failure must not cost the
       // ready state, since the translation is saved and the page left the scanned video.
-      await deps.showOverlay(ctx.tabId, msg).catch(() => {});
+      shown = await deps.showOverlay(ctx.tabId, msg).catch(() => {});
     } else {
-      await deps.showOverlay(ctx.tabId, msg);
+      shown = await deps.showOverlay(ctx.tabId, msg);
     }
     check(r);
     await set({
@@ -399,6 +410,8 @@ export function createJob(deps: JobDeps): Job {
       episodeKey: ctx.key,
       progress: 1,
       ...(moved ? { pageMoved: true } : {}),
+      // No video on the page yet (seen once on Douyin after a long translation): the overlay waits for it.
+      ...(!moved && shown?.pending ? { overlayPending: true } : {}),
     });
   }
 

@@ -119,7 +119,10 @@ describe('popup main button', () => {
     h.emit({ phase: 'error', tabId: TAB.id, progress: 0, error: { code: 'network', message: 'Network error' } });
     expect($('#error-text').textContent).toBe('errorNetwork');
     expect($('#error-action').hidden).toBe(true);
-    expect(document.body.textContent).not.toContain('Network error');
+    // The developer message stays out of the main area; it is shown only under Diagnostics.
+    expect($('#error').textContent).not.toContain('Network error');
+    expect($('#message').textContent).not.toContain('Network error');
+    expect($('#diag-text').textContent).toContain('Job error (network): Network error');
   });
 
   it('no-region leads straight to picking a region', async () => {
@@ -481,6 +484,34 @@ describe('popup diagnostics', () => {
     expect(h.deps.copyText).toHaveBeenCalledWith('stop=end rate=7.9x waits=0 holes=0');
     $<HTMLButtonElement>('#open-bench').click();
     expect(h.deps.openBench).toHaveBeenCalled();
+  });
+
+  it('shows the job error code and message above the stored lines, and copies them (the overlay fix)', async () => {
+    const h = harness({
+      phase: 'error',
+      tabId: TAB.id,
+      progress: 0,
+      error: { code: 'overlay', message: 'Overlay script could not be injected: Frame was removed' },
+    });
+    await mount(h);
+    expect($('#diag-text').textContent).toBe(
+      'Job error (overlay): Overlay script could not be injected: Frame was removed\n' +
+        'stop=end rate=7.9x waits=0 holes=0',
+    );
+    $<HTMLButtonElement>('#diag-copy').click();
+    await vi.waitFor(() => expect(h.deps.copyText).toHaveBeenCalled());
+    expect(h.deps.copyText).toHaveBeenCalledWith(expect.stringMatching(/^Job error \(overlay\): Overlay script/));
+    // The error goes away from Diagnostics once the job leaves it.
+    h.emit({ phase: 'ready', tabId: TAB.id, progress: 1 });
+    expect($('#diag-text').textContent).toBe('stop=end rate=7.9x waits=0 holes=0');
+  });
+
+  it('shows the job error even with no stored line', async () => {
+    const h = harness({ phase: 'error', progress: 0, error: { code: 'internal', message: '' } });
+    h.deps.readDiag = async () => undefined;
+    await mount(h);
+    expect($('#diag-text').textContent).toBe('Job error (internal)');
+    expect($<HTMLButtonElement>('#diag-copy').disabled).toBe(false);
   });
 
   it('says when there is no scan yet', async () => {
