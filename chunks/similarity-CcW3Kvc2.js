@@ -1,0 +1,1 @@
+function e(e,t){if(e===t)return 1;let n=e.length,r=t.length;if(!n||!r)return 0;let i=Array.from({length:r+1},(e,t)=>t);for(let a=1;a<=n;a++){let n=[a];for(let o=1;o<=r;o++)n[o]=Math.min(i[o]+1,n[o-1]+1,i[o-1]+(e[a-1]===t[o-1]?0:1));i=n}return 1-i[r]/Math.max(n,r)}export{e as t};
