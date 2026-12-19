@@ -22,6 +22,7 @@ import {
   type DuckLevel,
   type ReadLine,
 } from './duck';
+import { rateFor, resolveVoice, type DubVoice } from './dub-voice';
 import type { DubOptions, DubStatus } from './overlay-protocol';
 import type { Cue } from './types';
 
@@ -45,11 +46,13 @@ import type { Cue } from './types';
 //     user moved the slider, or the page restored its own setting. The volume then stays the user's until the next
 //     line starts. Made while ducked (any level below the user's) with no user gesture in the last seconds, it also
 //     counts as a reset by the page in the diagnostic line. It is never fought.
-//   - Voice: the chosen voice is remembered by voiceURI and name, not by object. Right before each utterance it is
-//     looked up again in speechSynthesis.getVoices() (and on `voiceschanged`): Chrome replaces its voice objects when
-//     it reloads the list, and an utterance whose voice is not in the current list is read with the default voice
-//     (on a Mac, the English Samantha reading Vietnamese). If it is gone another Vietnamese voice is picked; if no
-//     Vietnamese voice is left, dubbing turns off and says so through `notice('no-voice')`.
+//   - Voice (C-06, lib/dub-voice.ts): the user's choice by name, else the default (a Natural or Online voice, else the
+//     first Vietnamese one). Right before each utterance it is looked up again in speechSynthesis.getVoices() (and on
+//     `voiceschanged`): Chrome replaces its voice objects when it reloads the list, and an utterance whose voice is not
+//     in the current list is read with the default voice (on a Mac, the English Samantha reading Vietnamese). A chosen
+//     voice that is gone gives the default, and the user is told once (`voiceMissing`); it is used again when it comes
+//     back. If no Vietnamese voice is left, dubbing turns off and says so through `notice('no-voice')`. Each voice has
+//     its own base speed (`DubOptions.rates`, else `rate`).
 //   - Calibration: each utterance that runs to its end is timed from `start` to `end` and fed to `calibrate`, so the
 //     reading-time estimate follows the real voice. Cut and cancelled utterances are not measured.
 //   - Chrome may refuse speechSynthesis.speak on a page the user has not clicked or typed on yet (the utterance fails
@@ -81,12 +84,7 @@ export interface DubSource {
   key?: string;
 }
 
-export interface DubVoice {
-  name: string;
-  lang: string;
-  localService?: boolean;
-  voiceURI?: string;
-}
+export type { DubVoice };
 
 export interface DubUtterance {
   text: string;
@@ -133,6 +131,11 @@ export interface DubDriverDeps {
    * Outcomes of turning on (no voice, on, off) are in the `DubStatus` that `configure` returns.
    */
   notice(kind: 'blocked' | 'no-voice' | null): void;
+  /**
+   * The voice the user chose (`choice`) is not in the browser's list, so `using` reads instead (C-06). Called until it
+   * returns true (the user saw it), then not again for that choice, nor when the options say it was told already.
+   */
+  voiceMissing?(choice: string, using: DubVoice): boolean;
 }
 
 /** Default volume factor while a line is read. Provisional, see B-11 "Chờ người kiểm". */
@@ -145,16 +148,7 @@ export const REPORT_MS = 2000;
 /** Video events that stop the voice at once. `ratechange` counts as a seek: the plan was made for the old rate. */
 const STOP_EVENTS = ['seeking', 'pause', 'ratechange', 'emptied', 'loadstart', 'ended'] as const;
 
-/** True for a Vietnamese voice ('vi', 'vi-VN', 'vi_VN'). */
-export function isVietnamese(voice: DubVoice): boolean {
-  return /^vi(?:[-_]|$)/i.test(voice.lang);
-}
-
-/** The voice to read with: Vietnamese only, Linh first (the author's voice), then a local one, then any. */
-export function pickVoice(voices: readonly DubVoice[]): DubVoice | undefined {
-  const vi = voices.filter(isVietnamese);
-  return vi.find((v) => /linh/i.test(v.name)) ?? vi.find((v) => v.localService) ?? vi[0];
-}
+export { isVietnamese } from './dub-voice';
 
 /**
  * True when `a` and `b` are the same voice. Chrome hands out new voice objects when it reloads the list, so voices
@@ -235,8 +229,16 @@ export function createDubDriver(deps: DubDriverDeps): DubDriver {
   const { synth } = deps;
   let on = false;
   let duck = DEFAULT_DUCK;
+  /** Base speed of the voice in use (`rates` of its name, else `fallbackRate`). */
   let baseRate = clampBaseRate(undefined);
-  /** The chosen voice, as found in the list when it was chosen. Only its identity is used (`sameVoice`). */
+  let fallbackRate = baseRate;
+  let rates: DubOptions['rates'];
+  /** The user's voice choice by name; undefined for the default voice. */
+  let choice: string | undefined;
+  /** The choice the user has been told is missing (from the options, or by this driver). */
+  let toldOpts: string | undefined;
+  let toldHere: string | undefined;
+  /** The voice in use, as found in the list when it was picked. Only its identity is used (`sameVoice`). */
   let voice: DubVoice | undefined;
   /** "name (lang)" of the voice set on the last utterance. */
   let lastVoice: string | undefined;
@@ -445,23 +447,30 @@ export function createDubDriver(deps: DubDriverDeps): DubDriver {
   // ---------- Voice ----------
 
   /**
-   * The chosen voice as it is in the current list (Chrome may have replaced the objects), or another Vietnamese voice
-   * if it is gone (which then becomes the chosen one). Undefined when the list has no Vietnamese voice.
+   * The voice to read with as it is in the current list (Chrome may have replaced the objects): the user's choice, or
+   * the default when there is none or it is gone (then the user is told once). Undefined when the list has no
+   * Vietnamese voice.
    */
   function currentVoice(): DubVoice | undefined {
     if (!synth) return undefined;
-    const voices = synth.getVoices();
-    const same = voice && voices.find((v) => sameVoice(v, voice!));
-    if (same) return same;
-    const picked = pickVoice(voices);
-    if (picked) choose(picked);
-    return picked;
+    const pick = resolveVoice(synth.getVoices(), choice);
+    if (pick.voice) {
+      choose(pick.voice);
+      if (pick.missing) tellMissing(pick.voice);
+    }
+    return pick.voice;
   }
 
   function choose(v: DubVoice): void {
     // Another voice speaks at another speed: measure it again.
     if (!voice || !sameVoice(v, voice)) calibration = createCalibration();
     voice = v;
+    baseRate = rateFor({ rate: fallbackRate, rates }, v.name);
+  }
+
+  function tellMissing(using: DubVoice): void {
+    if (!choice || toldOpts === choice || toldHere === choice) return;
+    if (deps.voiceMissing?.(choice, using)) toldHere = choice;
   }
 
   /** The Vietnamese voice is gone from a non-empty list: turn off and say so. */
@@ -560,20 +569,26 @@ export function createDubDriver(deps: DubDriverDeps): DubDriver {
     frame = deps.requestFrame(loop);
   }
 
+  /** Resolves once the chosen voice (or, with no choice, any Vietnamese voice) is in the list, or after the wait. */
   async function findVoice(): Promise<DubVoice | undefined> {
     if (!synth) return undefined;
-    const now = pickVoice(synth.getVoices());
+    const ready = () => {
+      const pick = resolveVoice(synth.getVoices(), choice);
+      return pick.missing ? undefined : pick.voice;
+    };
+    const now = ready();
     if (now) return now;
-    // The list may still be loading: wait for it (Chrome fires voiceschanged once it has it).
+    // The list may still be loading (Chrome fires voiceschanged once it has it; Edge adds its online voices late):
+    // wait for it, then take the default if the chosen voice never came.
     return new Promise((resolve) => {
       let timer = 0;
       const finish = () => {
         deps.clearTimeout(timer);
         synth.removeEventListener('voiceschanged', onChange);
-        resolve(pickVoice(synth.getVoices()));
+        resolve(resolveVoice(synth.getVoices(), choice).voice);
       };
       const onChange = () => {
-        if (pickVoice(synth.getVoices())) finish();
+        if (ready()) finish();
       };
       synth.addEventListener('voiceschanged', onChange);
       timer = deps.setTimeout(finish, VOICE_WAIT_MS);
@@ -607,14 +622,21 @@ export function createDubDriver(deps: DubDriverDeps): DubDriver {
     async configure(opts) {
       const gen = ++generation;
       duck = clampDuck(opts.duck);
-      // Applies from the next line.
-      baseRate = clampBaseRate(opts.rate);
+      // Voice and speed apply from the next line.
+      fallbackRate = clampBaseRate(opts.rate);
+      rates = opts.rates;
+      toldOpts = opts.voiceMissingTold;
+      if (opts.voice !== choice) toldHere = undefined;
+      choice = opts.voice || undefined;
+      baseRate = rateFor({ rate: fallbackRate, rates }, voice?.name);
       if (!opts.on) {
         turnOff();
         return status();
       }
       if (on) {
-        // Already on: a new duck factor applies to the line being read (or the tail held) too.
+        // Already on: another choice takes effect now (a voice that is gone gives the default, see currentVoice).
+        if (synth && synth.getVoices().length) currentVoice();
+        // A new duck factor applies to the line being read (or the tail held) too.
         if (video && !duckLevel.fade) {
           const target = currentTarget();
           const level =
@@ -632,6 +654,8 @@ export function createDubDriver(deps: DubDriverDeps): DubDriver {
       if (gen !== generation) return status();
       if (!found) return status('no-voice');
       choose(found);
+      const pick = resolveVoice(synth.getVoices(), choice);
+      if (pick.missing && pick.voice) tellMissing(pick.voice);
       on = true;
       synth.addEventListener('voiceschanged', onVoicesChanged);
       loop();

@@ -10,7 +10,9 @@
 //   translate.batchSize    number (advanced; absent means DEFAULT_BATCH_SIZE in lib/translate.ts)
 //   translate.cast         false when the character table (B-05) is turned off (advanced; absent means on)
 //   dub.v1                 DubOptions: dubbing on or off, the duck factor and the base speed (B-11; absent means
-//                          off, 0.25, 1.2; a missing field takes its default)
+//                          off, 0.25, 1.65; a missing field takes its default); since C-06 also the chosen voice, the
+//                          base speed per voice and the missing voice the user was told about. No migration: the
+//                          old single `rate` is kept as the speed of every voice without its own entry.
 //
 // One item per episode (rather than one big array) keeps each write small and lets the service worker and the
 // popup write different episodes at the same time without one overwriting the other. There is no separate index:
@@ -21,6 +23,7 @@
 
 import { clampBaseRate, DEFAULT_BASE_RATE } from './dub';
 import { clampDuck, DEFAULT_DUCK } from './dub-driver';
+import { sanitizeRates } from './dub-voice';
 import type { DubOptions } from './overlay-protocol';
 import type { Episode, RegionFrac, Settings } from './types';
 
@@ -136,8 +139,16 @@ export interface Store {
 
   /** Dubbing options (B-11). */
   getDubOptions(): Promise<DubOptions>;
-  /** Merges `patch` (duck clamped to 0..1) and returns the result. */
+  /**
+   * Merges `patch` (duck clamped to 0..1) and returns the result. `voice: undefined` (or '') clears the choice, and
+   * `voiceMissingTold: undefined` the note that the user was told; `rates` replaces the whole map (see `putDubRate`).
+   */
   putDubOptions(patch: Partial<DubOptions>): Promise<DubOptions>;
+  /**
+   * Stores the base speed of the voice named `voice` (C-06), clamped, and returns the options. Without a voice name
+   * (no Vietnamese voice known) it sets the fallback `rate`.
+   */
+  putDubRate(rate: number, voice?: string): Promise<DubOptions>;
 
   getKey(provider: Provider): Promise<string | undefined>;
   /** Stores the trimmed key; an empty key removes it. */
@@ -238,6 +249,16 @@ export function createStore(area: StorageArea, maxEpisodes = MAX_EPISODES): Stor
       return next;
     },
 
+    async putDubRate(rate, voice) {
+      const current = sanitizeDub((await area.get(DUB_ITEM))[DUB_ITEM]);
+      const r = clampBaseRate(rate);
+      const next = sanitizeDub(
+        voice ? { ...current, rates: { ...current.rates, [voice]: r } } : { ...current, rate: r },
+      );
+      await area.set({ [DUB_ITEM]: next });
+      return next;
+    },
+
     async getKey(provider) {
       const item = KEY_PREFIX + checkProvider(provider);
       const key = (await area.get(item))[item];
@@ -260,11 +281,16 @@ export function createStore(area: StorageArea, maxEpisodes = MAX_EPISODES): Stor
 
 function sanitizeDub(v: unknown): DubOptions {
   const o = isObject(v) ? v : {};
-  return {
+  const out: DubOptions = {
     on: o.on === true,
     duck: typeof o.duck === 'number' ? clampDuck(o.duck) : DEFAULT_DUCK,
     rate: clampBaseRate(o.rate),
   };
+  if (typeof o.voice === 'string' && o.voice) out.voice = o.voice;
+  const rates = sanitizeRates(o.rates);
+  if (rates) out.rates = rates;
+  if (typeof o.voiceMissingTold === 'string' && o.voiceMissingTold) out.voiceMissingTold = o.voiceMissingTold;
+  return out;
 }
 
 function clampBatchSize(n: number): number {

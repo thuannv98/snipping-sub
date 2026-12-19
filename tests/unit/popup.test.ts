@@ -678,3 +678,152 @@ describe('popup dubbing toggle (B-11)', () => {
     expect(h.deps.setDub).not.toHaveBeenCalled();
   });
 });
+
+describe('popup dubbing voice (C-06)', () => {
+  const LINH = { name: 'Linh', lang: 'vi-VN', voiceURI: 'Linh' };
+  const AN = { name: 'Microsoft An - Vietnamese (Vietnam)', lang: 'vi-VN', voiceURI: 'An' };
+  const HOAIMY = { name: 'Microsoft HoaiMy Online (Natural) - Vietnamese (Vietnam)', lang: 'vi-VN', voiceURI: 'HM' };
+  const NAMMINH = { name: 'Microsoft NamMinh Online (Natural) - Vietnamese (Vietnam)', lang: 'vi-VN', voiceURI: 'NM' };
+  const SAMANTHA = { name: 'Samantha', lang: 'en-US', voiceURI: 'Samantha' };
+
+  /** A fake speechSynthesis for the popup: the voice list can load late, like Chrome's. */
+  function fakeSpeech(voices: PopupSpeechVoice[]) {
+    const listeners: Array<() => void> = [];
+    const speech = {
+      voices,
+      spoken: [] as Array<{ text: string; voice?: string; rate: number }>,
+      getVoices: () => speech.voices,
+      onVoicesChanged: (cb: () => void) => void listeners.push(cb),
+      speak: (text: string, voice: PopupSpeechVoice | undefined, rate: number) =>
+        void speech.spoken.push({ text, voice: voice?.name, rate }),
+      load(next: PopupSpeechVoice[]) {
+        speech.voices = next;
+        for (const cb of listeners) cb();
+      },
+    };
+    return speech;
+  }
+  type PopupSpeechVoice = { name: string; lang: string; voiceURI?: string };
+
+  const optionLabels = () => [...$<HTMLSelectElement>('#dub-voice').options].map((o) => [o.value, o.textContent]);
+  const choose = async (value: string) => {
+    const sel = $<HTMLSelectElement>('#dub-voice');
+    sel.value = value;
+    sel.dispatchEvent(new Event('change'));
+    await flush();
+    await flush();
+  };
+
+  it('lists the Vietnamese voices with the default first; the choice survives reopening the popup', async () => {
+    const storage = new MemoryStorage();
+    const h = harness(undefined, storage);
+    h.deps.speech = fakeSpeech([SAMANTHA, AN, HOAIMY, NAMMINH]);
+    await mount(h);
+    expect(optionLabels()).toEqual([
+      ['', 'settingsDubVoiceDefault'],
+      [AN.name, `${AN.name} (vi-VN)`],
+      [HOAIMY.name, `${HOAIMY.name} (vi-VN)`],
+      [NAMMINH.name, `${NAMMINH.name} (vi-VN)`],
+    ]);
+    expect($<HTMLSelectElement>('#dub-voice').value).toBe('');
+    await choose(NAMMINH.name);
+    expect((await h.deps.store.getDubOptions()).voice).toBe(NAMMINH.name);
+    expect(h.deps.setDub).not.toHaveBeenCalled(); // dubbing is off: stored only
+
+    const again = harness(undefined, storage);
+    again.deps.speech = fakeSpeech([SAMANTHA, AN, HOAIMY, NAMMINH]);
+    await mount(again);
+    expect($<HTMLSelectElement>('#dub-voice').value).toBe(NAMMINH.name);
+    // Back to the default clears the choice.
+    await choose('');
+    expect(await again.deps.store.getDubOptions()).not.toHaveProperty('voice');
+  });
+
+  it('fills the list when the voices load late', async () => {
+    const h = harness();
+    const speech = fakeSpeech([]);
+    h.deps.speech = speech;
+    await mount(h);
+    expect($('#dub-voice-status').textContent).toBe('settingsDubVoiceNone');
+    expect($<HTMLButtonElement>('#dub-voice-test').disabled).toBe(true);
+    speech.load([SAMANTHA, LINH]);
+    expect(optionLabels().map(([v]) => v)).toEqual(['', 'Linh']);
+    expect($('#dub-voice-status').textContent).toBe('');
+    expect($<HTMLButtonElement>('#dub-voice-test').disabled).toBe(false);
+  });
+
+  it('keeps a speed per voice: the field shows and stores the speed of the selected voice', async () => {
+    const storage = new MemoryStorage();
+    await createStore(storage).putDubOptions({ rate: 1.4 }); // set before C-06
+    const h = harness(undefined, storage);
+    h.deps.speech = fakeSpeech([AN, HOAIMY]);
+    await mount(h);
+    const rate = $<HTMLInputElement>('#dub-rate');
+    expect(rate.value).toBe('1.4'); // the default voice (HoaiMy) has no speed of its own yet
+    rate.value = '1.1';
+    rate.dispatchEvent(new Event('change'));
+    await flush();
+    await flush();
+    expect(await h.deps.store.getDubOptions()).toMatchObject({ rate: 1.4, rates: { [HOAIMY.name]: 1.1 } });
+    await choose(AN.name);
+    expect(rate.value).toBe('1.4');
+    await choose('');
+    expect(rate.value).toBe('1.1');
+  });
+
+  it('applies a new voice or speed at once where dubbing runs', async () => {
+    const storage = new MemoryStorage();
+    await createStore(storage).putDubOptions({ on: true });
+    const h = harness(undefined, storage);
+    h.deps.speech = fakeSpeech([AN, HOAIMY]);
+    await mount(h);
+    await choose(AN.name);
+    // Stored by the popup; the empty patch has the worker send the stored options on.
+    expect(h.deps.setDub).toHaveBeenLastCalledWith(TAB.id, {});
+    const rate = $<HTMLInputElement>('#dub-rate');
+    rate.value = '1.5';
+    rate.dispatchEvent(new Event('change'));
+    await flush();
+    await flush();
+    expect(h.deps.setDub).toHaveBeenLastCalledWith(TAB.id, {});
+    expect((await h.deps.store.getDubOptions()).rates).toEqual({ [AN.name]: 1.5 });
+  });
+
+  it('says when the chosen voice is missing and which one reads instead, keeping the choice', async () => {
+    const storage = new MemoryStorage();
+    await createStore(storage).putDubOptions({ voice: HOAIMY.name });
+    const h = harness(undefined, storage);
+    h.deps.speech = fakeSpeech([SAMANTHA, LINH]);
+    await mount(h);
+    expect(optionLabels()).toEqual([
+      ['', 'settingsDubVoiceDefault'],
+      ['Linh', 'Linh (vi-VN)'],
+      [HOAIMY.name, 'settingsDubVoiceMissingOption'],
+    ]);
+    expect($<HTMLSelectElement>('#dub-voice').value).toBe(HOAIMY.name);
+    expect($('#dub-voice-status').textContent).toBe('settingsDubVoiceMissing');
+    expect((await h.deps.store.getDubOptions()).voice).toBe(HOAIMY.name);
+  });
+
+  it('reads the sample sentence with the selected voice at its speed', async () => {
+    const storage = new MemoryStorage();
+    await createStore(storage).putDubRate(1.3, NAMMINH.name);
+    const h = harness(undefined, storage);
+    const speech = fakeSpeech([AN, HOAIMY, NAMMINH]);
+    h.deps.speech = speech;
+    await mount(h);
+    $<HTMLButtonElement>('#dub-voice-test').click();
+    await choose(NAMMINH.name);
+    $<HTMLButtonElement>('#dub-voice-test').click();
+    expect(speech.spoken).toEqual([
+      { text: 'dubVoiceSample', voice: HOAIMY.name, rate: 1.65 },
+      { text: 'dubVoiceSample', voice: NAMMINH.name, rate: 1.3 },
+    ]);
+  });
+
+  it('shows no voice list without speechSynthesis', async () => {
+    const h = harness();
+    await mount(h);
+    expect($('#dub-voice-box').hidden).toBe(true);
+  });
+});
