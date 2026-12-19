@@ -375,6 +375,18 @@
     "message": "Mở trang thử dịch",
     "description": "Opens the translation bench page (developer tool)."
   },
+  "diagSaveCrop": {
+    "message": "Lưu ảnh vùng cắt",
+    "description": "Button that saves, to a local file, the image OCR read last in the latest scan (what the tool is reading)."
+  },
+  "diagCropSaved": {
+    "message": "Đã lưu ảnh vùng cắt ($1) vào thư mục tải xuống.",
+    "description": "The crop image was saved. $1 image size in pixels, e.g. 1280x180."
+  },
+  "diagCropNone": {
+    "message": "Chưa có ảnh vùng cắt. Hãy quét một lượt trước.",
+    "description": "No crop image to save: no scan has read a frame since the browser started."
+  },
   "controlTitle": {
     "message": "Quét đối chứng",
     "description": "Diagnostics subsection heading: the control scan (1x, fixed snaps) used to count missed lines."

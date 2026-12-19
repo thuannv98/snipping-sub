@@ -7,6 +7,7 @@ import { testKey } from '../../lib/key-test';
 import type { Reply } from '../../lib/messages';
 import { DUB_DIAG_KEY, type DubSetMsg, type DubSetReply } from '../../lib/overlay-protocol';
 import { pickRegion } from '../../lib/region-picker';
+import { cropFileName, SCAN_CROP_KEY, type CropImage } from '../../lib/scan-diag';
 import { createStore } from '../../lib/store';
 import { TIMING_DIAG_KEY } from '../../lib/timing';
 import type { JobState } from '../../lib/types';
@@ -38,6 +39,19 @@ void mountPopup(document.getElementById('app')!, {
   openBench: () => void browser.tabs.create({ url: browser.runtime.getURL('/bench.html') }),
   testKey,
   controlScans: createControlStore(browser.storage.local),
+  cropImage: {
+    async read() {
+      const item = (await browser.storage.session.get(SCAN_CROP_KEY))[SCAN_CROP_KEY] as CropImage | undefined;
+      return item?.dataUrl ? item : undefined;
+    },
+    // A plain download link: no `downloads` permission needed, and the file goes to the user's download folder.
+    save(image) {
+      const a = document.createElement('a');
+      a.href = image.dataUrl;
+      a.download = cropFileName(image);
+      a.click();
+    },
+  },
   async shortcut(command) {
     const commands = await browser.commands.getAll();
     return commands.find((c) => c.name === command)?.shortcut || undefined;

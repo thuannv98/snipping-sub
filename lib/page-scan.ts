@@ -17,6 +17,8 @@ export interface PageVideoBox {
   /** This frame's viewport size in CSS pixels. */
   viewWidth: number;
   viewHeight: number;
+  /** This frame's devicePixelRatio (screen scaling times page zoom), for the diagnostic line (C-02). */
+  dpr?: number;
   /** False inside an iframe: the box is then relative to the iframe, not to the tab. */
   isTop: boolean;
   /** Video clock and duration (NaN-safe: duration is -1 when unknown or infinite). */
@@ -96,6 +98,7 @@ export function pageScan(
     height: best.r.height,
     viewWidth: innerWidth,
     viewHeight: innerHeight,
+    dpr: devicePixelRatio,
     isTop,
     currentTime: best.v.currentTime,
     duration: Number.isFinite(best.v.duration) ? best.v.duration : -1,

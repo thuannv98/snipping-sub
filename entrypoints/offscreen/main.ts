@@ -13,6 +13,7 @@ import {
   type Settings,
   type VideoTimeMsg,
 } from '../../lib/messages';
+import { percentile, type CaptureStats, type OcrBackend, type Rect, type Size } from '../../lib/scan-diag';
 import { THUMB_H, THUMB_W, backlogSeconds, snapDecision, toGray } from '../../lib/snap-trigger';
 import { WatermarkFilter } from '../../lib/watermark';
 
@@ -27,7 +28,22 @@ type Item = { text: string; confidence: number; box: { x: number; y: number; wid
 
 let ocr: PaddleOcrService | null = null;
 let ocrInit: Promise<void> | null = null;
-const ocrInfo = { webgpu: false, initMs: 0 };
+const ocrInfo = { webgpu: false, initMs: 0, backend: undefined as OcrBackend | undefined, providers: '' };
+
+/** The execution providers the OCR library settled on (after its own fallback to WASM when WebGPU fails). */
+function resolvedProviders(service: PaddleOcrService): string[] {
+  const opts = (service as any).options ?? {};
+  const lists = [
+    opts.session?.executionProviders,
+    ...Object.values(opts.sessions ?? {}).map((o: any) => o?.executionProviders),
+  ];
+  const names = lists
+    .filter(Array.isArray)
+    .flat()
+    .map((p: any) => (typeof p === 'string' ? p : p?.name))
+    .filter((n: unknown): n is string => typeof n === 'string');
+  return [...new Set(names)];
+}
 
 function initOcr(): Promise<void> {
   ocrInit ??= (async () => {
@@ -37,6 +53,9 @@ function initOcr(): Promise<void> {
     const service = new PaddleOcrService({ recognition: { mainThreadYieldMs: 0 } } as any);
     await service.initialize();
     ocr = service;
+    const providers = resolvedProviders(service);
+    ocrInfo.providers = providers.join(',');
+    ocrInfo.backend = providers[0] === 'webgpu' ? 'webgpu' : 'wasm';
     ocrInfo.initMs = Math.round(performance.now() - t0);
   })();
   return ocrInit;
@@ -64,6 +83,9 @@ const CONTROL_WATERMARK_SPAN_S = 10;
 
 const CJK = /[㐀-鿿]/;
 
+/** Geometry of the latest crop (C-02 diagnostics): stream frame, crop in stream pixels, image fed to OCR. */
+let lastGeom: { stream: Size; cropPx: Rect; ocrInput: Size } | undefined;
+
 function drawCrop(): boolean {
   const vw = video.videoWidth;
   const vh = video.videoHeight;
@@ -83,6 +105,11 @@ function drawCrop(): boolean {
     cropCtx.imageSmoothingQuality = 'high';
   }
   cropCtx.drawImage(video, sx, sy, sw, sh, 0, 0, dw, dh);
+  lastGeom = {
+    stream: { width: vw, height: vh },
+    cropPx: { x: sx, y: sy, width: sw, height: sh },
+    ocrInput: { width: dw, height: dh },
+  };
   return true;
 }
 
@@ -169,6 +196,10 @@ const scan = {
   wallStart: 0,
   wallScanEnd: 0,
   ocrMs: [] as number[],
+  /** Longest the OCR queue got (C-02). */
+  maxQueue: 0,
+  /** The image OCR read last, kept for the popup's "save the crop" button (C-02). Never sent off the machine. */
+  lastOcrImage: undefined as Blob | undefined,
   /** Every raw reading, kept to filter by position once the scan is done. */
   readings: [] as BandReading[],
   droppedByBand: 0,
@@ -215,6 +246,7 @@ function scanTick(): void {
     const copy = new OffscreenCanvas(crop.width, crop.height);
     copy.getContext('2d')!.drawImage(crop, 0, 0);
     scan.queue.push({ blob: copy.convertToBlob({ type: 'image/jpeg', quality: 0.92 }), vt });
+    scan.maxQueue = Math.max(scan.maxQueue, scan.queue.length);
     scan.frames++;
     scan.lastSnapGray = g;
     scan.lastSnapVt = vt;
@@ -232,7 +264,8 @@ async function scanOcrLoop(): Promise<void> {
       continue;
     }
     try {
-      const bmp = await createImageBitmap(await shot.blob);
+      const blob = await shot.blob;
+      const bmp = await createImageBitmap(blob);
       work.width = bmp.width;
       work.height = bmp.height;
       ctx.drawImage(bmp, 0, 0);
@@ -240,6 +273,7 @@ async function scanOcrLoop(): Promise<void> {
       const t0 = performance.now();
       const items = await readText(work);
       scan.ocrMs.push(Math.round(performance.now() - t0));
+      scan.lastOcrImage = blob;
       let kept = items.filter((it) => it.confidence >= s.minConfidence && CJK.test(it.text));
       scan.readings.push({ vt: shot.vt, items: kept.map((it) => withBandPosition(it, work.height)) });
       if (s.dropWatermark) kept = watermark.filter(kept, shot.vt).kept;
@@ -291,6 +325,8 @@ async function scanOcrLoop(): Promise<void> {
     ocrP90: pct(scan.ocrMs, 90),
     stream: `${video.videoWidth}x${video.videoHeight}`,
     ocrInput: `${crop.width}x${crop.height}`,
+    // Logos the filter trusted, so one-character fragments of them can be dropped (C-05).
+    logos: s.dropWatermark ? watermark.logos : undefined,
   };
   scan.phase = 'done';
   log('Scan finished ' + JSON.stringify({ ...scan.result, captions: scan.captions.length }));
@@ -333,6 +369,8 @@ async function scanStart(streamId: string, s: Settings): Promise<Reply> {
     pendingTicks: 0,
     clock: null,
     ocrMs: [],
+    maxQueue: 0,
+    lastOcrImage: undefined,
     readings: [],
     droppedByBand: 0,
     pageNote: undefined,
@@ -343,6 +381,7 @@ async function scanStart(streamId: string, s: Settings): Promise<Reply> {
     videoStart: 0,
     videoEnd: 0,
   });
+  lastGeom = undefined;
   drawCrop();
   scanTimer = setInterval(scanTick, s.snapEveryMs || SCAN_TICK_MS);
   void scanOcrLoop();
@@ -394,6 +433,35 @@ function onVideoTime(msg: VideoTimeMsg): void {
   if (msg.done) scanFinish();
 }
 
+/** Capture and OCR facts for the diagnostic line (C-02), from the latest crop and the frames read so far. */
+function captureStats(): CaptureStats {
+  return {
+    ...lastGeom,
+    ocrP50: percentile(scan.ocrMs, 50),
+    ocrP90: percentile(scan.ocrMs, 90),
+    ocrFrames: scan.ocrMs.length,
+    backend: ocrInfo.backend,
+    providers: ocrInfo.providers || undefined,
+    maxQueue: scan.maxQueue,
+  };
+}
+
+/** The image OCR read last, as a data URL (the popup saves it to disk). Null before any frame was read. */
+async function lastOcrImage(): Promise<Reply> {
+  const blob = scan.lastOcrImage;
+  if (!blob) return { ok: true, data: null };
+  const bmp = await createImageBitmap(blob);
+  const size = { width: bmp.width, height: bmp.height };
+  bmp.close();
+  const dataUrl = await new Promise<string>((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(r.result as string);
+    r.onerror = () => reject(r.error);
+    r.readAsDataURL(blob);
+  });
+  return { ok: true, data: { dataUrl, ...size } };
+}
+
 function scanState(): ScanState {
   return {
     phase: scan.phase,
@@ -403,6 +471,7 @@ function scanState(): ScanState {
     videoTime: Math.round(videoNow()),
     error: scan.error,
     result: scan.result,
+    capture: captureStats(),
   };
 }
 
@@ -417,6 +486,8 @@ browser.runtime.onMessage.addListener((msg: OffscreenMsg | VideoTimeMsg, _sender
         return scanStart(msg.streamId, msg.settings);
       case 'scan-state':
         return { ok: true, data: scanState() };
+      case 'last-ocr-image':
+        return lastOcrImage();
     }
   };
   run()

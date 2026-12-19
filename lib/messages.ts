@@ -1,4 +1,5 @@
 import type { Caption } from './captions';
+import type { CaptureStats } from './scan-diag';
 
 /** Crop region, as a percentage of the tab capture frame (0 to 100). */
 export type Region = { x: number; y: number; w: number; h: number };
@@ -27,11 +28,18 @@ export const DEFAULT_SETTINGS: Settings = {
 
 /**
  * Background -> offscreen, sent by lib/scan-driver.ts. `scan-start` opens the tab capture (with a stream ID, which is
- * single use) and starts the pre-scan; `scan-state` polls it; `stop` closes the capture.
+ * single use) and starts the pre-scan; `scan-state` polls it; `stop` closes the capture; `last-ocr-image` replies
+ * with the image OCR read last (`LastOcrImage`, or null), for diagnostics (C-02).
  */
 export type OffscreenMsg = { to: 'offscreen' } & (
-  { type: 'scan-start'; streamId: string; settings: Settings } | { type: 'scan-state' } | { type: 'stop' }
+  | { type: 'scan-start'; streamId: string; settings: Settings }
+  | { type: 'scan-state' }
+  | { type: 'stop' }
+  | { type: 'last-ocr-image' }
 );
+
+/** Reply data of `last-ocr-image`: the exact image fed to OCR for the most recent frame read. */
+export type LastOcrImage = { dataUrl: string; width: number; height: number };
 
 /**
  * Video clock during the pre-scan. The video page sends it to the background (to: 'bg'),
@@ -98,6 +106,8 @@ export type ScanState = {
   videoTime: number;
   error?: string;
   result?: ScanResult;
+  /** Capture and OCR facts so far, for the diagnostic line (C-02). Kept by the driver so a stopped scan has them. */
+  capture?: CaptureStats;
 };
 
 export type Reply<T = unknown> = { ok: true; data: T } | { ok: false; error: string };

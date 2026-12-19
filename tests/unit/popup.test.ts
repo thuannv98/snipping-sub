@@ -490,6 +490,33 @@ describe('popup diagnostics', () => {
     expect($('#diag-text').textContent).toBe('diagEmpty');
     expect($<HTMLButtonElement>('#diag-copy').disabled).toBe(true);
   });
+
+  it('saves the image OCR read last (C-02)', async () => {
+    const h = harness();
+    const image = { dataUrl: 'data:image/jpeg;base64,AAAA', width: 1280, height: 180, at: 1 };
+    const save = vi.fn();
+    h.deps.cropImage = { read: async () => image, save };
+    await mount(h);
+    expect($<HTMLButtonElement>('#diag-save-crop').hidden).toBe(false);
+    $<HTMLButtonElement>('#diag-save-crop').click();
+    await vi.waitFor(() => expect($('#diag-status').textContent).toBe('diagCropSaved'));
+    expect(save).toHaveBeenCalledWith(image);
+  });
+
+  it('says when there is no crop image to save', async () => {
+    const h = harness();
+    const save = vi.fn();
+    h.deps.cropImage = { read: async () => undefined, save };
+    await mount(h);
+    $<HTMLButtonElement>('#diag-save-crop').click();
+    await vi.waitFor(() => expect($('#diag-status').textContent).toBe('diagCropNone'));
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it('has no crop button without the dependency', async () => {
+    await mount(harness());
+    expect($<HTMLButtonElement>('#diag-save-crop').hidden).toBe(true);
+  });
 });
 
 describe('popup leftovers from the measurement UI', () => {
