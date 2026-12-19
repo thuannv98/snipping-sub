@@ -36,6 +36,7 @@ import { createStore, episodeKey } from '../lib/store';
 import { createRunTimer, TIMING_DIAG_KEY } from '../lib/timing';
 import { translateCues } from '../lib/translate';
 import type { JobState } from '../lib/types';
+import { WELCOME_PATH, welcomeOnInstalled } from '../lib/welcome';
 
 // ---------- One-click job (A-05): scan, translate, ready. Protocol: lib/job-protocol.ts ----------
 
@@ -197,6 +198,14 @@ export default defineBackground(() => {
   // update, put back registrations that did not survive and drop those whose permission is gone.
   browser.permissions.onRemoved.addListener((p) => void autoshow.permissionsRemoved(p.origins ?? []).catch(() => {}));
   browser.runtime.onInstalled.addListener(() => void autoshow.reconcile().catch(() => {}));
+  // First install only (C-08): open the welcome page with the API key guide. Needs no permission.
+  browser.runtime.onInstalled.addListener(
+    (details) =>
+      void welcomeOnInstalled(details, {
+        storage: browser.storage.local,
+        open: () => browser.tabs.create({ url: browser.runtime.getURL(WELCOME_PATH) }),
+      }).catch(() => {}),
+  );
   browser.runtime.onStartup.addListener(() => void autoshow.reconcile().catch(() => {}));
   // Keyboard shortcut (manifest `commands`): pick the subtitle region on the tab it was pressed in.
   browser.commands.onCommand.addListener((command, tab) => {
