@@ -22,7 +22,7 @@
 import { clampBaseRate, DEFAULT_BASE_RATE } from './dub';
 import { clampDuck, DEFAULT_DUCK } from './dub-driver';
 import type { DubOptions } from './overlay-protocol';
-import type { Episode, RegionFrac, Settings } from './types';
+import type { CaptionStyle, Episode, RegionFrac, Settings } from './types';
 
 /** The subset of chrome.storage.StorageArea the store uses. `browser.storage.local` satisfies it. */
 export interface StorageArea {
@@ -64,6 +64,23 @@ export const DEFAULT_DUB: Readonly<DubOptions> = Object.freeze({
   on: false,
   duck: DEFAULT_DUCK,
   rate: DEFAULT_BASE_RATE,
+});
+
+/**
+ * Caption style (C-11) for a site with none stored: the look from before C-11. White text on a 62% black box, a
+ * font size of 4.5% of the frame height, lines up to 90% of the frame width, placed next to the subtitle region.
+ */
+export const DEFAULT_CAPTION_STYLE: Readonly<CaptionStyle> = Object.freeze({
+  maxWidth: 0.9,
+  fontSize: 0.045,
+  font: 'system',
+  bold: false,
+  color: '#ffffff',
+  outlineColor: '#000000',
+  outline: 0,
+  background: '#000000',
+  backgroundOpacity: 0.62,
+  align: 'center',
 });
 
 /** Bounds of the advanced batch size setting (lines per translation call). */
