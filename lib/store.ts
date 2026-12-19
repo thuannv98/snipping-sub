@@ -5,6 +5,7 @@
 //
 //   episode:<episodeKey>   Episode
 //   region:<origin>        RegionFrac
+//   captionStyle:<origin>  CaptionStyle (C-11; absent means DEFAULT_CAPTION_STYLE)
 //   settings.v1            Settings
 //   apiKey:<provider>      string
 //   translate.batchSize    number (advanced; absent means DEFAULT_BATCH_SIZE in lib/translate.ts)
@@ -19,6 +20,7 @@
 //
 // API keys sit under their own items. Only getKey returns one, and no error thrown here contains one.
 
+import { sanitizeCaptionStyle } from './caption-layout';
 import { clampBaseRate, DEFAULT_BASE_RATE } from './dub';
 import { clampDuck, DEFAULT_DUCK } from './dub-driver';
 import type { DubOptions } from './overlay-protocol';
@@ -52,6 +54,7 @@ export const PROVIDERS: readonly Provider[] = ['gemini', 'anthropic', 'openai-co
 
 const EPISODE_PREFIX = 'episode:';
 const REGION_PREFIX = 'region:';
+const STYLE_PREFIX = 'captionStyle:';
 const SETTINGS_ITEM = 'settings.v1';
 const KEY_PREFIX = 'apiKey:';
 // Kept outside Settings: lib/types.ts is the shared data contract and stays unchanged in M2.
@@ -130,6 +133,11 @@ export interface Store {
   /** Region for the origin of `urlOrOrigin` (a page URL or an origin). */
   getRegion(urlOrOrigin: string): Promise<RegionFrac | undefined>;
   putRegion(urlOrOrigin: string, region: RegionFrac): Promise<void>;
+
+  /** Caption style (C-11) for the origin of `urlOrOrigin`, or DEFAULT_CAPTION_STYLE when none is stored. */
+  getCaptionStyle(urlOrOrigin: string): Promise<CaptionStyle>;
+  /** Stores the style for the origin (cleaned up, see sanitizeCaptionStyle) and returns it; null goes back to the default. */
+  putCaptionStyle(urlOrOrigin: string, style: CaptionStyle | null): Promise<CaptionStyle>;
 
   /** Stored settings over DEFAULT_SETTINGS. Unknown or invalid stored fields are ignored. */
   getSettings(): Promise<Settings>;
@@ -212,6 +220,23 @@ export function createStore(area: StorageArea, maxEpisodes = MAX_EPISODES): Stor
       const ok = [x, y, w, h].every(Number.isFinite) && x >= 0 && y >= 0 && w > 0 && h > 0 && x + w <= 1 && y + h <= 1;
       if (!ok) throw new RangeError('Region must lie within 0..1 of the video box');
       await area.set({ [REGION_PREFIX + new URL(urlOrOrigin).origin]: { x, y, w, h } });
+    },
+
+    async getCaptionStyle(urlOrOrigin) {
+      const item = STYLE_PREFIX + new URL(urlOrOrigin).origin;
+      const stored = (await area.get(item))[item];
+      return stored === undefined ? { ...DEFAULT_CAPTION_STYLE } : sanitizeCaptionStyle(stored, DEFAULT_CAPTION_STYLE);
+    },
+
+    async putCaptionStyle(urlOrOrigin, style) {
+      const item = STYLE_PREFIX + new URL(urlOrOrigin).origin;
+      if (style === null) {
+        await area.remove(item);
+        return { ...DEFAULT_CAPTION_STYLE };
+      }
+      const clean = sanitizeCaptionStyle(style, DEFAULT_CAPTION_STYLE);
+      await area.set({ [item]: clean });
+      return clean;
     },
 
     async putSettings(patch) {
