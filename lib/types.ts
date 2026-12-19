@@ -1,4 +1,4 @@
-// Shared data contract (M1, extended in M2 with Cue.edited and Episode.cast). Declarations match "Hợp đồng dữ liệu dùng chung" in docs/HANDOFF.md exactly;
+// Shared data contract (M1, extended in M2 with Cue.edited and Episode.cast, in M3 with CaptionStyle). Declarations match "Hợp đồng dữ liệu dùng chung" in docs/HANDOFF.md exactly;
 // only the comments are translated. Change it in a separate PR and notify the open tasks.
 
 /** One subtitle line. Times are in seconds on the video's own clock (currentTime). */
@@ -38,6 +38,33 @@ export interface RegionFrac {
   y: number;
   w: number;
   h: number;
+}
+
+/** System font families the caption may use (C-11). Never a downloaded font: each maps to local font stacks. */
+export type CaptionFont = 'system' | 'sans' | 'serif' | 'rounded' | 'mono';
+
+/**
+ * Position and look of the translated caption (C-11), stored per site like the region, with a built-in default.
+ * Every size is a fraction of the video frame (the picture, not the window or the screen), so a small window,
+ * fullscreen and an exported file give the same layout. Layout maths: lib/caption-layout.ts.
+ */
+export interface CaptionStyle {
+  /**
+   * Anchor of the caption block, as fractions 0..1 of the frame: `x` is the block's horizontal centre, `y` its bottom
+   * edge (more lines grow upwards). Absent: just above the subtitle region (below it when there is no room), as before
+   * C-11.
+   */
+  position?: { x: number; y: number };
+  maxWidth: number; // widest line, as a fraction of the frame width
+  fontSize: number; // as a fraction of the frame height
+  font: CaptionFont;
+  bold: boolean;
+  color: string; // text colour, #rrggbb
+  outlineColor: string; // #rrggbb
+  outline: number; // outline thickness as a fraction of the font size; 0 = no outline
+  background: string; // box colour, #rrggbb
+  backgroundOpacity: number; // 0..1; 0 = no box
+  align: 'left' | 'center' | 'right';
 }
 
 export interface Episode {
