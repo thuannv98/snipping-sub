@@ -1,5 +1,5 @@
 import type { CueEdit } from './cue-edit';
-import type { Cue, RegionFrac } from './types';
+import type { CaptionStyle, Cue, RegionFrac } from './types';
 
 /**
  * Messages the service worker sends to the overlay content script (`entrypoints/overlay.content/`) with
@@ -24,6 +24,8 @@ export interface OverlayCuesMsg {
   episodeKey?: string;
   /** Dubbing options (B-11), so a page that shows cues by itself (auto-show, a video change) dubs as the user chose. */
   dub?: DubOptions;
+  /** Caption style for the site (C-11, `Store.getCaptionStyle`). Absent: the overlay keeps the one it has. */
+  style?: CaptionStyle;
 }
 
 /** Dubbing options (B-11), stored by the service worker (`Store.getDubOptions`). */
@@ -154,6 +156,73 @@ export interface DubSetReply {
   voice?: string;
   /** See `DubStatus.activation`. */
   activation?: boolean;
+}
+
+/**
+ * Turn the caption style mode (C-11) on, off (`on` false) or over (`on` absent) in the tab. Without an overlay, one is
+ * made on the video under `region` (or the most likely video) to show the sample line. Reply: `OverlayStyleReply`.
+ */
+export interface OverlayStyleMsg {
+  type: 'overlay-style';
+  on?: boolean;
+  /** The site's stored style, to start from. */
+  style: CaptionStyle;
+  region?: RegionFrac;
+}
+
+export function isOverlayStyleMsg(m: unknown): m is OverlayStyleMsg {
+  const o = m as { type?: unknown; on?: unknown; style?: unknown } | null;
+  return (
+    o?.type === 'overlay-style' &&
+    (o.on === undefined || typeof o.on === 'boolean') &&
+    typeof o.style === 'object' &&
+    o.style !== null
+  );
+}
+
+/** Whether the style mode is on now, or why it could not start. */
+export type OverlayStyleReply = { ok: true; on: boolean } | { ok: false; reason: 'no-video' };
+
+/**
+ * Content script -> service worker: the user changed the caption style on the page (C-11). The worker stores it for
+ * the origin of `url`; null goes back to the default. Reply: the stored `CaptionStyle`.
+ */
+export interface CaptionStylePutMsg {
+  to: 'bg';
+  type: 'caption-style-put';
+  url: string;
+  style: CaptionStyle | null;
+}
+
+export function isCaptionStylePutMsg(m: unknown): m is CaptionStylePutMsg {
+  const o = m as { to?: unknown; type?: unknown; url?: unknown; style?: unknown } | null;
+  return o?.to === 'bg' && o.type === 'caption-style-put' && typeof o.url === 'string' && typeof o.style === 'object';
+}
+
+/**
+ * Popup -> service worker: turn the caption style mode (C-11) on or off in tab `tabId` (over, with `on` absent).
+ * Injects the overlay script there (the popup's activeTab grant). Reply: `CaptionStyleModeReply`.
+ */
+export interface CaptionStyleModeMsg {
+  to: 'bg';
+  type: 'caption-style-mode';
+  tabId: number;
+  on?: boolean;
+}
+
+export function isCaptionStyleModeMsg(m: unknown): m is CaptionStyleModeMsg {
+  const o = m as { to?: unknown; type?: unknown; tabId?: unknown; on?: unknown } | null;
+  return (
+    o?.to === 'bg' &&
+    o.type === 'caption-style-mode' &&
+    typeof o.tabId === 'number' &&
+    (o.on === undefined || typeof o.on === 'boolean')
+  );
+}
+
+/** `on`/`off`: the mode is now on or off. `no-video`: no video on the page. `unavailable`: the tab could not be reached. */
+export interface CaptionStyleModeReply {
+  result: 'on' | 'off' | 'no-video' | 'unavailable';
 }
 
 /** Remove the overlay: no element or page listener is left. A later `overlay-cues` creates it again. */

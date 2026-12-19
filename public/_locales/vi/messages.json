@@ -722,5 +722,113 @@
   "dubVoiceSample": {
     "message": "Sư huynh, chúng ta phải rời khỏi đây trước khi trời tối.",
     "description": "Sample sentence read by the preview button: a typical translated drama line."
+  },
+  "commandCaptionStyle": {
+    "message": "Chỉnh vị trí và kiểu chữ của bản dịch trên trang đang mở",
+    "description": "Keyboard shortcut description in chrome://extensions/shortcuts (C-11 caption style)."
+  },
+  "captionStyleButton": {
+    "message": "Chỉnh kiểu chữ",
+    "description": "Popup button: turns on the mode where the user moves and restyles the translated caption on the video."
+  },
+  "captionStyleOn": {
+    "message": "Kéo câu mẫu trên video để đổi chỗ, kéo mép khung để đổi bề rộng. Bảng nhỏ ở góc video chỉnh phần còn lại.",
+    "description": "Popup: the caption style mode is on; how to use it."
+  },
+  "captionStyleOff": {
+    "message": "Đã tắt chế độ chỉnh kiểu chữ.",
+    "description": "Popup: the caption style mode was turned off."
+  },
+  "captionStyleNoVideo": {
+    "message": "Không thấy video nào trên trang này để chỉnh.",
+    "description": "Popup: the caption style mode could not start because the page shows no video."
+  },
+  "captionStyleUnavailable": {
+    "message": "Không chỉnh được kiểu chữ trên trang này.",
+    "description": "Popup: the page could not be reached (a page extensions cannot run on)."
+  },
+  "captionStyleShortcut": {
+    "message": "Phím tắt: $1",
+    "description": "Popup: the keyboard shortcut that turns the caption style mode on and off. $1 is the key combination."
+  },
+  "captionSample": {
+    "message": "Câu mẫu: bản dịch sẽ hiện ở đây, đúng cỡ và màu này",
+    "description": "Sample line shown on the video while the user edits the caption style."
+  },
+  "captionPanelTitle": {
+    "message": "Kiểu chữ bản dịch",
+    "description": "Heading of the small caption style panel drawn over the video."
+  },
+  "captionSize": {
+    "message": "Cỡ chữ",
+    "description": "Caption style panel: font size slider."
+  },
+  "captionFont": {
+    "message": "Phông",
+    "description": "Caption style panel: font family list (fonts already on the computer)."
+  },
+  "captionFontSystem": {
+    "message": "Phông hệ thống",
+    "description": "Caption style font: the operating system's interface font."
+  },
+  "captionFontSans": {
+    "message": "Không chân (Arial)",
+    "description": "Caption style font: a sans-serif font such as Arial."
+  },
+  "captionFontSerif": {
+    "message": "Có chân (Georgia, Times)",
+    "description": "Caption style font: a serif font such as Georgia or Times."
+  },
+  "captionFontRounded": {
+    "message": "Nét tròn",
+    "description": "Caption style font: a rounded font, where the computer has one."
+  },
+  "captionFontMono": {
+    "message": "Đều nét (Menlo, Consolas)",
+    "description": "Caption style font: a monospaced font."
+  },
+  "captionBold": {
+    "message": "Chữ đậm",
+    "description": "Caption style panel: bold checkbox."
+  },
+  "captionColor": {
+    "message": "Màu chữ",
+    "description": "Caption style panel: text colour."
+  },
+  "captionOutline": {
+    "message": "Viền chữ",
+    "description": "Caption style panel: outline colour and thickness (0 = no outline)."
+  },
+  "captionBackground": {
+    "message": "Nền",
+    "description": "Caption style panel: background colour and opacity (0 = no background)."
+  },
+  "captionAlign": {
+    "message": "Canh lề",
+    "description": "Caption style panel: text alignment list."
+  },
+  "captionAlignLeft": {
+    "message": "Trái",
+    "description": "Caption style alignment: left."
+  },
+  "captionAlignCenter": {
+    "message": "Giữa",
+    "description": "Caption style alignment: centre."
+  },
+  "captionAlignRight": {
+    "message": "Phải",
+    "description": "Caption style alignment: right."
+  },
+  "captionReset": {
+    "message": "Về mặc định",
+    "description": "Caption style panel: button that goes back to the default style and position."
+  },
+  "captionDone": {
+    "message": "Xong",
+    "description": "Caption style panel: button that leaves the caption style mode."
+  },
+  "captionHardToRead": {
+    "message": "Không có nền lẫn viền: chữ dễ bị chìm khi hình sáng hoặc rối. Nên bật lại một trong hai.",
+    "description": "Caption style panel: warning shown once when the user turns off both the background and the outline."
   }
 }

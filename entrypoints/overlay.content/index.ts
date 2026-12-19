@@ -6,9 +6,11 @@ import { t } from '../../lib/i18n';
 import { createOverlayController } from '../../lib/overlay';
 import { createEpisodeFollower } from '../../lib/overlay-follow';
 import {
+  type CaptionStylePutMsg,
   type DubOptions,
   isOverlayDubMsg,
   isOverlayMsg,
+  isOverlayStyleMsg,
   type DubDiagMsg,
   type DubVoiceToldMsg,
   type DubStatus,
@@ -48,6 +50,10 @@ const FOLLOW_MS = 500;
  * Dubbing (B-11, lib/dub-driver.ts): reads the overlay's lines aloud with the page's speechSynthesis. Turned on and off
  * by `overlay-dub` (popup toggle or the `toggle-dub` shortcut, through the service worker); `overlay-cues` carries the
  * stored choice too, so auto-show and a video change keep it. It reads whether the translation is shown or hidden.
+ *
+ * Caption style (C-11, lib/caption-layout.ts): `overlay-cues` carries the site's style. `overlay-style` (popup button or
+ * the `caption-style` shortcut, through the service worker) turns the style mode on or off; what the user changes there
+ * goes back to the service worker (`caption-style-put`), which stores it for the site.
  */
 export default defineContentScript({
   registration: 'runtime',
@@ -69,7 +75,19 @@ export default defineContentScript({
       follower.edited(edit);
       return true;
     };
-    const controller = createOverlayController(document, { onEdit, editHint: t('overlayEditHint') });
+    // Caption style (C-11): changes go to the service worker, which stores them for this site.
+    const onStyle = (style: CaptionStylePutMsg['style']) => {
+      const msg: CaptionStylePutMsg = { to: 'bg', type: 'caption-style-put', url: location.href, style };
+      void Promise.resolve(browser.runtime.sendMessage(msg)).catch((e) =>
+        console.warn('overlay: the caption style was not saved', e),
+      );
+    };
+    const controller = createOverlayController(document, {
+      onEdit,
+      editHint: t('overlayEditHint'),
+      onStyle,
+      styleText: (key) => t(key),
+    });
 
     const synth = (globalThis as { speechSynthesis?: SpeechSynthesis }).speechSynthesis;
     const activation = (navigator as { userActivation?: { isActive: boolean; hasBeenActive: boolean } }).userActivation;
@@ -145,6 +163,11 @@ export default defineContentScript({
       overlayLost: () => !!controller.overlay && !controller.overlay.video.isConnected,
     });
     const onMessage = (msg: unknown, _sender: unknown, sendResponse: (r: unknown) => void) => {
+      if (isOverlayStyleMsg(msg)) {
+        sendResponse(controller.styleMode(msg));
+        dub.sync();
+        return;
+      }
       if (isOverlayDubMsg(msg)) {
         void setDub(msg.dub).then(sendResponse);
         return true;

@@ -35,6 +35,11 @@ export default defineConfig({
         suggested_key: { default: 'Alt+Shift+D' },
         description: '__MSG_commandToggleDub__',
       },
+      // Turn the caption style mode (C-11) on or off on the active tab.
+      'caption-style': {
+        suggested_key: { default: 'Alt+Shift+C' },
+        description: '__MSG_commandCaptionStyle__',
+      },
     },
   },
 });

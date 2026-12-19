@@ -872,3 +872,28 @@ describe('popup dubbing voice (C-06)', () => {
     expect($('#dub-voice-box').hidden).toBe(true);
   });
 });
+
+describe('popup caption style button (C-11)', () => {
+  it('is hidden without the dependency', async () => {
+    const h = harness();
+    await mount(h);
+    expect($('#caption-style-box').hidden).toBe(true);
+  });
+
+  it('turns the style mode on for the active tab and says what happened', async () => {
+    const h = harness();
+    const captionStyle = vi.fn(async () => ({ result: 'on' as const }));
+    h.deps.captionStyle = captionStyle;
+    await mount(h);
+    expect($('#caption-style-box').hidden).toBe(false);
+    expect($('#caption-style-shortcut').textContent).toBe('captionStyleShortcut');
+    $<HTMLButtonElement>('#caption-style').click();
+    await flush();
+    expect(captionStyle).toHaveBeenCalledWith(TAB.id);
+    expect($('#caption-style-status').textContent).toBe('captionStyleOn');
+    captionStyle.mockResolvedValueOnce({ result: 'no-video' } as never);
+    $<HTMLButtonElement>('#caption-style').click();
+    await flush();
+    expect($('#caption-style-status').textContent).toBe('captionStyleNoVideo');
+  });
+});

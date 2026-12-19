@@ -13,11 +13,16 @@ import {
 import type { Reply, VideoTimeMsg } from '../lib/messages';
 import {
   DUB_DIAG_KEY,
+  isCaptionStyleModeMsg,
+  isCaptionStylePutMsg,
   isDubDiagMsg,
   isDubSetMsg,
   isDubVoiceToldMsg,
   isOverlayEditMsg,
   isOverlayLookupMsg,
+  type CaptionStyleModeMsg,
+  type CaptionStyleModeReply,
+  type CaptionStylePutMsg,
   type DubDiagMsg,
   type DubOptions,
   type DubSetMsg,
@@ -29,6 +34,8 @@ import {
   type OverlayEditMsg,
   type OverlayLookupMsg,
   type OverlayReply,
+  type OverlayStyleMsg,
+  type OverlayStyleReply,
 } from '../lib/overlay-protocol';
 import { pickRegion } from '../lib/region-picker';
 import { isRegionPickedMsg, shouldResetAfterRegionPick, type RegionPickedMsg } from '../lib/region-protocol';
@@ -61,6 +68,10 @@ function injectOverlay(tabId: number) {
 
 async function showOverlay(tabId: number, cues: OverlayCuesMsg): Promise<void> {
   const msg: OverlayCuesMsg = { ...cues, dub: await store.getDubOptions() };
+  // The site's caption style (C-11). The tab's URL is readable here: the click or shortcut granted activeTab.
+  const url = (await browser.tabs.get(tabId).catch(() => undefined))?.url;
+  if (url) msg.style = await store.getCaptionStyle(url).catch(() => undefined);
+  if (!msg.style) delete msg.style;
   try {
     await injectOverlay(tabId);
   } catch (e) {
@@ -96,15 +107,39 @@ async function lookupOverlay(url: string): Promise<OverlayCuesMsg | null> {
   } catch {
     return null;
   }
-  const [episode, region, settings, dub] = await Promise.all([
+  const [episode, region, settings, dub, style] = await Promise.all([
     store.getEpisode(key),
     store.getRegion(url),
     store.getSettings(),
     store.getDubOptions(),
+    store.getCaptionStyle(url),
   ]);
   if (!episode || !region || !episode.cues.some((c) => c.text)) return null;
   const { cueLeadSeconds } = settings;
-  return { type: 'overlay-cues', cues: episode.cues, region, cueLeadSeconds, episodeKey: key, dub };
+  return { type: 'overlay-cues', cues: episode.cues, region, cueLeadSeconds, episodeKey: key, dub, style };
+}
+
+/**
+ * Caption style mode (C-11), from the popup or the `caption-style` shortcut: inject the overlay script into `tabId`
+ * (granted by the click or the shortcut through activeTab) and turn the mode on, off, or over (`on` undefined).
+ */
+async function setStyleMode(tabId: number, on?: boolean): Promise<CaptionStyleModeReply> {
+  let url: string | undefined;
+  try {
+    url = (await browser.tabs.get(tabId)).url;
+    await injectOverlay(tabId);
+  } catch {
+    return { result: 'unavailable' };
+  }
+  if (!url) return { result: 'unavailable' };
+  const [style, region] = await Promise.all([store.getCaptionStyle(url), store.getRegion(url)]);
+  const msg: OverlayStyleMsg = { type: 'overlay-style', style };
+  if (on !== undefined) msg.on = on;
+  if (region) msg.region = region;
+  const reply = (await browser.tabs.sendMessage(tabId, msg).catch(() => undefined)) as OverlayStyleReply | undefined;
+  if (!reply) return { result: 'unavailable' };
+  if (!reply.ok) return { result: 'no-video' };
+  return { result: reply.on ? 'on' : 'off' };
 }
 
 /** Sends dubbing options to the overlay script in `tabId`; undefined when it is not there. */
@@ -223,6 +258,7 @@ export default defineBackground(() => {
   browser.commands.onCommand.addListener((command, tab) => {
     if (tab?.id === undefined) return;
     if (command === 'pick-region') void pickRegion(tab.id);
+    if (command === 'caption-style') void setStyleMode(tab.id).catch(() => {});
     if (command === 'toggle-dub') {
       const tabId = tab.id;
       void store
@@ -241,7 +277,9 @@ export default defineBackground(() => {
         | OverlayEditMsg
         | DubSetMsg
         | DubDiagMsg
-        | DubVoiceToldMsg,
+        | DubVoiceToldMsg
+        | CaptionStyleModeMsg
+        | CaptionStylePutMsg,
       sender,
       sendResponse,
     ) => {
@@ -286,6 +324,23 @@ export default defineBackground(() => {
         setDub(msg.tabId, patch)
           .then(sendResponse)
           .catch(() => sendResponse({ on: false, result: 'unavailable' } satisfies DubSetReply));
+        return true;
+      }
+      if (isCaptionStyleModeMsg(msg)) {
+        // From the popup only, which has no tab of its own.
+        if (sender.tab) return;
+        setStyleMode(msg.tabId, msg.on)
+          .then(sendResponse)
+          .catch(() => sendResponse({ result: 'unavailable' } satisfies CaptionStyleModeReply));
+        return true;
+      }
+      if (isCaptionStylePutMsg(msg)) {
+        // Only the overlay content script, running in a tab, sends this.
+        if (sender.tab?.id === undefined) return;
+        store
+          .putCaptionStyle(msg.url, msg.style)
+          .then(sendResponse)
+          .catch(() => sendResponse(undefined));
         return true;
       }
       if (isOverlayEditMsg(msg)) {
