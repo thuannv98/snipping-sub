@@ -18,6 +18,7 @@ import {
   type VideoTimeMsg,
 } from './messages';
 import { pagePin, pageScan, pageScanStop, type PageVideoBox } from './page-scan';
+import { dropLogoFragments } from './watermark';
 
 const OFFSCREEN_URL = 'offscreen.html';
 /** "Scan to the end": pageScan stops at the video's duration long before this many seconds. Must be JSON-safe. */
@@ -192,7 +193,7 @@ export function createScanDriver(): ScanDriver {
         throw new JobError('scan', st.error ?? 'The scan ended without a result');
       }
       return {
-        cues: captionsToCues(res.captions),
+        cues: captionsToCues(dropLogoFragments(res.captions, res.logos ?? [])),
         videoSeconds: res.videoSeconds,
         scanRate: res.measuredRate,
         holes,
@@ -200,6 +201,7 @@ export function createScanDriver(): ScanDriver {
         videoSpan:
           res.videoStart !== undefined && res.videoEnd !== undefined ? [res.videoStart, res.videoEnd] : undefined,
         frames: res.frames,
+        logos: res.logos,
       };
     } catch (e) {
       if (signal.aborted) {

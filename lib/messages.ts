@@ -83,6 +83,11 @@ export type ScanResult = {
   ocrP90: number;
   stream: string;
   ocrInput: string;
+  /**
+   * Logos the watermark filter trusted by the end of the scan (`WatermarkFilter.logos`), punctuation removed. Used to
+   * drop one-character logo fragments (C-05) and kept with a control scan to strip logos when comparing.
+   */
+  logos?: string[];
 };
 
 export type ScanState = {

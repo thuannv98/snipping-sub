@@ -64,6 +64,8 @@ export interface ScanOutcome {
   videoSpan?: [number, number];
   /** Frames sent to OCR. */
   frames?: number;
+  /** Logos learned by the scan's watermark filter, punctuation removed. */
+  logos?: string[];
 }
 
 export interface ScanHooks {
@@ -260,6 +262,7 @@ export function createJob(deps: JobDeps): Job {
       scanRate: out.scanRate,
       snapMs: ctx.control!.snapMs,
       frames: out.frames,
+      ...(out.logos?.length ? { logos: out.logos } : {}),
       cues: out.cues.map(({ text: _t, ...c }) => c),
     });
     check(r);

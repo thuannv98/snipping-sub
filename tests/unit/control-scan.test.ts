@@ -126,6 +126,24 @@ describe('controlReport', () => {
     expect(formatControlReport(late, tr).split('\n').at(-1)).toBe('controlPartial');
   });
 
+  it('strips the logos saved with the control scan from its lines before comparing (C-05)', () => {
+    const glued = [
+      { start: 1, end: 3, source: '抖音原创：云梦说今日来此' },
+      { start: 4, end: 5, source: '抖音原创：云梦说' },
+      { start: 8, end: 9, source: '好' },
+    ];
+    const ep = episode({
+      cues: [
+        { start: 1.2, end: 3, source: '今日来此' },
+        { start: 8.1, end: 9, source: '好' },
+      ],
+    });
+    const old = controlReport(control({ videoStart: 0, videoEnd: 10, cues: glued }), ep);
+    expect([old.found, old.total]).toEqual([1, 3]);
+    const r = controlReport(control({ videoStart: 0, videoEnd: 10, cues: glued, logos: ['抖音原创云梦说'] }), ep);
+    expect([r.found, r.total, r.percent]).toEqual([2, 2, 100]);
+  });
+
   it('reports 100% for a control scan with no line', () => {
     expect(controlReport(control({ cues: [] }), episode()).percent).toBe(100);
   });
