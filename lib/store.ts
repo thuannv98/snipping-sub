@@ -6,6 +6,7 @@
 //   episode:<episodeKey>   Episode
 //   region:<origin>        RegionFrac
 //   settings.v1            Settings
+//   settings.modelChosen   true when the user picked the model in settings.v1 themselves (C-07); see getSettings
 //   apiKey:<provider>      string
 //   translate.batchSize    number (advanced; absent means DEFAULT_BATCH_SIZE in lib/translate.ts)
 //   translate.cast         false when the character table (B-05) is turned off (advanced; absent means on)
@@ -36,8 +37,18 @@ export type Provider = Settings['provider'];
 /** Most episodes kept. Provisional: the owner has not settled the number. */
 export const MAX_EPISODES = 50;
 
-/** Cheapest Gemini Flash-Lite preset in lib/llm.ts. Model ids there are not yet checked against Google's docs. */
-export const DEFAULT_MODEL = 'gemini-3.1-flash-lite';
+/**
+ * Gemini Flash-Lite preset in lib/llm.ts that the M1 and M2 acceptance runs used. It has no shutdown date yet
+ * (docs/SPEC.md, B-10). Keep it the first Gemini preset in PRESETS, since picking the Gemini provider takes the first.
+ */
+export const DEFAULT_MODEL = 'gemini-3.5-flash-lite';
+
+/**
+ * Earlier values of DEFAULT_MODEL. Settings written before C-07 always stored the model, so a stored model in this
+ * list cannot be told apart from the default the user never touched: without the settings.modelChosen flag it is
+ * read as "never chose" and follows DEFAULT_MODEL. When DEFAULT_MODEL changes again, add the old value here.
+ */
+export const PAST_DEFAULT_MODELS: readonly string[] = ['gemini-3.1-flash-lite'];
 
 export const DEFAULT_SETTINGS: Readonly<Settings> = Object.freeze({
   provider: 'gemini',
@@ -53,6 +64,7 @@ export const PROVIDERS: readonly Provider[] = ['gemini', 'anthropic', 'openai-co
 const EPISODE_PREFIX = 'episode:';
 const REGION_PREFIX = 'region:';
 const SETTINGS_ITEM = 'settings.v1';
+const MODEL_CHOSEN_ITEM = 'settings.modelChosen';
 const KEY_PREFIX = 'apiKey:';
 // Kept outside Settings: lib/types.ts is the shared data contract and stays unchanged in M2.
 const BATCH_SIZE_ITEM = 'translate.batchSize';
@@ -114,9 +126,16 @@ export interface Store {
   getRegion(urlOrOrigin: string): Promise<RegionFrac | undefined>;
   putRegion(urlOrOrigin: string, region: RegionFrac): Promise<void>;
 
-  /** Stored settings over DEFAULT_SETTINGS. Unknown or invalid stored fields are ignored. */
+  /**
+   * Stored settings over DEFAULT_SETTINGS. Unknown or invalid stored fields are ignored. A Gemini model the user never
+   * picked that is a past default (PAST_DEFAULT_MODELS) reads as the current DEFAULT_MODEL.
+   */
   getSettings(): Promise<Settings>;
-  /** Merges `patch` into the current settings and returns the result. Only Settings fields are stored. */
+  /**
+   * Merges `patch` into the current settings and returns the result. Only Settings fields are stored. A patch that
+   * sets `model` without `provider` is the user picking a model, which is then kept across default changes. A patch
+   * that sets `provider` (the popup then also sets that provider's first preset) clears that choice.
+   */
   putSettings(patch: Partial<Settings>): Promise<Settings>;
 
   /** Lines per translation call chosen by the user, or undefined for the default. */
@@ -153,9 +172,19 @@ export function createStore(area: StorageArea, maxEpisodes = MAX_EPISODES): Stor
       .map(([, v]) => v as Episode);
   }
 
+  async function readSettings(): Promise<{ settings: Settings; modelChosen: boolean }> {
+    const got = await area.get([SETTINGS_ITEM, MODEL_CHOSEN_ITEM]);
+    const stored = got[SETTINGS_ITEM];
+    const modelChosen = got[MODEL_CHOSEN_ITEM] === true;
+    const settings = sanitizeSettings({ ...DEFAULT_SETTINGS, ...(isObject(stored) ? stored : {}) });
+    if (!modelChosen && settings.provider === 'gemini' && PAST_DEFAULT_MODELS.includes(settings.model)) {
+      settings.model = DEFAULT_MODEL;
+    }
+    return { settings, modelChosen };
+  }
+
   async function getSettings(): Promise<Settings> {
-    const stored = (await area.get(SETTINGS_ITEM))[SETTINGS_ITEM];
-    return sanitizeSettings({ ...DEFAULT_SETTINGS, ...(isObject(stored) ? stored : {}) });
+    return (await readSettings()).settings;
   }
 
   return {
@@ -198,8 +227,11 @@ export function createStore(area: StorageArea, maxEpisodes = MAX_EPISODES): Stor
     },
 
     async putSettings(patch) {
-      const next = sanitizeSettings({ ...(await getSettings()), ...patch });
-      await area.set({ [SETTINGS_ITEM]: next });
+      const { settings, modelChosen } = await readSettings();
+      const next = sanitizeSettings({ ...settings, ...patch });
+      const chosen = patch.provider !== undefined ? false : patch.model !== undefined ? true : modelChosen;
+      // One write, so the flag never disagrees with the model it describes.
+      await area.set({ [SETTINGS_ITEM]: next, [MODEL_CHOSEN_ITEM]: chosen });
       return next;
     },
 
