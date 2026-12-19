@@ -288,6 +288,7 @@ Xem ngày 18/12/2026. Các trang của Google không ghi ngày cập nhật. Tra
 - Mô hình mặc định `gemini-3.1-flash-lite` có ngày ngừng sớm nhất là 07/05/2027, mô hình thay thế là `gemini-3.5-flash-lite`. Bản 3.5 chưa có ngày ngừng. [Nguồn](https://aistudio.google.com/docs/deprecations)
 - Claude Haiku 5.5 ngừng không sớm hơn 07/10/2027. Claude API không có bậc miễn phí, nạp tối thiểu 5 USD. [Nguồn](https://platform.claude.com/docs/en/about-claude/pricing)
 - Bậc miễn phí của Gemini: dữ liệu gửi lên được Google dùng để cải thiện sản phẩm. Bậc trả tiền thì không. [Nguồn](https://aistudio.google.com/docs/pricing)
+- Lấy API key (dùng cho trang chào C-08): trang key là `aistudio.google.com/apikey`; AI Studio tự tạo project và key mặc định sau khi người dùng đồng ý điều khoản, trừ người đã dùng Google Cloud. Từ tháng 5/2026 key mới là loại "auth key". **Chưa xác minh** trên trang thật: các bước bấm, và key mới tạo có chạy với lệnh gọi của tool không. Xem ngày 19/12/2026. [Nguồn](https://aistudio.google.com/docs/api-key)
 
 **Hạn mức bậc miễn phí của Gemini**
 

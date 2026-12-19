@@ -43,6 +43,8 @@ M1 và M2 chỉ chạy trên Mac của tác giả. Lần thử duy nhất trên 
 ---
  
 ## C-02. Dòng chẩn đoán về luồng chụp và máy
+
+**Trạng thái (19/12/2026):** đã gộp vào `dev_m3`. Chờ tác giả kiểm trên Mac. Trường WebGPU/WASM ghi theo thứ OCR xin dùng (kèm danh sách `providers`), chưa chắc là thứ thật sự chạy.
  
 **Người làm:** Agent.
  
@@ -119,6 +121,8 @@ Trên máy Windows, sau khi tua xong tool còn mất 20 đến 30 giây đọc n
 ---
  
 ## C-05. Mảnh logo một chữ, và phép so bỏ logo
+
+**Trạng thái (19/12/2026):** đã gộp, kể cả dòng nối logo trong `entrypoints/offscreen/main.ts`. Lưu ý: câu thoại thật một chữ trùng chữ trong logo và đứng riêng từ hai lần cũng bị bỏ. Câu đối chứng chỉ có logo không còn tính vào tổng.
  
 **Người làm:** Agent.
  
@@ -134,6 +138,8 @@ Trên máy Windows, sau khi tua xong tool còn mất 20 đến 30 giây đọc n
 ---
  
 ## C-06. Chọn giọng lồng tiếng
+
+**Trạng thái (19/12/2026):** đã gộp. Chờ người kiểm như dưới. Tốc độ cũ (một con số) dùng làm tốc độ cho giọng chưa có tốc độ riêng. Giọng đã chọn bị thiếu thì khi bật lồng tiếng tool chờ tối đa 2 giây xem giọng có nạp muộn không.
  
 **Người làm:** Agent, có phần chờ người kiểm.
  
@@ -153,6 +159,8 @@ Tác giả thích giọng HoaiMy và NamMinh (giọng trực tuyến của Edge)
 ---
  
 ## C-07. Đổi mô hình mặc định
+
+**Trạng thái (19/12/2026):** tác giả đã duyệt, đã gộp. Người cố ý chọn lại 3.1 trước bản này cũng bị chuyển sang 3.5, vì kho lưu cũ không phân biệt được.
  
 **Người làm:** Agent. Chờ tác giả quyết.
  
@@ -166,6 +174,8 @@ Mặc định hiện là `gemini-3.1-flash-lite`, có ngày ngừng sớm nhất
 ---
  
 ## C-08. Màn hình chào và hướng dẫn lấy key
+
+**Trạng thái (19/12/2026):** đã gộp. Chờ tác giả đối chiếu các bước với trang AI Studio thật và thử một key mới tạo (xem mục B-10 của SPEC). Câu "thứ duy nhất rời khỏi máy" chưa nhắc lần tải mô hình OCR từ Hugging Face; chờ tác giả quyết có thêm không.
  
 **Người làm:** Agent.
  
@@ -208,6 +218,8 @@ Bước khó nhất với người không rành kỹ thuật là lấy API key.
 ---
  
 ## C-10. YouTube chuyển tập, và tiếng Anh
+
+**Trạng thái (19/12/2026):** phần chuyển tập đã gộp. Chọn báo rõ trang đã sang video khác thay vì tự quay về (quay về trên YouTube dễ hỏng). Chờ tác giả kiểm trên YouTube. Phần tiếng Anh chưa làm.
  
 **Người làm:** Agent, có phần chờ người kiểm. Không chặn H-04.
  
@@ -219,6 +231,8 @@ Bước khó nhất với người không rành kỹ thuật là lấy API key.
 ---
  
 ## C-11. Chỉnh vị trí và kiểu chữ của bản dịch
+
+**Trạng thái (19/12/2026):** đã gộp (commit kiểu trước). Phím tắt Alt+Shift+C. Vị trí lưu là điểm giữa cạnh dưới của khối chữ. "Mặc định chung" hiểu là mặc định có sẵn, chưa có mặc định do người dùng đặt. Ở toàn màn hình chữ to hơn trước (4,5% chiều cao hình, khoảng 49 px ở 1080p, trước giới hạn 32 px).
  
 **Người làm:** Agent, có phần chờ người kiểm.
  

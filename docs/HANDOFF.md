@@ -10,7 +10,9 @@ Extension Chrome (Manifest V3, WXT, TypeScript) dịch phụ đề in cứng tr�
 
 Mã M1 (phiên bản 0.4.0) nằm trên nhánh `dev_m1`. M1 đã nghiệm thu ngày 18/12/2026: tác giả xem trọn ba tập của ba phim trên Douyin ở 8x, kết quả ở mục "Kết quả đo đến nay" của `docs/SPEC.md`. Các lỗi gặp trước nghiệm thu và những việc còn theo dõi ở cuối bảng.
 
-Mã M2 nằm trên nhánh `dev_m2`, chia việc theo `docs/ISSUES-M2.md`. Các việc B-01 đến B-08, B-10 và B-11 đã có mã và test trên trang giả lập. **M2 đã chốt ngày 19/12/2026**: tác giả kiểm trên Douyin và nghiệm thu (kết quả ở mục "Kiểm tra của người cho M2" của `docs/SPEC.md`). Bảng nhân vật (B-05) mặc định tắt. Phần tiếng Anh của B-09 chuyển sang M3. Việc để sau nằm trong mục TODO cuối `docs/ISSUES-M2.md`. Mã, chú thích và commit viết bằng tiếng Anh; chữ hiện cho người dùng là tiếng Việt, nằm trong `public/_locales/vi/messages.json`.
+Mã M2 nằm trên nhánh `dev_m2`, chia việc theo `docs/ISSUES-M2.md`. Các việc B-01 đến B-08, B-10 và B-11 đã có mã và test trên trang giả lập. **M2 đã chốt ngày 19/12/2026**: tác giả kiểm trên Douyin và nghiệm thu (kết quả ở mục "Kiểm tra của người cho M2" của `docs/SPEC.md`). Bảng nhân vật (B-05) mặc định tắt. Phần tiếng Anh của B-09 chuyển sang M3. Việc để sau nằm trong mục TODO cuối `docs/ISSUES-M2.md`.
+
+Mã M3 nằm trên nhánh `dev_m3`, chia việc theo `docs/ISSUES-M3.md`. Ngày 19/12/2026 đã gộp C-02, C-05, C-06, C-07, C-08, C-10 (phần chuyển tập) và C-11, có test trên trang giả lập, **chờ người kiểm** trên Douyin, YouTube và Windows. C-03, C-04 chờ số liệu của C-01; C-09 chờ C-03, C-04. Mã, chú thích và commit viết bằng tiếng Anh; chữ hiện cho người dùng là tiếng Việt, nằm trong `public/_locales/vi/messages.json`.
 
 | Phần | Tệp | Trạng thái |
 | --- | --- | --- |
@@ -27,6 +29,10 @@ Mã M2 nằm trên nhánh `dev_m2`, chia việc theo `docs/ISSUES-M2.md`. Các v
 | Lưu kết quả theo video, cài đặt, key | `lib/store.ts` | Có test |
 | Chọn vùng phụ đề trên trang | `entrypoints/region.content/`, `lib/region-picker.ts` | Chạy được trên Douyin |
 | Lớp phủ bản dịch | `entrypoints/overlay.content/`, `lib/overlay.ts`, `lib/overlay-follow.ts`, `lib/overlay-host.ts` | Đúng nhịp trên Douyin, theo URL khi trang đổi video không tải lại. Toàn màn hình (B-08) mới có e2e trên trang giả lập |
+| Dòng chẩn đoán về luồng chụp và máy, ảnh vùng cắt | `lib/scan-diag.ts` | C-02. Ảnh OCR đọc gần nhất lưu trong `chrome.storage.session` (khoá `scanCrop`), xoá khi bắt đầu lượt quét mới |
+| Chọn giọng lồng tiếng, tốc độ theo giọng | `lib/dub-voice.ts` | C-06. Mặc định: giọng có "Natural" hoặc "Online" trong tên, không thì giọng tiếng Việt đầu tiên |
+| Trang chào, hướng dẫn lấy key | `entrypoints/welcome/`, `lib/welcome.ts` | C-08. Mở một lần khi cài (cờ `welcome.shown`), mở lại từ Cài đặt |
+| Vị trí và kiểu chữ của bản dịch | `lib/caption-layout.ts`, `lib/overlay.ts` | C-11. Lưu theo origin (`captionStyle:<origin>`). Chế độ chỉnh kiểu bật từ popup hoặc Alt+Shift+C |
 | Popup và cài đặt | `entrypoints/popup/` | Có Hiện bản dịch, Dịch tiếp, Dịch lại, Quét lại |
 | Trang thử dịch | `entrypoints/bench/` | Công cụ dev, giữ tiếng Việt |
 | Chế độ thời gian thực, Translator API của Chrome, popup đo đạc | | Đã gỡ |
@@ -86,8 +92,8 @@ Sandbox thường không có: quyền chụp tab thật, WebGPU, mạng tới Hu
 3. **Không tải mã từ ngoài.** Manifest V3 cấm, và CSP hiện tại chỉ cho `'self'` và `'wasm-unsafe-eval'`.
 4. **Thứ duy nhất rời khỏi máy** là chữ phụ đề gửi tới nhà cung cấp dịch. Không gửi hình, không gửi địa chỉ trang.
 5. **Không xin thêm quyền** nếu việc đang làm không cần. Mỗi quyền mới phải nêu lý do trong PR.
-6. **Giữ dòng chẩn đoán của lượt quét** (lý do dừng, tốc độ thật, số lần chờ tải, đoạn mất hình). Đó là cách duy nhất biết Douyin đổi trình phát.
-7. **Trả video về như cũ** sau khi quét hoặc khi dừng: vị trí, tốc độ, tiếng, và gỡ khoá tốc độ.
+6. **Giữ dòng chẩn đoán của lượt quét** (lý do dừng, tốc độ thật, số lần chờ tải, đoạn mất hình; từ C-02 thêm kích thước luồng chụp, khung nhìn, DPR, vùng cắt theo điểm ảnh luồng, ảnh vào OCR, thời gian OCR p50 và p90, WebGPU hay WASM, hàng đợi OCR dài nhất, hệ điều hành và trình duyệt). Đó là cách duy nhất biết Douyin đổi trình phát.
+7. **Trả video về như cũ** sau khi quét hoặc khi dừng: vị trí, tốc độ, tiếng, và gỡ khoá tốc độ. Nếu trang đã tự chuyển sang video khác trong lúc quét (C-10) thì trả tốc độ, tiếng và gỡ khoá, nhưng không tua video mới về vị trí cũ.
 
 ## Bẫy đã gặp
 
@@ -100,11 +106,12 @@ Sandbox thường không có: quyền chụp tab thật, WebGPU, mạng tới Hu
 - Tua nhanh hơn tốc độ tải làm trình phát khựng và mất hình cả khối. Tool đã tự hạ tốc theo vùng đệm.
 - Luồng chụp tab mặc định có thể là 4K. Phải giới hạn 1080p và thu ảnh OCR về tối đa 1280 điểm ảnh chiều ngang.
 - Không chờ hình đứng yên khi quét: chụp mọi khung có thay đổi so với khung trước (từ B-02: một cụm ô đổi rõ, xem `lib/snap-trigger.ts`), để bỏ phiếu giữa các lần đọc lo phần còn lại.
-- `lib/llm.ts`: tên mô hình và giá trong `PRESETS` đã đối chiếu trang chính thức ngày 18/12/2026 (B-10, mục cuối của SPEC). Mô hình mặc định `gemini-3.1-flash-lite` có thể bị ngừng sớm nhất ngày 7/5/2027; chưa quyết đổi.
+- `lib/llm.ts`: tên mô hình và giá trong `PRESETS` đã đối chiếu trang chính thức ngày 18/12/2026 (B-10, mục cuối của SPEC). Từ C-07 mặc định là `gemini-3.5-flash-lite`. Người chưa tự chọn mô hình được chuyển theo; cờ `settings.modelChosen` ghi việc tự chọn. Lần sau đổi mặc định thì thêm giá trị cũ vào `PAST_DEFAULT_MODELS` trong `lib/store.ts`.
+- YouTube tự phát nạp video kế vào cùng thẻ `<video>` và đổi URL mà không tải lại trang. Lượt quét nhận ra khi cả nguồn video lẫn địa chỉ trang đổi (C-10), kết thúc ở cuối tập, lưu theo khoá lúc bắt đầu và báo trong popup rằng trang đã sang video khác.
 
 ## Hợp đồng dữ liệu dùng chung
 
-Các việc ở M1 chạy song song được là nhờ cùng bám một bộ kiểu. Việc A-01 tạo `lib/types.ts` đúng như dưới đây. Muốn đổi thì đổi trong một PR riêng và báo các việc đang mở.
+Các việc ở M1 chạy song song được là nhờ cùng bám một bộ kiểu. Việc A-01 tạo `lib/types.ts` đúng như dưới đây. Muốn đổi thì đổi trong một PR riêng và báo các việc đang mở. Khối dưới đây là bản gốc của A-01; các kiểu thêm về sau (`Cue.edited`, `Episode.cast` ở M2, `CaptionStyle` và `CaptionFont` ở C-11) xem thẳng trong `lib/types.ts`.
 
 ```ts
 /** Một câu phụ đề. Thời gian tính bằng giây theo đồng hồ của video (currentTime). */
