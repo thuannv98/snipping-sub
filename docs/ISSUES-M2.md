@@ -228,6 +228,8 @@ Những điểm đã biết là khác Douyin:
 
 **Bước đầu tiên (Người):** chạy bản hiện tại trên hai video YouTube có phụ đề tiếng Trung in cứng, chép dòng chẩn đoán. Kết quả quyết định việc cần cắt.
 
+**Quyết định ngày 19/12/2026:** tác giả đã chạy YouTube có phụ đề tiếng Trung trên Mac và Chrome, kết quả ổn. Phần YouTube coi như đạt cho M2. Lỗi trên Windows là do khung nhìn lệch tỉ lệ với khung hình chụp, xem mục lượt sửa Windows trong TODO. **Phần tiếng Anh chuyển sang M3.** Bản hiện tại bỏ mọi dòng OCR không có chữ Hán (`entrypoints/offscreen/main.ts`), và câu lệnh dịch chỉ viết cho tiếng Trung.
+
 ---
 
 ## B-10. Đối chiếu với trang chính thức
@@ -301,3 +303,10 @@ Xem năm tập trên Douyin, trong đó một tập trên 15 phút, có tải l�
 ## TODO, chưa xếp lịch
 
 - **Đổi mô hình mặc định.** `gemini-3.1-flash-lite` (mặc định trong `lib/store.ts`) có thể bị ngừng sớm nhất ngày 7/5/2027; Google nêu `gemini-3.5-flash-lite` là bản thay thế (xem mục B-10 của `docs/SPEC.md`). Tác giả hoãn quyết định ngày 18/12/2026.
+- **Lượt sửa hoàn chỉnh cho Windows và Edge (làm sau khi chốt M2).** Lần thử đầu trên Windows 11, màn 1920x1080 ở tỉ lệ 150%, ngày 19/12/2026, gặp nhiều lỗi. Hai bản sửa tạm dưới đây đã được revert ngày 19/12/2026 (`4c9080a`, `272190c`) theo quyết định của tác giả. Chúng chỉ còn là ghi chú để kiểm tra lại:
+  - `642c787`: tab capture trả khung 1920x1080 có viền đen cho khung nhìn 1272x554, vùng cắt lệch xuống dưới phụ đề. Trước khi sửa OCR đọc được 1–2 câu, sau khi sửa đọc được 79–84 câu. Chưa rõ vì sao Chrome thêm viền trên Windows mà không thêm trên Mac. Hướng sửa gốc có thể là xin luồng đúng tỉ lệ khung nhìn ngay từ đầu, thay vì dò viền đen.
+  - `d5e97d2`: dòng chẩn đoán có thêm kích thước luồng chụp, kích thước ảnh đưa vào OCR và thời gian OCR. Dub ưu tiên giọng "Natural" (HoaiMy và NamMinh Online trên Edge). Sau khi revert, Edge trên Windows lại chọn Microsoft An.
+  - Các lỗi tác giả gặp trên Edge chưa được ghi lại cụ thể. Cần chạy lại, ghi từng lỗi kèm dòng chẩn đoán, và tìm nguyên nhân gốc trước khi sửa.
+  - YouTube tự chuyển sang tập kế tiếp khi đang quét: quét dừng đúng lúc, nhưng kết quả gắn với tập cũ và không báo sẵn sàng. Xếp chung với B-09.
+- **Giọng dub mức giữa.** Tác giả thích giọng HoaiMy và NamMinh Online của Edge hơn Linh và Microsoft An, và chọn dùng vì miễn phí. Chrome không có các giọng này. Nếu cần chúng trên Chrome thì phương án là Azure AI Speech (miễn phí 0,5 triệu ký tự mỗi tháng, có thẻ đặt thời lượng câu). Gemini TTS để làm mức diễn cảm tuỳ chọn, vì gói miễn phí chỉ có khoảng 10 lượt mỗi ngày.
+- **Tiến độ đứng ở khoảng 94% khi chờ OCR đọc nốt hàng đợi.** Có cả trên Mac nhưng ngắn, nên khó thấy. Trên Windows mất 20–30 giây. Thanh tiến độ nên tính cả phần chờ này, hoặc ghi rõ là đang đọc nốt.
