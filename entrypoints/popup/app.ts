@@ -24,6 +24,7 @@ import { t, type MessageKey } from '../../lib/i18n';
 import type { JobRequest, StartMode } from '../../lib/job-protocol';
 import { keyTestMessageKey, type KeyTestOutcome } from '../../lib/key-test';
 import { PRESETS } from '../../lib/llm';
+import type { CropImage } from '../../lib/scan-diag';
 import type { Reply } from '../../lib/messages';
 import type { DubOptions, DubSetReply } from '../../lib/overlay-protocol';
 import {
@@ -66,6 +67,11 @@ export interface PopupDeps {
   autoshow: Pick<Autoshow, 'list' | 'grant' | 'revoke'>;
   /** Control scans (B-01). Without it the Diagnostics section has no control scan tools. */
   controlScans?: ControlStore;
+  /**
+   * The image OCR read last in the latest scan (C-02): `read` it, `save` it to a local file. Without it the
+   * Diagnostics section has no "save the crop" button. The image never leaves the machine.
+   */
+  cropImage?: { read(): Promise<CropImage | undefined>; save(image: CropImage): void };
 }
 
 const PROVIDER_LABELS: Record<Provider, MessageKey> = {
@@ -217,6 +223,8 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
   const diagText = el('pre', { id: 'diag-text' });
   const diagCopyBtn = el('button', { id: 'diag-copy' }, t('diagCopy'));
   const benchBtn = el('button', { id: 'open-bench' }, t('diagOpenBench'));
+  const cropSaveBtn = el('button', { id: 'diag-save-crop' }, t('diagSaveCrop'));
+  cropSaveBtn.hidden = !deps.cropImage;
   const diagStatus = el('p', { id: 'diag-status', class: 'status' });
   // Control scan (B-01): a 1x scan with fixed snaps, saved apart, to count the lines a normal scan misses.
   const controlStatus = el('p', { id: 'control-status', class: 'status' });
@@ -249,7 +257,7 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
     { id: 'diag' },
     el('summary', {}, t('diagTitle')),
     diagText,
-    el('div', { class: 'row' }, diagCopyBtn, benchBtn),
+    el('div', { class: 'row' }, diagCopyBtn, benchBtn, cropSaveBtn),
     diagStatus,
     controlBox,
   );
@@ -638,6 +646,13 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
     diagStatus.textContent = t('diagCopied');
   });
   benchBtn.addEventListener('click', () => deps.openBench());
+
+  cropSaveBtn.addEventListener('click', async () => {
+    const image = await deps.cropImage?.read().catch(() => undefined);
+    if (!image) return void (diagStatus.textContent = t('diagCropNone'));
+    deps.cropImage!.save(image);
+    diagStatus.textContent = t('diagCropSaved', `${image.width}x${image.height}`);
+  });
 
   async function renderControl(): Promise<void> {
     const scan = tabKey ? await deps.controlScans?.get(tabKey).catch(() => undefined) : undefined;
