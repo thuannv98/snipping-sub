@@ -48,7 +48,7 @@ import {
   type Rect,
   type Size,
 } from '../../lib/scan-diag';
-import { THUMB_H, THUMB_W, backlogSeconds, snapDecision, toGray } from '../../lib/snap-trigger';
+import { THUMB_H, THUMB_W, backlogSeconds, medianOcrMs, snapDecision, toGray } from '../../lib/snap-trigger';
 import { pushBounded } from '../../lib/scan-pace';
 import { checkOffscreenSender } from '../../lib/sender-policy';
 import { WatermarkFilter } from '../../lib/watermark';
@@ -562,12 +562,18 @@ const scan = {
   captions: [] as ScanCaption[],
   lastSnapGray: null as Uint8Array | null,
   lastSnapVt: null as number | null,
+  /** Wall clock (performance.now) at the last snap, to space change snaps when the queue is long. */
+  lastSnapWall: null as number | null,
   /** Snaps by reason (B-02): the region changed, or the minimum cadence fired with no change. */
   snapsByChange: 0,
   snapsByCadence: 0,
   /** Cadence snaps dropped because the OCR queue was long (counted once per stretch of dropped ticks). */
   cadenceSkipped: 0,
   cadenceSkipping: false,
+  /** Change snaps put off because the OCR queue was long: ticks in all, and stretches of them. */
+  changeThrottledTicks: 0,
+  changeThrottled: 0,
+  changeThrottling: false,
   /** OCR queue length when playback ended, and its estimated wall seconds of work. */
   queueAtEnd: 0,
   backlogAtEnd: 0,
@@ -629,6 +635,9 @@ function scanTick(): void {
       vt,
       lastVt: scan.lastSnapVt,
       backlog: backlogSeconds(scan.queue.length, scan.ocrMs.slice(-RECENT_OCR)),
+      wallMs: performance.now(),
+      lastWallMs: scan.lastSnapWall,
+      ocrMs: medianOcrMs(scan.ocrMs.slice(-RECENT_OCR)),
     });
     snap = d.snap;
     cadence = d.reason === 'cadence';
@@ -636,6 +645,11 @@ function scanTick(): void {
     else if (d.reason === 'cadence') scan.snapsByCadence++;
     if (d.reason === 'cadence-skipped' && !scan.cadenceSkipping) scan.cadenceSkipped++;
     scan.cadenceSkipping = d.reason === 'cadence-skipped';
+    if (d.reason === 'change-throttled') {
+      scan.changeThrottledTicks++;
+      if (!scan.changeThrottling) scan.changeThrottled++;
+    }
+    scan.changeThrottling = d.reason === 'change-throttled';
   }
   if (snap) {
     const copy = new OffscreenCanvas(crop.width, crop.height);
@@ -648,6 +662,7 @@ function scanTick(): void {
     scan.frames++;
     scan.lastSnapGray = g;
     scan.lastSnapVt = vt;
+    scan.lastSnapWall = performance.now();
   }
 }
 
@@ -806,6 +821,8 @@ async function scanOcrLoop(gen: number): Promise<void> {
     snapsByChange: scan.snapsByChange,
     snapsByCadence: scan.snapsByCadence,
     cadenceSkipped: scan.cadenceSkipped,
+    changeThrottled: scan.changeThrottled,
+    changeThrottledTicks: scan.changeThrottledTicks,
     queueAtEnd: scan.queueAtEnd,
     backlogAtEnd: Math.round(scan.backlogAtEnd * 10) / 10,
     droppedByBand: scan.droppedByBand,
@@ -860,10 +877,14 @@ async function scanStart(streamId: string, s: Settings): Promise<Reply> {
     captions: [],
     lastSnapGray: null,
     lastSnapVt: null,
+    lastSnapWall: null,
     snapsByChange: 0,
     snapsByCadence: 0,
     cadenceSkipped: 0,
     cadenceSkipping: false,
+    changeThrottledTicks: 0,
+    changeThrottled: 0,
+    changeThrottling: false,
     queueAtEnd: 0,
     backlogAtEnd: 0,
     pendingTicks: 0,

@@ -147,7 +147,7 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
 /** Snap breakdown and OCR backlog (B-02) for the diagnostic line. */
 function snapNote(res: ScanResult): string {
   const perSecond = res.videoSeconds > 0 ? (res.frames / res.videoSeconds).toFixed(1) : '0';
-  return `Snaps: ${perSecond} per video second, ${res.snapsByChange} on change, ${res.snapsByCadence} on cadence, ${res.cadenceSkipped} cadence stretches skipped for a long OCR queue; OCR queue at end of playback ${res.queueAtEnd} frames (about ${res.backlogAtEnd} s).`;
+  return `Snaps: ${perSecond} per video second, ${res.snapsByChange} on change, ${res.snapsByCadence} on cadence, ${res.cadenceSkipped} cadence stretches skipped for a long OCR queue, ${res.changeThrottled ?? 0} change stretches put off for a long OCR queue (${res.changeThrottledTicks ?? 0} ticks); OCR queue at end of playback ${res.queueAtEnd} frames (about ${res.backlogAtEnd} s).`;
 }
 
 /**

@@ -134,6 +134,12 @@ export type ScanResult = {
   snapsByCadence: number;
   /** Stretches of cadence snaps dropped because the OCR queue was long. */
   cadenceSkipped: number;
+  /**
+   * Change snaps put off because the OCR queue was past CHANGE_BACKLOG_LIMIT_SECONDS (lib/snap-trigger.ts): stretches
+   * of them, and ticks in all. Optional: absent from results of builds before the throttle.
+   */
+  changeThrottled?: number;
+  changeThrottledTicks?: number;
   /** OCR queue when playback ended: frames waiting, and the estimated wall seconds to read them. */
   queueAtEnd: number;
   backlogAtEnd: number;

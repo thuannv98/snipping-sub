@@ -10,7 +10,17 @@
 //
 // On top of that, a minimum cadence: if MAX_SNAP_GAP_SECONDS of video pass without a snap, snap anyway. That catches a
 // line first snapped mid-fade, whose full frame differs too little from the faded one. A cadence snap is dropped when
-// the OCR queue is already long (CADENCE_BACKLOG_LIMIT_SECONDS); a snap triggered by change never is.
+// the OCR queue is already long (CADENCE_BACKLOG_LIMIT_SECONDS).
+//
+// A snap triggered by change is never dropped, but it can be put off. The pace (lib/scan-pace.ts) slows playback to
+// keep the queue short, and it stops at 1x. When the region changes faster than OCR reads even at 1x (motion behind the
+// subtitles, a jittery stream: a Windows WebGPU run snapped 10.6 frames per video second at 101 ms each and ended with
+// 1357 frames still queued), the queue grew without bound. So once the queue holds CHANGE_BACKLOG_LIMIT_SECONDS of
+// work, a change snap waits until CHANGE_THROTTLE_MARGIN times the recent OCR time has passed on the wall clock since
+// the last snap. The last snapped thumbnail is kept, so the change still counts and is snapped as soon as the wait is
+// over: a line is read late, not lost, unless it lasts less than about one OCR read.
+
+import { QUEUE_LIMIT_SECONDS } from './scan-pace';
 
 /**
  * Thumbnail size. 64x16 put a character of a 1280-wide crop into about one pixel column and smeared it into its
@@ -36,6 +46,13 @@ export const MAX_SNAP_GAP_SECONDS = 0.5;
  * 2-second budget for the queue at the end of an 8x scan, so cadence snaps alone can never push it past.
  */
 export const CADENCE_BACKLOG_LIMIT_SECONDS = 1;
+/**
+ * From this much OCR work queued (estimated wall seconds), change snaps are spaced by the OCR time. The pace's own
+ * limit: below it the pace alone keeps the queue short.
+ */
+export const CHANGE_BACKLOG_LIMIT_SECONDS = QUEUE_LIMIT_SECONDS;
+/** Spacing of change snaps past that backlog, in recent OCR times: above 1 so the queue drains instead of holding. */
+export const CHANGE_THROTTLE_MARGIN = 1.25;
 /** OCR time per frame assumed before any frame has been read (ms). M1 measured 28 to 39 ms on a 540x135 crop. */
 export const DEFAULT_OCR_MS = 40;
 
@@ -123,12 +140,14 @@ export function regionChanged(a: Uint8Array, b: Uint8Array, w: number, h: number
 /** Estimated wall seconds of OCR work waiting in the queue: frames queued times the median of recent OCR times. */
 export function backlogSeconds(queued: number, recentOcrMs: readonly number[]): number {
   if (!queued) return 0;
-  let ms = DEFAULT_OCR_MS;
-  if (recentOcrMs.length) {
-    const s = [...recentOcrMs].sort((x, y) => x - y);
-    ms = s[Math.floor(s.length / 2)]!;
-  }
-  return (queued * ms) / 1000;
+  return (queued * medianOcrMs(recentOcrMs)) / 1000;
+}
+
+/** Median of recent OCR times (ms), DEFAULT_OCR_MS before any frame was read. */
+export function medianOcrMs(recentOcrMs: readonly number[]): number {
+  if (!recentOcrMs.length) return DEFAULT_OCR_MS;
+  const s = [...recentOcrMs].sort((x, y) => x - y);
+  return s[Math.floor(s.length / 2)]!;
 }
 
 export interface SnapInput {
@@ -143,24 +162,37 @@ export interface SnapInput {
   lastVt: number | null;
   /** Estimated OCR backlog (wall seconds), see `backlogSeconds`. */
   backlog: number;
+  /** Wall clock now and at the last snap (ms), and the recent OCR time per frame (ms), to space change snaps. */
+  wallMs?: number;
+  lastWallMs?: number | null;
+  ocrMs?: number;
 }
 
 /**
  * Why a tick snaps or not. `first`: nothing snapped yet. `change`: the region changed. `cadence`: no change but the
  * gap since the last snap reached MAX_SNAP_GAP_SECONDS. `cadence-skipped`: a cadence snap dropped because the OCR
- * queue is long. `none`: no snap.
+ * queue is long. `change-throttled`: the region changed, but the queue is past CHANGE_BACKLOG_LIMIT_SECONDS and the
+ * last snap is less than CHANGE_THROTTLE_MARGIN OCR times ago. `none`: no snap.
  */
-export type SnapReason = 'first' | 'change' | 'cadence' | 'cadence-skipped' | 'none';
+export type SnapReason = 'first' | 'change' | 'change-throttled' | 'cadence' | 'cadence-skipped' | 'none';
 
 export interface SnapOptions extends ChangeOptions {
   maxGapSeconds?: number;
   backlogLimitSeconds?: number;
+  changeBacklogLimitSeconds?: number;
 }
 
 export function snapDecision(input: SnapInput, opts: SnapOptions = {}): { snap: boolean; reason: SnapReason } {
-  const { gray, lastGray, w, h, vt, lastVt, backlog } = input;
+  const { gray, lastGray, w, h, vt, lastVt, backlog, wallMs, lastWallMs, ocrMs } = input;
   if (!lastGray || lastVt === null) return { snap: true, reason: 'first' };
-  if (regionChanged(gray, lastGray, w, h, opts)) return { snap: true, reason: 'change' };
+  if (regionChanged(gray, lastGray, w, h, opts)) {
+    const throttle =
+      backlog > (opts.changeBacklogLimitSeconds ?? CHANGE_BACKLOG_LIMIT_SECONDS) &&
+      wallMs !== undefined &&
+      lastWallMs != null &&
+      wallMs - lastWallMs < (ocrMs ?? DEFAULT_OCR_MS) * CHANGE_THROTTLE_MARGIN;
+    return throttle ? { snap: false, reason: 'change-throttled' } : { snap: true, reason: 'change' };
+  }
   // The clock going backwards (a seek) counts as a gap too.
   const gap = vt - lastVt;
   if (gap >= (opts.maxGapSeconds ?? MAX_SNAP_GAP_SECONDS) || gap < 0) {
