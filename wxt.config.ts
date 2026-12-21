@@ -34,6 +34,8 @@ export default defineConfig({
       'https://generativelanguage.googleapis.com/*',
       'https://api.anthropic.com/*',
       'https://api.openai.com/*',
+      // EXPERIMENT: Speechify voices for dubbing (lib/speechify.ts).
+      'https://api.speechify.ai/*',
     ],
     // Never granted at install. Asked for one origin at a time: a custom OpenAI-compatible base URL (popup settings,
     // bench page), and a site where the user turns on auto-show (lib/autoshow.ts).

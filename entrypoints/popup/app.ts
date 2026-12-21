@@ -153,6 +153,8 @@ export interface PopupDeps {
   cropImage?: { read(): Promise<CropImage | undefined>; save(image: CropImage): void };
   /** The popup's own speechSynthesis (C-06): the voice list and the preview. Without it no voice list is shown. */
   speech?: PopupSpeech;
+  /** EXPERIMENT (lib/speechify.ts): the user's Speechify key. Without it there is no key field. */
+  speechifyKey?: { get(): Promise<string>; set(key: string): Promise<void> };
   /**
    * Hands an exported subtitle file to the user. Default: a Blob URL clicked as a download link in the popup, which
    * needs no `downloads` permission and sends nothing anywhere.
@@ -187,8 +189,11 @@ export interface PopupSpeech {
   getVoices(): DubVoice[];
   /** Calls `cb` on every `voiceschanged` (the list loaded, or Edge added its online voices). */
   onVoicesChanged(cb: () => void): void;
-  /** Reads `text` with `voice` (the browser's default when undefined) at `rate`, stopping anything read before. */
-  speak(text: string, voice: DubVoice | undefined, rate: number): void;
+  /**
+   * Reads `text` with `voice` (the browser's default when undefined) at `rate`, stopping anything read before. May
+   * return a promise that rejects with the reason the line could not be read (EXPERIMENT: Speechify voices).
+   */
+  speak(text: string, voice: DubVoice | undefined, rate: number): void | Promise<void>;
 }
 
 /** Downloads `blob` as `name` through a temporary link: no permission needed, nothing leaves the machine. */
@@ -523,6 +528,31 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
     dubVoiceStatus,
     el('p', { class: 'status' }, t('settingsDubVoiceHint')),
   );
+  // EXPERIMENT: Speechify key for the "Speechify ..." voices (lib/speechify.ts).
+  const speechifyKeyInput = el('input', {
+    id: 'speechify-key',
+    type: 'password',
+    autocomplete: 'off',
+    placeholder: 'sk_...',
+  });
+  const speechifyKeySave = el('button', { id: 'speechify-key-save' }, t('settingsSpeechifyKeySave'));
+  const speechifyKeyStatus = el('p', { id: 'speechify-key-status', class: 'status', 'aria-live': 'polite' });
+  if (deps.speechifyKey) {
+    dubVoiceBox.append(
+      el('label', {}, t('settingsSpeechifyKey'), el('div', { class: 'row' }, speechifyKeyInput, speechifyKeySave)),
+      speechifyKeyStatus,
+      el('p', { class: 'status' }, t('settingsSpeechifyPrivacy')),
+    );
+    void deps.speechifyKey.get().then((k) => {
+      speechifyKeyStatus.textContent = t(k ? 'settingsSpeechifyKeySet' : 'settingsSpeechifyKeyNone');
+    });
+    speechifyKeySave.addEventListener('click', async () => {
+      await deps.speechifyKey!.set(speechifyKeyInput.value.trim());
+      speechifyKeyInput.value = '';
+      const k = await deps.speechifyKey!.get();
+      speechifyKeyStatus.textContent = t(k ? 'settingsSpeechifyKeySet' : 'settingsSpeechifyKeyNone');
+    });
+  }
   dubVoiceBox.hidden = !deps.speech;
   const repickBtn = el('button', { id: 'repick' }, t('actionRepickRegion'));
   const shortcutHint = el('p', { id: 'shortcut', class: 'status' });
@@ -1324,7 +1354,10 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
   dubVoiceTestBtn.addEventListener('click', () => {
     const v = voiceInUse().voice;
     if (!deps.speech || !v || !dubOpts) return;
-    deps.speech.speak(t('dubVoiceSample'), v, rateFor(dubOpts, v.name));
+    dubVoiceStatus.textContent = '';
+    void Promise.resolve(deps.speech.speak(t('dubVoiceSample'), v, rateFor(dubOpts, v.name))).catch((e: Error) => {
+      dubVoiceStatus.textContent = t('speechifyError', e.message);
+    });
   });
 
   deps.speech?.onVoicesChanged(() => renderVoices());

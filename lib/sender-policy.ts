@@ -88,6 +88,8 @@ export const BG_POLICY = {
   'overlay-diag': { from: 'own-tab' },
   'dub-diag': { from: 'own-tab' },
   'dub-voice-told': { from: 'own-tab' },
+  // EXPERIMENT: one line of Speechify audio for the overlay's dub (lib/speechify.ts).
+  'speechify-tts': { from: 'own-tab' },
   // Region picker content script (no `to` field).
   'region-picked': { from: 'own-tab' },
   // The worker takes the page from the sender, never from the message.

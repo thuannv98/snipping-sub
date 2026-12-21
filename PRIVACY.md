@@ -15,6 +15,10 @@ tool gửi đi hoặc tải về qua mạng.
   chân màn hình, đúng vùng phụ đề bạn đã chọn, ghép nhiều khung vào một ảnh; phía sau chữ có thể thấy một phần cảnh phim.
   Tool không gửi âm thanh, không gửi cả khung hình và không gửi địa chỉ trang. Một tập 10 phút gửi khoảng 900 dải như
   vậy, trong vài chục lượt gọi. Lúc bật, tool gửi thêm một ảnh mẫu do tool tự vẽ để kiểm tra model đọc được ảnh.
+- **Câu đã dịch, khi bạn chọn một giọng "Speechify ..." để lồng tiếng** (cần bạn tự lưu key Speechify trong Cài đặt;
+  không có key thì không gửi gì). Tool gửi từng câu đã dịch sắp đọc tới Speechify (`api.speechify.ai`) bằng key của
+  bạn, nhận về tệp âm thanh rồi phát. Chỉ có câu dịch, không có địa chỉ trang hay hình ảnh. Điều khoản và cách Speechify
+  dùng dữ liệu là của Speechify.
 - **Câu đã dịch, khi bạn bật lồng tiếng và giọng đọc là giọng trực tuyến.** Tool đọc bằng giọng có sẵn của trình
   duyệt. Một số giọng chạy qua mạng, ví dụ các giọng có chữ "Online" hoặc "Natural" trên Edge (của Microsoft) hay giọng
   "Google" trên Chrome: với những giọng này, trình duyệt gửi câu cần đọc tới máy chủ của Microsoft hoặc Google. **Giọng
@@ -33,7 +37,8 @@ tool gửi đi hoặc tải về qua mạng.
 
 ## API key
 
-- Key chỉ được lưu trên máy này, trong trình duyệt (`chrome.storage.local`). Tool không đồng bộ key sang máy khác, không
+- Key (của nhà cung cấp dịch, và key Speechify nếu bạn lưu) chỉ được lưu trên máy này, trong trình duyệt
+  (`chrome.storage.local`). Tool không đồng bộ key sang máy khác, không
   ghi key vào nhật ký, và chỉ dùng nó khi gọi nhà cung cấp mà key đó thuộc về.
 
 ## Điều khoản của nhà cung cấp

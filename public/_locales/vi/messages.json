@@ -971,6 +971,10 @@
     "message": "Nếu bạn bật lồng tiếng và giọng đọc là giọng trực tuyến (ví dụ giọng có chữ \"Online\" hoặc \"Natural\" trên Edge, giọng \"Google\" trên Chrome), trình duyệt gửi câu đã dịch tới Microsoft hoặc Google để đọc. Giọng mặc định có thể là giọng trực tuyến. Muốn câu không rời máy, chọn một giọng ghi \"trên máy\" trong mục lồng tiếng.",
     "description": "Welcome page data point: online dubbing voices send the translated lines to their vendor (PRIVACY.md)."
   },
+  "welcomeDataSpeechify": {
+    "message": "Nếu bạn lưu key Speechify và chọn một giọng \"Speechify ...\", từng câu đã dịch sắp đọc được gửi tới Speechify bằng key của bạn để lấy tiếng đọc. Không có key thì không gửi gì.",
+    "description": "Welcome page data point: Speechify voices send the translated lines to Speechify (PRIVACY.md)."
+  },
   "welcomeDataModel": {
     "message": "Mô hình đọc chữ (khoảng 6 MB) được tải từ Hugging Face một lần, kiểm tra mã băm rồi giữ trên máy. Lượt tải đó không gửi gì về video hay về bạn; Hugging Face chỉ thấy địa chỉ IP như với mọi lượt tải tệp.",
     "description": "Welcome page data point: the OCR model download (PRIVACY.md)."
@@ -1490,5 +1494,37 @@
   "settingsCloudOcrFailed": {
     "message": "Chưa bật được: model hiện tại không đọc được ảnh mẫu ($1).",
     "description": "Cloud OCR check failed; $1 is the error or what the model read."
+  },
+  "settingsSpeechifyKey": {
+    "message": "Key Speechify (thử nghiệm, cho các giọng \"Speechify ...\")",
+    "description": "EXPERIMENT: label of the Speechify key field."
+  },
+  "settingsSpeechifyKeySave": {
+    "message": "Lưu key",
+    "description": "EXPERIMENT: save the Speechify key."
+  },
+  "settingsSpeechifyKeySet": {
+    "message": "Đã có key Speechify. Để trống rồi bấm Lưu key để xoá.",
+    "description": "EXPERIMENT: a Speechify key is stored."
+  },
+  "settingsSpeechifyKeyNone": {
+    "message": "Chưa có key Speechify: giọng Speechify sẽ không đọc.",
+    "description": "EXPERIMENT: no Speechify key stored."
+  },
+  "settingsSpeechifyPrivacy": {
+    "message": "Khi chọn giọng Speechify, từng câu đã dịch được gửi tới Speechify bằng key này để đọc thành tiếng.",
+    "description": "Privacy note under the Speechify key field."
+  },
+  "speechifyError": {
+    "message": "Speechify không đọc được: $1",
+    "description": "EXPERIMENT: a Speechify line failed; $1 is the reason (HTTP status and API error, or a network error)."
+  },
+  "speechifyBlocked": {
+    "message": "trình duyệt chặn phát tiếng, bấm vào trang một lần",
+    "description": "EXPERIMENT: reason shown when the browser blocks audio before a user click."
+  },
+  "speechifyRateLimited": {
+    "message": "Speechify đang giới hạn số lần gọi, câu này bỏ qua",
+    "description": "EXPERIMENT: reason shown when Speechify still answers 429 (rate limit) after the retries."
   }
 }

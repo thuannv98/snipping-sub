@@ -32,6 +32,14 @@ import { TIMING_DIAG_KEY } from '../../lib/timing';
 import type { EpisodeOffsetMsg, EpisodeOffsetReply } from '../../lib/timing-offset';
 import { WELCOME_PATH } from '../../lib/welcome';
 import type { JobState } from '../../lib/types';
+import {
+  base64ToBlob,
+  createClipPlayer,
+  fetchSpeechify,
+  SPEECHIFY_ITEM,
+  speechifyVoiceId,
+  speechifyVoices,
+} from '../../lib/speechify';
 import { mountPopup, type PopupSpeech } from './app';
 
 document.title = t('popupTitle');
@@ -40,11 +48,23 @@ document.title = t('popupTitle');
 function popupSpeech(): PopupSpeech | undefined {
   const synth = (globalThis as { speechSynthesis?: SpeechSynthesis }).speechSynthesis;
   if (!synth) return undefined;
+  // EXPERIMENT (lib/speechify.ts): Speechify voices in the list; the preview fetches with the stored key.
+  const player = createClipPlayer();
   return {
-    getVoices: () => synth.getVoices(),
+    getVoices: () => [...synth.getVoices(), ...speechifyVoices()],
     onVoicesChanged: (cb) => synth.addEventListener('voiceschanged', cb),
     speak(text, voice, rate) {
       synth.cancel();
+      player.stop();
+      const sp = speechifyVoiceId(voice);
+      if (sp) {
+        return speechifyKey()
+          .then((key) => fetchSpeechify(key, text, sp))
+          .then((r) => {
+            if (!r.ok) throw new Error(r.error);
+            return player.play(base64ToBlob(r.data, r.mime), rate);
+          });
+      }
       const u = new SpeechSynthesisUtterance(text);
       // The object from the current list: one from an older list is read with the browser's default voice.
       const real = voice && synth.getVoices().find((v) => v.name === voice.name && v.voiceURI === voice.voiceURI);
@@ -54,6 +74,12 @@ function popupSpeech(): PopupSpeech | undefined {
       synth.speak(u);
     },
   };
+}
+
+async function speechifyKey(): Promise<string> {
+  const got = await browser.storage.local.get(SPEECHIFY_ITEM);
+  const key = (got[SPEECHIFY_ITEM] as { key?: unknown } | undefined)?.key;
+  return typeof key === 'string' ? key : '';
 }
 
 void mountPopup(document.getElementById('app')!, {
@@ -129,6 +155,11 @@ void mountPopup(document.getElementById('app')!, {
     return browser.runtime.sendMessage(msg) as Promise<DubSetReply>;
   },
   speech: popupSpeech(),
+  speechifyKey: {
+    get: speechifyKey,
+    set: (key) =>
+      key ? browser.storage.local.set({ [SPEECHIFY_ITEM]: { key } }) : browser.storage.local.remove(SPEECHIFY_ITEM),
+  },
   captionStyle(tabId) {
     const msg: CaptionStyleModeMsg = { to: 'bg', type: 'caption-style-mode', tabId };
     return browser.runtime.sendMessage(msg) as Promise<CaptionStyleModeReply>;

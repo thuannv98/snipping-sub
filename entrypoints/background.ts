@@ -80,6 +80,7 @@ import { changeEpisodeOffset, isEpisodeOffsetMsg, leadWithOffset } from '../lib/
 import { toLlmProvider, translateCues } from '../lib/translate';
 import { fetchCloudOcr, isCloudOcrMsg, type CloudOcrMsg, type CloudOcrReply } from '../lib/cloud-ocr';
 import { resolveBaseUrl } from '../lib/store';
+import { fetchSpeechify, isSpeechifyTtsMsg, SPEECHIFY_ITEM, type SpeechifyTtsMsg } from '../lib/speechify';
 import type { Episode, JobState } from '../lib/types';
 import { WELCOME_PATH, welcomeOnInstalled } from '../lib/welcome';
 
@@ -425,7 +426,8 @@ export default defineBackground(() => {
         | DubWriteMsg
         | AutoshowWriteMsg
         | RegionStoreMsg
-        | CloudOcrMsg,
+        | CloudOcrMsg
+        | SpeechifyTtsMsg,
       sender,
       sendResponse,
     ) => {
@@ -489,6 +491,20 @@ export default defineBackground(() => {
         if (sender.tab?.id === undefined) return;
         void store.putDubOptions({ voiceMissingTold: msg.voice }).catch(() => {});
         return;
+      }
+      if (isSpeechifyTtsMsg(msg)) {
+        // EXPERIMENT (lib/speechify.ts): the overlay's Speechify voice. The key stays here, never in the page.
+        void browser.storage.local
+          .get(SPEECHIFY_ITEM)
+          .then((got) =>
+            fetchSpeechify(
+              String((got[SPEECHIFY_ITEM] as { key?: unknown } | undefined)?.key ?? ''),
+              msg.text,
+              msg.voice,
+            ),
+          )
+          .then(sendResponse, (e: Error) => sendResponse({ ok: false, error: e.message }));
+        return true;
       }
       if (isDubSetMsg(msg)) {
         // From our own pages only (the popup, or the popup page opened in a tab): lib/sender-policy.ts.

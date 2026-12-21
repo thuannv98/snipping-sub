@@ -89,6 +89,7 @@ export async function mountWelcome(root: HTMLElement, deps: WelcomeDeps): Promis
         'welcomeDataText',
         'welcomeDataCloudOcr',
         'welcomeDataVoice',
+        'welcomeDataSpeechify',
         'welcomeDataModel',
         'welcomeDataKey',
         'welcomeDataFreeTier',
