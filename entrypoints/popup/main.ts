@@ -1,4 +1,11 @@
 import { browser } from 'wxt/browser';
+import {
+  CLOUD_OCR_ITEM,
+  cloudCheckImage,
+  cloudCheckPassed,
+  type CloudOcrMsg,
+  type CloudOcrReply,
+} from '../../lib/cloud-ocr';
 import { SHORTCUTS_PAGE } from '../../lib/commands';
 import { createAutoshowClient } from '../../lib/autoshow';
 import { t } from '../../lib/i18n';
@@ -100,6 +107,23 @@ void mountPopup(document.getElementById('app')!, {
   shortcuts: () => browser.commands.getAll(),
   // Extensions may open chrome:// pages with tabs.create; no permission needed.
   openShortcuts: () => void browser.tabs.create({ url: SHORTCUTS_PAGE }),
+  // Cloud OCR (lib/cloud-ocr.ts, experiment): a plain flag, read by the scan driver at the next scan, set only after the
+  // translation model has read the check image through the service worker.
+  cloudOcr: {
+    async check() {
+      const msg: CloudOcrMsg = { to: 'bg', type: 'cloud-ocr', image: await cloudCheckImage(), count: 1 };
+      const reply = ((await browser.runtime.sendMessage(msg).catch((e: unknown) => ({
+        ok: false,
+        error: e instanceof Error ? e.message : String(e),
+      }))) ?? { ok: false, error: 'no reply' }) as CloudOcrReply;
+      if (!reply.ok) return { ok: false, why: reply.error };
+      const read = reply.texts[0] ?? '';
+      return cloudCheckPassed(reply) ? { ok: true, read } : { ok: false, why: `"${read}"` };
+    },
+    get: async () => (await browser.storage.local.get(CLOUD_OCR_ITEM))[CLOUD_OCR_ITEM] === true,
+    set: (on) =>
+      on ? browser.storage.local.set({ [CLOUD_OCR_ITEM]: true }) : browser.storage.local.remove(CLOUD_OCR_ITEM),
+  },
   setDub(tabId, patch) {
     const msg: DubSetMsg = { to: 'bg', type: 'dub-set', tabId, ...patch };
     return browser.runtime.sendMessage(msg) as Promise<DubSetReply>;

@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { CLOUD_OCR_ITEM } from '../../lib/cloud-ocr';
+import { SLOW_MACHINE_NOTICE_KEY, SLOW_SCAN_POLLS } from '../../lib/scan-pace';
 import { JobError, type ScanRequest } from '../../lib/job';
 import { SCAN_DIAG_KEY } from '../../lib/job-protocol';
 import { GPU_FAILURE_ITEM, OCR_BACKEND_ITEM, type GpuFailure } from '../../lib/ocr-backend';
@@ -86,6 +88,8 @@ interface Harness {
   progress: number[];
   /** `modelDownload` of every progress report that had one. */
   downloads: number[];
+  /** Whether any progress report said the machine is slow. */
+  slow(): boolean;
   /** Every message sent to the offscreen document, `scan-state` included. */
   msgs: OffscreenMsg[];
   /** The fake `chrome.storage.local`. */
@@ -131,6 +135,7 @@ function harness(
   const ctrl = new AbortController();
   const progress: number[] = [];
   const downloads: number[] = [];
+  let slow = false;
   const name = (f: ScriptInjection['func']) =>
     f === pageScan
       ? 'pageScan'
@@ -223,6 +228,7 @@ function harness(
     diag: () => local.get(SCAN_DIAG_KEY) as string | undefined,
     progress,
     downloads,
+    slow: () => slow,
     msgs,
     local,
     run: (req = REQ) =>
@@ -231,6 +237,7 @@ function harness(
         onProgress: (p, d) => {
           progress.push(p);
           if (d?.modelDownload !== undefined) downloads.push(d.modelDownload);
+          if (d?.slowMachine) slow = true;
         },
       }),
   };
@@ -413,6 +420,55 @@ describe('scan driver: watchdog', () => {
     expect(out.cues).toHaveLength(2);
     // The OCR pace capped the page's rate.
     expect(h.calls).toContain(`pageScanCap@${FRAME}`);
+  });
+
+  describe('slow machine notice (suggests cloud OCR)', () => {
+    /** A WebGPU scan whose region changes faster than OCR reads at `ocrMs`, for `polls` polls. */
+    const paced = (ocrMs: number, polls: number, local: Record<string, unknown> = {}) =>
+      harness(
+        (n, h) => {
+          if (n <= polls) {
+            h.vt(20 + n * 0.5);
+            return scanning({
+              backlog: 1.2,
+              ocrMs,
+              framesPerVideoSecond: 8,
+              changesOutpaceOcr: true,
+              capture: { backend: 'webgpu' } as ScanState['capture'],
+            });
+          }
+          if (n === polls + 1) {
+            h.vt(200, { done: true });
+            return { ...scanning(), phase: 'ocr' };
+          }
+          return { ...scanning(), phase: 'done', result: RESULT };
+        },
+        { ocr: [{ phase: 'ready', backend: 'webgpu', start: { modelSource: 'local' } }], local },
+      );
+
+    it('is shown once a WebGPU scan has stayed at SLOW_SCAN_RATE or lower for SLOW_SCAN_POLLS polls', async () => {
+      // 300 ms a frame: the dense cap is 0.5 / (1.25 x 0.3) = 1.3, so 1x.
+      const h = paced(300, SLOW_SCAN_POLLS + 5);
+      await h.run();
+      expect(h.slow()).toBe(true);
+      expect(h.local.has(SLOW_MACHINE_NOTICE_KEY)).toBe(true);
+    });
+
+    it('is not shown while the scan keeps a fast rate', async () => {
+      // 40 ms a frame: the dense cap is 10x, so the requested 8x holds.
+      const h = paced(40, SLOW_SCAN_POLLS + 5);
+      await h.run();
+      expect(h.slow()).toBe(false);
+    });
+
+    it('is not shown in a cloud OCR scan, which is the suggestion already taken', async () => {
+      const h = paced(300, SLOW_SCAN_POLLS + 5, { [CLOUD_OCR_ITEM]: true });
+      await h.run();
+      expect(h.slow()).toBe(false);
+      expect(
+        (h.msgs.find((m) => m.type === 'scan-start') as { settings: { cloudOcr?: boolean } }).settings.cloudOcr,
+      ).toBe(true);
+    });
   });
 
   it('does not trip while OCR reads the last frames after seeking ended', async () => {

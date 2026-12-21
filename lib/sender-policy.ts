@@ -95,6 +95,8 @@ export const BG_POLICY = {
   'region-put': { from: 'own-tab' },
   // Scan page script (lib/page-scan.ts), any frame of the scanned tab; the scan driver also checks the tab and frame.
   vt: { from: 'own-tab' },
+  // Offscreen document (no tab): cloud OCR experiment, lib/cloud-ocr.ts.
+  'cloud-ocr': { from: 'extension' },
 } as const satisfies Record<string, Rule>;
 
 export type BgMessageType = keyof typeof BG_POLICY;

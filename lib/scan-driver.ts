@@ -61,7 +61,8 @@ import {
   type CropImage,
   type OcrStartInfo,
 } from './scan-diag';
-import { SLOW_MACHINE_NOTICE_KEY, decidePace, scanProgress } from './scan-pace';
+import { SLOW_MACHINE_NOTICE_KEY, SLOW_SCAN_POLLS, SLOW_SCAN_RATE, decidePace, scanProgress } from './scan-pace';
+import { CLOUD_OCR_ITEM } from './cloud-ocr';
 import { dropLogoFragments } from './watermark';
 
 const OFFSCREEN_URL = 'offscreen.html';
@@ -147,7 +148,7 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
 /** Snap breakdown and OCR backlog (B-02) for the diagnostic line. */
 function snapNote(res: ScanResult): string {
   const perSecond = res.videoSeconds > 0 ? (res.frames / res.videoSeconds).toFixed(1) : '0';
-  return `Snaps: ${perSecond} per video second, ${res.snapsByChange} on change, ${res.snapsByCadence} on cadence, ${res.cadenceSkipped} cadence stretches skipped for a long OCR queue, ${res.changeThrottled ?? 0} change stretches put off for a long OCR queue (${res.changeThrottledTicks ?? 0} ticks); OCR queue at end of playback ${res.queueAtEnd} frames (about ${res.backlogAtEnd} s).`;
+  return `Snaps: ${perSecond} per video second, ${res.snapsByChange} on change, ${res.snapsByCadence} on cadence, ${res.cadenceSkipped} cadence stretches skipped for a long OCR queue, ${res.changeThrottled ?? 0} change stretches put off for a long OCR queue (${res.changeThrottledTicks ?? 0} ticks); OCR queue at end of playback ${res.queueAtEnd} frames (about ${res.backlogAtEnd} s).${res.cloudNote ? ` ${res.cloudNote}` : ''}`;
 }
 
 /**
@@ -552,13 +553,16 @@ export function createScanDriver(deps: ScanDriverDeps = chromeScanDriverDeps()):
           throw new JobError('start-again', `Tab capture refused ${askedAfter} ms after the scan began: ${errText(e)}`);
         throw new JobError('capture', `Tab capture refused: ${errText(e)}`);
       }
+      const cloudOcr =
+        !control &&
+        (await deps.local.get(CLOUD_OCR_ITEM).catch((): Record<string, unknown> => ({})))[CLOUD_OCR_ITEM] === true;
       const started = await deps.toOffscreen({
         to: 'offscreen',
         type: 'scan-start',
         streamId,
         settings: control
           ? { ...OCR_DEFAULTS, region: crop, viewport, snapEveryMs: control.snapMs, ocrBackend: ask }
-          : { ...OCR_DEFAULTS, region: crop, viewport, ocrBackend: ask },
+          : { ...OCR_DEFAULTS, region: crop, viewport, ocrBackend: ask, ...(cloudOcr ? { cloudOcr } : {}) },
       });
       captureOpened = started.ok;
       if (!started.ok) {
@@ -592,6 +596,7 @@ export function createScanDriver(deps: ScanDriverDeps = chromeScanDriverDeps()):
       let progress = 0;
       let slowMachine = false;
       let slowChecked = false;
+      let slowPolls = 0;
       let st: ScanState | undefined;
       for (;;) {
         await deps.sleep(POLL_MS, signal);
@@ -617,9 +622,17 @@ export function createScanDriver(deps: ScanDriverDeps = chromeScanDriverDeps()):
         }
         const backlog = st.backlog ?? 0;
         longestBacklog = Math.max(longestBacklog, backlog);
-        if (!slowChecked && capture?.backend) {
+        // The machine is slow when OCR runs on WASM, or when the pace has held the rate at SLOW_SCAN_RATE or less for
+        // SLOW_SCAN_POLLS polls (WebGPU on a weak GPU). Told once per machine, never in a cloud OCR scan.
+        slowPolls = playing && !control && cap <= SLOW_SCAN_RATE ? slowPolls + 1 : 0;
+        if (
+          !slowChecked &&
+          !cloudOcr &&
+          capture?.backend &&
+          (capture.backend === 'wasm' || slowPolls >= SLOW_SCAN_POLLS)
+        ) {
           slowChecked = true;
-          slowMachine = capture.backend === 'wasm' && (await firstSlowScan(deps));
+          slowMachine = await firstSlowScan(deps);
         }
         // A control scan (B-01) must keep its fixed 1x, so it is never paced.
         if (playing && !control) {
