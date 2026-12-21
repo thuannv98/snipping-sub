@@ -1458,5 +1458,21 @@
   "offsetFailed": {
     "message": "Không lưu được độ lệch. Hãy mở lại tiện ích và thử lại.",
     "description": "Popup: the timing offset could not be saved."
+  },
+  "settingsSpeechifyKey": {
+    "message": "Key Speechify (thử nghiệm, cho các giọng \"Speechify ...\")",
+    "description": "EXPERIMENT: label of the Speechify key field."
+  },
+  "settingsSpeechifyKeySave": {
+    "message": "Lưu key",
+    "description": "EXPERIMENT: save the Speechify key."
+  },
+  "settingsSpeechifyKeySet": {
+    "message": "Đã có key Speechify. Để trống rồi bấm Lưu key để xoá.",
+    "description": "EXPERIMENT: a Speechify key is stored."
+  },
+  "settingsSpeechifyKeyNone": {
+    "message": "Chưa có key Speechify: giọng Speechify sẽ không đọc.",
+    "description": "EXPERIMENT: no Speechify key stored."
   }
 }

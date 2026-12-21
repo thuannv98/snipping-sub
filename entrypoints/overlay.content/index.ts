@@ -1,10 +1,19 @@
 import { browser } from 'wxt/browser';
 import { defineContentScript } from 'wxt/utils/define-content-script';
 import type { CueEdit, SaveEditResult } from '../../lib/cue-edit';
+import { prepareDubCues, speechText } from '../../lib/dub';
 import { createDubDriver, type DubSynth, type DubUtterance } from '../../lib/dub-driver';
 import { t } from '../../lib/i18n';
 import { createOverlayController, type EditScope } from '../../lib/overlay';
 import { createEpisodeFollower } from '../../lib/overlay-follow';
+import {
+  createClipPlayer,
+  createSpeechifySynth,
+  speechifyVoiceId,
+  speechifyVoices,
+  type SpeechifyTtsMsg,
+  type SpeechifyTtsReply,
+} from '../../lib/speechify';
 import { formatVideoCensus, videoCensus } from '../../lib/video-target';
 import {
   type CaptionStylePutMsg,
@@ -26,6 +35,8 @@ import {
 
 /** How often the page URL is checked for a change of video (sites that change video without a reload). */
 const FOLLOW_MS = 500;
+/** EXPERIMENT: Speechify lines fetched ahead of the playhead. */
+const PREFETCH_LINES = 6;
 
 /**
  * Events after which cues waiting for a video try again at once, rather than at the next tick: a video got metadata or
@@ -122,10 +133,27 @@ export default defineContentScript({
       onScanning: () => dub.sync(),
     });
 
-    const synth = (globalThis as { speechSynthesis?: SpeechSynthesis }).speechSynthesis;
+    const pageSynth = (globalThis as { speechSynthesis?: SpeechSynthesis }).speechSynthesis;
+    // EXPERIMENT (lib/speechify.ts): the browser's voices plus Speechify's, fetched through the service worker.
+    const synth = createSpeechifySynth({
+      base: pageSynth as unknown as DubSynth | undefined,
+      fetchAudio: async (text, voice) => {
+        const msg: SpeechifyTtsMsg = { to: 'bg', type: 'speechify-tts', text, voice };
+        return (
+          ((await browser.runtime.sendMessage(msg)) as SpeechifyTtsReply | undefined) ?? {
+            ok: false,
+            error: 'no reply',
+          }
+        );
+      },
+      player: createClipPlayer(),
+      log: (line) => console.debug(line),
+    });
+    /** The Speechify voice id the user chose for dubbing, from the last options applied. */
+    let speechifyChoice: string | undefined;
     const activation = (navigator as { userActivation?: { isActive: boolean; hasBeenActive: boolean } }).userActivation;
     const dub = createDubDriver({
-      synth: synth as unknown as DubSynth | undefined,
+      synth,
       createUtterance: (text) => new SpeechSynthesisUtterance(text) as unknown as DubUtterance,
       source() {
         const o = controller.overlay;
@@ -175,6 +203,7 @@ export default defineContentScript({
     /** Apply dubbing options and tell the user on the overlay what happened. */
     const setDub = async (opts: DubOptions, quiet = false): Promise<DubStatus> => {
       const was = dub.on;
+      speechifyChoice = speechifyVoiceId(speechifyVoices().find((v) => v.name === opts.voice));
       const status = await dub.configure(opts);
       const o = controller.overlay;
       if (status.reason === 'no-voice') o?.notice(t('dubNoticeNoVoice'), 8000);
@@ -238,6 +267,17 @@ export default defineContentScript({
     browser.runtime.onMessage.addListener(onMessage);
     // ctx.setInterval stops by itself when the extension is reloaded.
     ctx.setInterval(() => void follower.tick(), FOLLOW_MS);
+    // EXPERIMENT: fetch the next Speechify lines ahead of the playhead (a call takes 0.6 to 2 s).
+    ctx.setInterval(() => {
+      const o = controller.overlay;
+      if (!dub.on || !speechifyChoice || !o || o.scanning) return;
+      const now = o.video.currentTime + o.cueLeadSeconds;
+      const next = prepareDubCues(o.cues)
+        .filter((c) => c.end > now)
+        .slice(0, PREFETCH_LINES)
+        .map((c) => speechText(c.text!));
+      synth.prefetch(next, speechifyChoice);
+    }, 1000);
     void follower.start();
     // The tab is closing or navigating away: a line still being typed is saved, as Enter would. The message leaves
     // before the page goes; the reply may never come, which only matters for the redraw this page will not do.
