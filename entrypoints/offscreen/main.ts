@@ -1,4 +1,13 @@
 import * as ort from 'onnxruntime-web';
+import {
+  CLOUD_BATCH,
+  CLOUD_PARALLEL,
+  CLOUD_WAIT_MS,
+  LABEL_W,
+  STRIP_GAP,
+  type CloudOcrMsg,
+  type CloudOcrReply,
+} from '../../lib/cloud-ocr';
 import { PaddleOcrService, isWebGpuAvailable } from 'ppu-paddle-ocr/web';
 import {
   backendInUse,
@@ -675,6 +684,150 @@ function scanTick(): void {
   }
 }
 
+/** Cloud OCR facts for the diagnostic line (experiment). */
+const cloud = {
+  requests: 0,
+  failures: 0,
+  retries: 0,
+  frames: 0,
+  inTokens: 0,
+  outTokens: 0,
+  ms: [] as number[],
+  lastError: '',
+};
+
+/** Draws `bitmaps` as numbered strips separated by magenta bars into one JPEG, base64 without the prefix. */
+async function stackStrips(bitmaps: ImageBitmap[]): Promise<{ image: string; blob: Blob }> {
+  const w = LABEL_W + Math.max(...bitmaps.map((b) => b.width));
+  const h = bitmaps.reduce((n, b) => n + b.height, 0) + STRIP_GAP * (bitmaps.length - 1);
+  const c = new OffscreenCanvas(w, h);
+  const g = c.getContext('2d')!;
+  g.fillStyle = '#ff00ff';
+  g.fillRect(0, 0, w, h);
+  let y = 0;
+  bitmaps.forEach((b, i) => {
+    g.fillStyle = '#000';
+    g.fillRect(0, y, LABEL_W, b.height);
+    g.fillStyle = '#fff';
+    g.font = `bold ${Math.min(28, Math.round(b.height * 0.5))}px sans-serif`;
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    g.fillText(String(i + 1), LABEL_W / 2, y + b.height / 2);
+    g.drawImage(b, LABEL_W, y);
+    y += b.height + STRIP_GAP;
+  });
+  const blob = await c.convertToBlob({ type: 'image/jpeg', quality: 0.85 });
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return { image: btoa(bin), blob };
+}
+
+/** Sends one stacked image to the service worker, retrying rate limits and server errors a few times. */
+async function cloudRead(image: string, count: number, gen: number): Promise<CloudOcrReply> {
+  let last: CloudOcrReply = { ok: false, error: 'not sent' };
+  for (let attempt = 0; attempt < 4; attempt++) {
+    if (!generations.isCurrent(gen)) return { ok: false, error: 'the scan was stopped' };
+    const msg: CloudOcrMsg = { to: 'bg', type: 'cloud-ocr', image, count };
+    last = ((await browser.runtime.sendMessage(msg).catch((e: unknown) => ({
+      ok: false,
+      error: e instanceof Error ? e.message : String(e),
+    }))) as CloudOcrReply | undefined) ?? { ok: false, error: 'no reply from the service worker' };
+    cloud.requests++;
+    if (last.ok) return last;
+    const retryable =
+      last.status === 429 || (last.status !== undefined && last.status >= 500) || last.status === undefined;
+    if (!retryable) return last;
+    cloud.retries++;
+    await new Promise((r) => setTimeout(r, last.ok ? 0 : (last.retryAfterMs ?? 1000 * 2 ** attempt)));
+  }
+  return last;
+}
+
+/**
+ * The OCR loop of a cloud OCR scan: takes the queued frames in batches of up to CLOUD_BATCH (a partial batch once its
+ * oldest frame waited CLOUD_WAIT_MS, or once playback is over), keeps up to CLOUD_PARALLEL requests in flight, and
+ * feeds the readings in video order. Returns false when scan `gen` was stopped or replaced.
+ */
+async function cloudOcrLoop(
+  gen: number,
+  useReading: (items: Item[], vt: number, height: number) => void,
+): Promise<boolean> {
+  type Batch = { shots: Shot[]; heights: number[]; widths: number[]; done: boolean; reply?: CloudOcrReply };
+  const pending: Batch[] = [];
+  let failuresInARow = 0;
+  let oldestSince: number | null = null;
+  while (generations.goesOn(gen, scan.active, scan.queue.length) || pending.length) {
+    if (!generations.isCurrent(gen)) return false;
+    // Feed finished batches, in order.
+    while (pending[0]?.done) {
+      const b = pending.shift()!;
+      const r = b.reply!;
+      if (!r.ok) {
+        cloud.failures++;
+        cloud.lastError = r.error;
+        console.error('[hardsub] cloud OCR batch failed', r.error);
+        if (++failuresInARow >= 5) {
+          ocrFatal(`cloud OCR failed 5 batches in a row: ${r.error}`);
+          return true;
+        }
+        continue;
+      }
+      failuresInARow = 0;
+      cloud.ms.push(r.ms);
+      cloud.inTokens += r.inTokens ?? 0;
+      cloud.outTokens += r.outTokens ?? 0;
+      cloud.frames += b.shots.length;
+      // Wall time per frame with CLOUD_PARALLEL requests at once: what the queue estimate and the pace work from.
+      const perFrame = Math.max(1, Math.round(r.ms / (b.shots.length * CLOUD_PARALLEL)));
+      b.shots.forEach((shot, i) => {
+        scan.ocrMs.push(perFrame);
+        const text = r.texts[i] ?? '';
+        const items: Item[] = text
+          ? [{ text, confidence: 1, box: { x: 0, y: 0, width: b.widths[i]!, height: b.heights[i]! } }]
+          : [];
+        useReading(items, shot.vt, b.heights[i]!);
+      });
+    }
+    const queued = scan.queue.length;
+    if (queued && oldestSince === null) oldestSince = performance.now();
+    const due =
+      queued >= CLOUD_BATCH ||
+      (queued > 0 && (!scan.active || performance.now() - (oldestSince ?? performance.now()) >= CLOUD_WAIT_MS));
+    if (pending.length < CLOUD_PARALLEL && due) {
+      const shots = scan.queue.splice(0, CLOUD_BATCH);
+      oldestSince = scan.queue.length ? performance.now() : null;
+      const batch: Batch = { shots, heights: [], widths: [], done: false };
+      pending.push(batch);
+      void (async () => {
+        try {
+          const bitmaps: ImageBitmap[] = [];
+          for (const shot of shots) bitmaps.push(await createImageBitmap(await shot.blob));
+          batch.heights = bitmaps.map((b) => b.height);
+          batch.widths = bitmaps.map((b) => b.width);
+          const { image, blob } = await stackStrips(bitmaps);
+          bitmaps.forEach((b) => b.close());
+          scan.lastOcrImage = blob;
+          batch.reply = await cloudRead(image, shots.length, gen);
+        } catch (e) {
+          batch.reply = { ok: false, error: e instanceof Error ? e.message : String(e) };
+        }
+        batch.done = true;
+      })();
+      continue;
+    }
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  return generations.isCurrent(gen);
+}
+
+/** The cloud OCR part of the diagnostic line, or undefined when the scan read on the machine. */
+function cloudNote(): string | undefined {
+  if (!cloud.requests && !cloud.frames) return undefined;
+  const p50 = pct(cloud.ms, 50);
+  return `Cloud OCR (experiment): ${cloud.frames} frames in ${cloud.ms.length} batches of up to ${CLOUD_BATCH}, ${cloud.requests} requests (${cloud.retries} retried, ${cloud.failures} batches failed${cloud.lastError ? `, last error: ${cloud.lastError}` : ''}), ${p50} ms per request (p50), ${cloud.inTokens} tokens in, ${cloud.outTokens} out.`;
+}
+
 /**
  * Reads the queued frames of scan `gen` until it is done, then builds its result. Exits without touching `scan` as soon
  * as `gen` is no longer the current scan (stopped, or replaced by a new `scan-start`), so two loops never share it.
@@ -726,7 +879,9 @@ async function scanOcrLoop(gen: number): Promise<void> {
       }
     },
   };
-  while (generations.goesOn(gen, scan.active, scan.queue.length)) {
+  // EXPERIMENT (lib/cloud-ocr.ts): Gemini reads the frames in batches; the local engine reads none.
+  if (s.cloudOcr && !(await cloudOcrLoop(gen, useReading))) return;
+  while (!s.cloudOcr && generations.goesOn(gen, scan.active, scan.queue.length)) {
     const shot = scan.queue.shift();
     if (!shot) {
       await new Promise((r) => setTimeout(r, 20));
@@ -842,6 +997,7 @@ async function scanOcrLoop(gen: number): Promise<void> {
     ocrInput: `${crop.width}x${crop.height}`,
     // Logos the filter trusted, so one-character fragments of them can be dropped (C-05).
     logos: s.dropWatermark ? watermark.logos : undefined,
+    cloudNote: cloudNote(),
   };
   scan.phase = 'done';
   log('Scan finished ' + JSON.stringify({ ...scan.result, captions: scan.captions.length }));
@@ -877,6 +1033,16 @@ async function scanStart(streamId: string, s: Settings): Promise<Reply> {
   if (!generations.isCurrent(gen)) return OVERTAKEN;
   // Control scan: flag a watermark only once it has stayed for 10 s of video (see WatermarkFilter).
   watermark = new WatermarkFilter(3, s.snapEveryMs ? CONTROL_WATERMARK_SPAN_S : 0);
+  Object.assign(cloud, {
+    requests: 0,
+    failures: 0,
+    retries: 0,
+    frames: 0,
+    inTokens: 0,
+    outTokens: 0,
+    ms: [],
+    lastError: '',
+  });
   Object.assign(scan, {
     active: true,
     phase: 'scanning',

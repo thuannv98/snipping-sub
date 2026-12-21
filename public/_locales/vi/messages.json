@@ -427,6 +427,14 @@
     "message": "Áp dụng từ lượt quét sau. Chỉ CPU chậm hơn nhưng là cách đã kiểm kỹ trên phụ đề thật; chọn nó nếu quét bằng WebGPU bị thiếu hoặc sai câu.",
     "description": "Hint under the OCR backend select."
   },
+  "settingsCloudOcr": {
+    "message": "Đọc chữ bằng Gemini (thử nghiệm)",
+    "description": "Checkbox: read the subtitles with Gemini instead of the local OCR engine (experiment)."
+  },
+  "settingsCloudOcrHint": {
+    "message": "Gửi ảnh vùng phụ đề cho Gemini đọc thay cho OCR trên máy, dùng khóa Gemini ở trên. Áp dụng từ lượt quét sau. Cần chọn Gemini làm nhà cung cấp.",
+    "description": "Hint under the cloud OCR checkbox."
+  },
   "settingsOcrGpuSkipped": {
     "message": "WebGPU đã lỗi trên máy này ($1, phiên bản $2), nên các lượt quét sau dùng CPU cho tới khi có phiên bản mới.",
     "description": "Shown under the OCR backend select when WebGPU failed on this machine and is skipped. $1 is when it failed (settingsOcrGpuFailedStart or settingsOcrGpuFailedScan), $2 the extension version."

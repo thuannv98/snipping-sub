@@ -28,6 +28,8 @@ export type Settings = {
    * `scan-start` starts OCR with it when the engine is not ready yet (the offscreen document was recreated).
    */
   ocrBackend?: OcrBackendChoice;
+  /** Experiment (lib/cloud-ocr.ts): frames are read by Gemini in batches instead of the local OCR engine. */
+  cloudOcr?: boolean;
 };
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -143,6 +145,8 @@ export type ScanResult = {
   /** OCR queue when playback ended: frames waiting, and the estimated wall seconds to read them. */
   queueAtEnd: number;
   backlogAtEnd: number;
+  /** Cloud OCR experiment (lib/cloud-ocr.ts): batches, requests, errors and tokens, for the diagnostic line. */
+  cloudNote?: string;
   /** Text segments dropped for lying outside the subtitle band (watermarks, scene text). */
   droppedByBand: number;
   /** Diagnostic note from the video page: real rate, page rate resets, buffer state. */

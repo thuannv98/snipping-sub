@@ -98,6 +98,8 @@ export interface PopupDeps {
   /** The tab the popup was opened on, or undefined when there is none. */
   activeTab(): Promise<ActiveTab | undefined>;
   sendJob(req: JobRequest): Promise<Reply<JobState>>;
+  /** EXPERIMENT (lib/cloud-ocr.ts): read the subtitles with Gemini instead of the local OCR engine. */
+  cloudOcr?: { get(): Promise<boolean>; set(on: boolean): Promise<void> };
   /** Calls `cb` with every `job-state` broadcast from the service worker. */
   onJobState(cb: (state: JobState) => void): void;
   pickRegion(tabId: number): Promise<RegionPickResult>;
@@ -452,6 +454,18 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
   const ocrGpuRetryBtn = el('button', { id: 'ocr-gpu-retry' }, t('settingsOcrGpuRetry'));
   const ocrGpuBox = el('div', { id: 'ocr-gpu-box' }, ocrGpuStatus, el('div', { class: 'row' }, ocrGpuRetryBtn));
   ocrGpuBox.hidden = true;
+  const cloudOcrInput = el('input', { id: 'cloud-ocr', type: 'checkbox' });
+  const cloudOcrBox = el(
+    'div',
+    { id: 'cloud-ocr-box' },
+    el('label', { class: 'check' }, cloudOcrInput, t('settingsCloudOcr')),
+    el('p', { class: 'status' }, t('settingsCloudOcrHint')),
+  );
+  cloudOcrBox.hidden = !deps.cloudOcr;
+  if (deps.cloudOcr) {
+    void deps.cloudOcr.get().then((on) => (cloudOcrInput.checked = on));
+    cloudOcrInput.addEventListener('change', () => void deps.cloudOcr!.set(cloudOcrInput.checked));
+  }
   const duckInput = el('input', { id: 'dub-duck', type: 'number', min: '0', max: '1', step: '0.05' });
   const dubRateInput = el('input', {
     id: 'dub-rate',
@@ -515,6 +529,7 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
     el('label', {}, t('settingsOcrBackend'), ocrBackendSel),
     el('p', { class: 'status' }, t('settingsOcrBackendHint')),
     ocrGpuBox,
+    cloudOcrBox,
     el('label', {}, t('settingsDuck'), duckInput),
     el('p', { class: 'status' }, t('settingsDuckHint')),
     dubVoiceBox,
