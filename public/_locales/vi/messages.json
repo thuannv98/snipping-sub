@@ -104,8 +104,8 @@
     "description": "Shown on the ready state when the scan covered clearly less than the whole video."
   },
   "noticeSlowMachine": {
-    "message": "Máy này đọc chữ chậm nên lượt quét sẽ lâu hơn. Cứ để nó chạy, tiện ích tự chỉnh tốc độ tua.",
-    "description": "Shown once, during the first scan on a machine where OCR runs on WASM instead of WebGPU (C-04)."
+    "message": "Máy này đọc chữ chậm nên lượt quét sẽ lâu hơn. Cứ để nó chạy, tiện ích tự chỉnh tốc độ tua. Muốn nhanh hơn ở lượt sau thì bật \"Đọc chữ bằng AI qua mạng\" trong Cài đặt (ảnh vùng phụ đề sẽ được gửi cho nhà cung cấp AI).",
+    "description": "Shown once per machine, during a scan where OCR runs on WASM or the scan stays at 2x or slower (C-04). Suggests cloud OCR."
   },
   "phaseWaitingServer": {
     "message": "Máy chủ dịch đang bận, thử lại sau $1 giây (đã dịch $2%)",
@@ -428,11 +428,11 @@
     "description": "Hint under the OCR backend select."
   },
   "settingsCloudOcr": {
-    "message": "Đọc chữ bằng Gemini (thử nghiệm)",
-    "description": "Checkbox: read the subtitles with Gemini instead of the local OCR engine (experiment)."
+    "message": "Đọc chữ bằng AI qua mạng (thử nghiệm)",
+    "description": "Checkbox: read the subtitles with the translation model instead of the local OCR engine (experiment)."
   },
   "settingsCloudOcrHint": {
-    "message": "Gửi ảnh vùng phụ đề cho Gemini đọc thay cho OCR trên máy, dùng khóa Gemini ở trên. Áp dụng từ lượt quét sau. Cần chọn Gemini làm nhà cung cấp.",
+    "message": "Dành cho máy quét chậm. Thay vì đọc chữ trên máy, tiện ích gửi ảnh vùng phụ đề cho nhà cung cấp AI và model đã chọn ở trên. Nhanh hơn trên máy yếu, nhưng một tập tốn khoảng 30 lần số lượt gọi API so với chỉ dịch, nên khóa miễn phí sẽ hết lượt nhanh hơn. Lô nào bị từ chối thì đọc lại trên máy. Áp dụng từ lượt quét sau.",
     "description": "Hint under the cloud OCR checkbox."
   },
   "settingsOcrGpuSkipped": {
@@ -960,8 +960,12 @@
     "description": "Welcome page: data section heading."
   },
   "welcomeDataText": {
-    "message": "Chữ phụ đề mà tiện ích đọc được được gửi tới nhà cung cấp dịch bạn chọn (mặc định là Google Gemini), kèm các mục thuật ngữ liên quan nếu bạn có lập bảng thuật ngữ. Tiện ích không gửi hình ảnh video, cũng không gửi địa chỉ trang bạn đang xem.",
+    "message": "Chữ phụ đề mà tiện ích đọc được được gửi tới nhà cung cấp dịch bạn chọn (mặc định là Google Gemini), kèm các mục thuật ngữ liên quan nếu bạn có lập bảng thuật ngữ. Tiện ích không gửi hình ảnh video (trừ khi bạn bật đọc chữ qua mạng, xem dưới), cũng không gửi địa chỉ trang bạn đang xem.",
     "description": "Welcome page data point 1: what goes to the translation provider (PRIVACY.md)."
+  },
+  "welcomeDataCloudOcr": {
+    "message": "Nếu bạn bật \"Đọc chữ bằng AI qua mạng\" trong Cài đặt (tắt sẵn, dành cho máy quét chậm), ảnh vùng phụ đề được gửi tới cùng nhà cung cấp đó để đọc chữ thay cho máy bạn. Mỗi ảnh là dải chân màn hình chứa phụ đề, có thể thấy một phần cảnh phim; không có âm thanh và không có cả khung hình.",
+    "description": "Welcome page data point: cloud OCR sends subtitle-band images to the provider (PRIVACY.md)."
   },
   "welcomeDataVoice": {
     "message": "Nếu bạn bật lồng tiếng và giọng đọc là giọng trực tuyến (ví dụ giọng có chữ \"Online\" hoặc \"Natural\" trên Edge, giọng \"Google\" trên Chrome), trình duyệt gửi câu đã dịch tới Microsoft hoặc Google để đọc. Giọng mặc định có thể là giọng trực tuyến. Muốn câu không rời máy, chọn một giọng ghi \"trên máy\" trong mục lồng tiếng.",
@@ -976,7 +980,7 @@
     "description": "Welcome page data point 2 (HANDOFF rule 1)."
   },
   "welcomeDataFreeTier": {
-    "message": "Với key miễn phí, Google có thể dùng nội dung bạn gửi lên, ở đây là chữ phụ đề, để cải thiện các sản phẩm của Google. Nếu bạn bật trả phí cho key thì Google không dùng nội dung đó.",
+    "message": "Với key miễn phí, Google có thể dùng nội dung bạn gửi lên, ở đây là chữ phụ đề (và ảnh vùng phụ đề nếu bạn bật đọc chữ qua mạng), để cải thiện các sản phẩm của Google. Nếu bạn bật trả phí cho key thì Google không dùng nội dung đó.",
     "description": "Welcome page data point 3 (SPEC B-10, Gemini pricing page)."
   },
   "welcomeDataLink": {
@@ -1466,5 +1470,25 @@
   "offsetFailed": {
     "message": "Không lưu được độ lệch. Hãy mở lại tiện ích và thử lại.",
     "description": "Popup: the timing offset could not be saved."
+  },
+  "settingsCloudOcrPrivacy": {
+    "message": "Ảnh gửi đi là dải chân màn hình chứa phụ đề, có thể thấy một phần cảnh phim; không gửi âm thanh hay cả khung hình. Với khóa miễn phí của Gemini, Google có thể dùng dữ liệu gửi lên để cải thiện sản phẩm.",
+    "description": "Privacy note under the cloud OCR checkbox."
+  },
+  "settingsCloudOcrTerms": {
+    "message": "Điều khoản Gemini API",
+    "description": "Link text to the Gemini API terms."
+  },
+  "settingsCloudOcrChecking": {
+    "message": "Đang thử cho model đọc một ảnh mẫu…",
+    "description": "Status while the cloud OCR check runs."
+  },
+  "settingsCloudOcrOk": {
+    "message": "Đã bật. Model đọc ảnh mẫu thành: $1",
+    "description": "Cloud OCR check passed; $1 is what the model read."
+  },
+  "settingsCloudOcrFailed": {
+    "message": "Chưa bật được: model hiện tại không đọc được ảnh mẫu ($1).",
+    "description": "Cloud OCR check failed; $1 is the error or what the model read."
   }
 }

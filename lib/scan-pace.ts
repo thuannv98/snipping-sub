@@ -32,6 +32,11 @@ export const DENSE_GAP_SECONDS = 0.5;
 /** Spacing of throttled change snaps in OCR times: CHANGE_THROTTLE_MARGIN in lib/snap-trigger.ts. */
 export const THROTTLE_SPACING = 1.25;
 
+/** A scan held at this rate or lower counts as slow (the popup suggests cloud OCR then, once per machine). */
+export const SLOW_SCAN_RATE = 2;
+/** Driver polls (0.5 s each) the rate must stay that low before the scan counts as slow. */
+export const SLOW_SCAN_POLLS = 20;
+
 /** `chrome.storage.local` flag: the user was told once that this machine scans slowly (OCR on WASM, C-04). */
 export const SLOW_MACHINE_NOTICE_KEY = 'slowMachineNoticed';
 

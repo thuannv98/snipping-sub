@@ -84,6 +84,9 @@ import {
 import { DEFAULT_BATCH_SIZE, toLlmProvider } from '../../lib/translate';
 import type { Episode, JobState, Settings } from '../../lib/types';
 
+/** Gemini API terms: what Google may do with what the free tier is sent (cloud OCR privacy note). */
+const GEMINI_TERMS_URL = 'https://ai.google.dev/gemini-api/terms';
+
 export interface PopupDeps {
   /**
    * Everything but episode and dubbing writes: the service worker is the only writer of episodes (`writeEpisode`) and
@@ -98,8 +101,15 @@ export interface PopupDeps {
   /** The tab the popup was opened on, or undefined when there is none. */
   activeTab(): Promise<ActiveTab | undefined>;
   sendJob(req: JobRequest): Promise<Reply<JobState>>;
-  /** EXPERIMENT (lib/cloud-ocr.ts): read the subtitles with Gemini instead of the local OCR engine. */
-  cloudOcr?: { get(): Promise<boolean>; set(on: boolean): Promise<void> };
+  /**
+   * Cloud OCR (lib/cloud-ocr.ts, experiment): read the subtitles with the translation model instead of the local
+   * engine. `check` sends the check image and says whether the model read it.
+   */
+  cloudOcr?: {
+    get(): Promise<boolean>;
+    set(on: boolean): Promise<void>;
+    check(): Promise<{ ok: true; read: string } | { ok: false; why: string }>;
+  };
   /** Calls `cb` with every `job-state` broadcast from the service worker. */
   onJobState(cb: (state: JobState) => void): void;
   pickRegion(tabId: number): Promise<RegionPickResult>;
@@ -455,16 +465,43 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
   const ocrGpuBox = el('div', { id: 'ocr-gpu-box' }, ocrGpuStatus, el('div', { class: 'row' }, ocrGpuRetryBtn));
   ocrGpuBox.hidden = true;
   const cloudOcrInput = el('input', { id: 'cloud-ocr', type: 'checkbox' });
+  const cloudOcrStatus = el('p', { id: 'cloud-ocr-status', class: 'status', 'aria-live': 'polite' });
   const cloudOcrBox = el(
     'div',
     { id: 'cloud-ocr-box' },
     el('label', { class: 'check' }, cloudOcrInput, t('settingsCloudOcr')),
     el('p', { class: 'status' }, t('settingsCloudOcrHint')),
+    el(
+      'p',
+      { class: 'status' },
+      t('settingsCloudOcrPrivacy'),
+      ' ',
+      el('a', { href: GEMINI_TERMS_URL, target: '_blank', rel: 'noopener' }, t('settingsCloudOcrTerms')),
+    ),
+    cloudOcrStatus,
   );
   cloudOcrBox.hidden = !deps.cloudOcr;
   if (deps.cloudOcr) {
-    void deps.cloudOcr.get().then((on) => (cloudOcrInput.checked = on));
-    cloudOcrInput.addEventListener('change', () => void deps.cloudOcr!.set(cloudOcrInput.checked));
+    const cloud = deps.cloudOcr;
+    void cloud.get().then((on) => (cloudOcrInput.checked = on));
+    cloudOcrInput.addEventListener('change', async () => {
+      if (!cloudOcrInput.checked) {
+        cloudOcrStatus.textContent = '';
+        return void (await cloud.set(false));
+      }
+      // Turned on only once the model has read the check image: a text-only model would read nothing in a scan.
+      cloudOcrInput.disabled = true;
+      cloudOcrStatus.textContent = t('settingsCloudOcrChecking');
+      const r = await cloud.check();
+      cloudOcrInput.disabled = false;
+      if (r.ok) {
+        await cloud.set(true);
+        cloudOcrStatus.textContent = t('settingsCloudOcrOk', r.read);
+      } else {
+        cloudOcrInput.checked = false;
+        cloudOcrStatus.textContent = t('settingsCloudOcrFailed', r.why);
+      }
+    });
   }
   const duckInput = el('input', { id: 'dub-duck', type: 'number', min: '0', max: '1', step: '0.05' });
   const dubRateInput = el('input', {

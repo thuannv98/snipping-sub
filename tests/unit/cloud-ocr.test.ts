@@ -1,7 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
-import { fetchCloudOcr, isCloudOcrMsg, parseCloudOcrReply } from '../../lib/cloud-ocr';
+import { cloudCheckPassed, fetchCloudOcr, isCloudOcrMsg, parseCloudOcrReply } from '../../lib/cloud-ocr';
 
-const TARGET = { baseUrl: 'https://generativelanguage.googleapis.com/v1beta/', model: 'gemini-x', apiKey: 'KEY123' };
+const TARGET = {
+  provider: 'gemini' as const,
+  baseUrl: 'https://generativelanguage.googleapis.com/v1beta/',
+  model: 'gemini-x',
+  apiKey: 'KEY123',
+};
 
 const json = (body: unknown, status = 200, headers: Record<string, string> = {}) =>
   new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json', ...headers } });
@@ -71,5 +76,74 @@ describe('fetchCloudOcr', () => {
       json({ candidates: [{ content: { parts: [{ text: 'thinking...', thought: true }, { text: '["一"]' }] } }] });
     const r = await fetchCloudOcr(TARGET, 'IMG', 1, fetchFn as unknown as typeof fetch);
     expect(r).toMatchObject({ ok: true, texts: ['一'] });
+  });
+});
+
+describe('other providers', () => {
+  it('Anthropic: image block with the key header, and reads the text blocks and usage', async () => {
+    const fetchFn = vi.fn(async (_u: string, _i?: RequestInit) =>
+      json({ content: [{ type: 'text', text: '["一","二"]' }], usage: { input_tokens: 700, output_tokens: 8 } }),
+    );
+    const target = {
+      provider: 'anthropic' as const,
+      baseUrl: 'https://api.anthropic.com/v1',
+      model: 'claude-x',
+      apiKey: 'K',
+    };
+    const r = await fetchCloudOcr(target, 'IMG', 2, fetchFn as unknown as typeof fetch, () => 0);
+    expect(r).toMatchObject({ ok: true, texts: ['一', '二'], inTokens: 700, outTokens: 8 });
+    const [url, init] = fetchFn.mock.calls[0]!;
+    expect(url).toBe('https://api.anthropic.com/v1/messages');
+    expect((init!.headers as Record<string, string>)['x-api-key']).toBe('K');
+    const body = JSON.parse(init!.body as string);
+    expect(body.model).toBe('claude-x');
+    expect(body.messages[0].content[0]).toEqual({
+      type: 'image',
+      source: { type: 'base64', media_type: 'image/jpeg', data: 'IMG' },
+    });
+  });
+
+  it('OpenAI-compatible: data URL image part with a bearer key, no temperature, and reads the message', async () => {
+    const fetchFn = vi.fn(async (_u: string, _i?: RequestInit) =>
+      json({
+        choices: [{ message: { content: '```json\n["一"]\n```' } }],
+        usage: { prompt_tokens: 500, completion_tokens: 5 },
+      }),
+    );
+    const target = {
+      provider: 'openai' as const,
+      baseUrl: 'https://api.example.test/v1/',
+      model: 'gpt-x',
+      apiKey: 'K',
+    };
+    const r = await fetchCloudOcr(target, 'IMG', 1, fetchFn as unknown as typeof fetch, () => 0);
+    expect(r).toMatchObject({ ok: true, texts: ['一'], inTokens: 500, outTokens: 5 });
+    const [url, init] = fetchFn.mock.calls[0]!;
+    expect(url).toBe('https://api.example.test/v1/chat/completions');
+    expect((init!.headers as Record<string, string>).Authorization).toBe('Bearer K');
+    const body = JSON.parse(init!.body as string);
+    expect(body.temperature).toBeUndefined();
+    expect(body.messages[1].content[0]).toEqual({
+      type: 'image_url',
+      image_url: { url: 'data:image/jpeg;base64,IMG' },
+    });
+  });
+
+  it('reads an OpenAI-style error envelope, key masked', async () => {
+    const fetchFn = async () =>
+      json({ error: { type: 'invalid_request_error', message: 'image input not supported, key K' } }, 400);
+    const target = { provider: 'openai' as const, baseUrl: 'https://x.test/v1', model: 'm', apiKey: 'K' };
+    const r = await fetchCloudOcr(target, 'IMG', 1, fetchFn as unknown as typeof fetch);
+    expect(r).toMatchObject({ ok: false, status: 400 });
+    expect(r.ok ? '' : r.error).toContain('image input not supported');
+    expect(r.ok ? '' : r.error).not.toMatch(/key K\b/);
+  });
+});
+
+describe('cloudCheckPassed', () => {
+  it('passes when the model read the digits of the check line', () => {
+    expect(cloudCheckPassed({ ok: true, texts: ['我们今天一起去看电影 2 4 6 8'], ms: 1 })).toBe(true);
+    expect(cloudCheckPassed({ ok: true, texts: [''], ms: 1 })).toBe(false);
+    expect(cloudCheckPassed({ ok: false, error: 'x' })).toBe(false);
   });
 });

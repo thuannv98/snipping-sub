@@ -61,7 +61,7 @@ import {
   type CropImage,
   type OcrStartInfo,
 } from './scan-diag';
-import { SLOW_MACHINE_NOTICE_KEY, decidePace, scanProgress } from './scan-pace';
+import { SLOW_MACHINE_NOTICE_KEY, SLOW_SCAN_POLLS, SLOW_SCAN_RATE, decidePace, scanProgress } from './scan-pace';
 import { CLOUD_OCR_ITEM } from './cloud-ocr';
 import { dropLogoFragments } from './watermark';
 
@@ -596,6 +596,7 @@ export function createScanDriver(deps: ScanDriverDeps = chromeScanDriverDeps()):
       let progress = 0;
       let slowMachine = false;
       let slowChecked = false;
+      let slowPolls = 0;
       let st: ScanState | undefined;
       for (;;) {
         await deps.sleep(POLL_MS, signal);
@@ -621,9 +622,17 @@ export function createScanDriver(deps: ScanDriverDeps = chromeScanDriverDeps()):
         }
         const backlog = st.backlog ?? 0;
         longestBacklog = Math.max(longestBacklog, backlog);
-        if (!slowChecked && capture?.backend) {
+        // The machine is slow when OCR runs on WASM, or when the pace has held the rate at SLOW_SCAN_RATE or less for
+        // SLOW_SCAN_POLLS polls (WebGPU on a weak GPU). Told once per machine, never in a cloud OCR scan.
+        slowPolls = playing && !control && cap <= SLOW_SCAN_RATE ? slowPolls + 1 : 0;
+        if (
+          !slowChecked &&
+          !cloudOcr &&
+          capture?.backend &&
+          (capture.backend === 'wasm' || slowPolls >= SLOW_SCAN_POLLS)
+        ) {
           slowChecked = true;
-          slowMachine = capture.backend === 'wasm' && (await firstSlowScan(deps));
+          slowMachine = await firstSlowScan(deps);
         }
         // A control scan (B-01) must keep its fixed 1x, so it is never paced.
         if (playing && !control) {

@@ -1,14 +1,20 @@
 # Quyền riêng tư
 
-Tool không có máy chủ riêng và không thu thập gì về bạn. Mọi việc đọc chữ trên video đều làm ngay trên máy bạn. Dưới
-đây là mọi thứ tool gửi đi hoặc tải về qua mạng.
+Tool không có máy chủ riêng và không thu thập gì về bạn. Mặc định, mọi việc đọc chữ trên video đều làm ngay trên máy
+bạn; chỉ khi bạn tự bật "Đọc chữ bằng AI qua mạng" thì ảnh vùng phụ đề mới được gửi đi (xem dưới). Dưới đây là mọi thứ
+tool gửi đi hoặc tải về qua mạng.
 
 ## Những gì rời khỏi máy
 
 - **Chữ phụ đề, gửi tới nhà cung cấp dịch mà bạn chọn** (mặc định là Google Gemini; hoặc Anthropic, OpenAI, hay một
-  địa chỉ tương thích OpenAI do bạn tự nhập). Chỉ có chữ phụ đề mà tool đọc được. Tool không gửi hình ảnh video, cũng
-  không gửi địa chỉ trang bạn đang xem. Nếu bạn lập bảng thuật ngữ, các mục có chữ gốc xuất hiện trong một lô phụ đề
+  địa chỉ tương thích OpenAI do bạn tự nhập). Chỉ có chữ phụ đề mà tool đọc được. Tool không gửi hình ảnh video (trừ
+  khi bạn bật đọc chữ qua mạng, mục dưới), cũng không gửi địa chỉ trang bạn đang xem. Nếu bạn lập bảng thuật ngữ, các mục có chữ gốc xuất hiện trong một lô phụ đề
   được gửi kèm lô đó tới cùng nhà cung cấp.
+- **Ảnh vùng phụ đề, khi bạn bật "Đọc chữ bằng AI qua mạng"** (Cài đặt, tắt sẵn; dành cho máy đọc chữ chậm). Tool
+  gửi ảnh tới cùng nhà cung cấp và model bạn chọn để dịch, nhờ model đọc chữ thay cho máy bạn. Mỗi ảnh là dải ngang ở
+  chân màn hình, đúng vùng phụ đề bạn đã chọn, ghép nhiều khung vào một ảnh; phía sau chữ có thể thấy một phần cảnh phim.
+  Tool không gửi âm thanh, không gửi cả khung hình và không gửi địa chỉ trang. Một tập 10 phút gửi khoảng 900 dải như
+  vậy, trong vài chục lượt gọi. Lúc bật, tool gửi thêm một ảnh mẫu do tool tự vẽ để kiểm tra model đọc được ảnh.
 - **Câu đã dịch, khi bạn bật lồng tiếng và giọng đọc là giọng trực tuyến.** Tool đọc bằng giọng có sẵn của trình
   duyệt. Một số giọng chạy qua mạng, ví dụ các giọng có chữ "Online" hoặc "Natural" trên Edge (của Microsoft) hay giọng
   "Google" trên Chrome: với những giọng này, trình duyệt gửi câu cần đọc tới máy chủ của Microsoft hoặc Google. **Giọng
@@ -32,7 +38,8 @@ Tool không có máy chủ riêng và không thu thập gì về bạn. Mọi vi
 
 ## Điều khoản của nhà cung cấp
 
-- Với key miễn phí của Google Gemini, Google có thể dùng nội dung bạn gửi lên, ở đây là chữ phụ đề, để cải thiện các
+- Với key miễn phí của Google Gemini, Google có thể dùng nội dung bạn gửi lên, ở đây là chữ phụ đề (và ảnh vùng phụ
+  đề nếu bạn bật đọc chữ qua mạng), để cải thiện các
   sản phẩm của Google. Nếu bạn bật trả phí cho key thì Google không dùng nội dung đó. Xem điều khoản về dữ liệu trên
   [trang giá của Google](https://aistudio.google.com/docs/pricing).
 - Với nhà cung cấp khác, điều khoản của chính nhà cung cấp đó áp dụng.

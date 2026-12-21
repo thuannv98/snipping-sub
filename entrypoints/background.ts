@@ -77,7 +77,7 @@ import { checkBgSender } from '../lib/sender-policy';
 import { createStore, episodeKey } from '../lib/store';
 import { createRunTimer, TIMING_DIAG_KEY } from '../lib/timing';
 import { changeEpisodeOffset, isEpisodeOffsetMsg, leadWithOffset } from '../lib/timing-offset';
-import { translateCues } from '../lib/translate';
+import { toLlmProvider, translateCues } from '../lib/translate';
 import { fetchCloudOcr, isCloudOcrMsg, type CloudOcrMsg, type CloudOcrReply } from '../lib/cloud-ocr';
 import { resolveBaseUrl } from '../lib/store';
 import type { Episode, JobState } from '../lib/types';
@@ -443,16 +443,15 @@ export default defineBackground(() => {
       }
       if (msg?.to !== 'bg') return;
       if (isCloudOcrMsg(msg)) {
-        // Cloud OCR experiment (lib/cloud-ocr.ts): the offscreen document sends stacked subtitle crops; read them
-        // with the Gemini key and model of the translation settings.
+        // Cloud OCR (lib/cloud-ocr.ts): the offscreen document sends stacked subtitle crops, the popup its check image;
+        // read them with the provider, key and model of the translation settings.
         void (async (): Promise<CloudOcrReply> => {
           const settings = await store.getSettings();
-          if (settings.provider !== 'gemini')
-            return { ok: false, error: 'cloud OCR needs Gemini as the translation provider' };
           const baseUrl = resolveBaseUrl(settings);
           const apiKey = await store.getKey(settings.provider, baseUrl);
-          if (!apiKey) return { ok: false, error: 'no Gemini key' };
-          return fetchCloudOcr({ baseUrl, model: settings.model, apiKey }, msg.image, msg.count);
+          if (!apiKey) return { ok: false, error: 'no API key' };
+          const provider = toLlmProvider(settings.provider);
+          return fetchCloudOcr({ provider, baseUrl, model: settings.model, apiKey }, msg.image, msg.count);
         })()
           .catch((e: unknown): CloudOcrReply => ({ ok: false, error: e instanceof Error ? e.message : String(e) }))
           .then(sendResponse);
