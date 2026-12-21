@@ -1474,5 +1474,13 @@
   "settingsSpeechifyKeyNone": {
     "message": "Chưa có key Speechify: giọng Speechify sẽ không đọc.",
     "description": "EXPERIMENT: no Speechify key stored."
+  },
+  "speechifyError": {
+    "message": "Speechify không đọc được: $1",
+    "description": "EXPERIMENT: a Speechify line failed; $1 is the reason (HTTP status and API error, or a network error)."
+  },
+  "speechifyBlocked": {
+    "message": "trình duyệt chặn phát tiếng, bấm vào trang một lần",
+    "description": "EXPERIMENT: reason shown when the browser blocks audio before a user click."
   }
 }

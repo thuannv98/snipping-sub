@@ -148,7 +148,18 @@ export default defineContentScript({
       },
       player: createClipPlayer(),
       log: (line) => console.debug(line),
+      onError(reason) {
+        // EXPERIMENT: say why on the overlay, at most once every 10 s.
+        const now = Date.now();
+        if (now - lastSpeechifyError < 10_000) return;
+        lastSpeechifyError = now;
+        controller.overlay?.notice(
+          t('speechifyError', reason === 'not-allowed' ? t('speechifyBlocked') : reason),
+          8000,
+        );
+      },
     });
+    let lastSpeechifyError = 0;
     /** The Speechify voice id the user chose for dubbing, from the last options applied. */
     let speechifyChoice: string | undefined;
     const activation = (navigator as { userActivation?: { isActive: boolean; hasBeenActive: boolean } }).userActivation;

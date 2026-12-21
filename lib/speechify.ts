@@ -221,6 +221,8 @@ export interface SpeechifySynthDeps {
   fetchAudio(text: string, voice: string): Promise<SpeechifyTtsReply>;
   player: ClipPlayer;
   log?(line: string): void;
+  /** A line could not be read with Speechify: why, `not-allowed` when the browser blocked the sound. */
+  onError?(reason: string): void;
 }
 
 export interface SpeechifySynth extends DubSynth {
@@ -304,6 +306,7 @@ export function createSpeechifySynth(deps: SpeechifySynthDeps): SpeechifySynth {
           if (mine !== token) return;
           current = null;
           deps.log?.(`speechify: ${e.name}: ${e.message}`);
+          deps.onError?.(e.name === 'NotAllowedError' ? 'not-allowed' : e.message);
           u.onerror?.({ error: e.name === 'NotAllowedError' ? 'not-allowed' : 'speechify' });
         });
     },

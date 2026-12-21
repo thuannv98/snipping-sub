@@ -51,11 +51,12 @@ function popupSpeech(): PopupSpeech | undefined {
       player.stop();
       const sp = speechifyVoiceId(voice);
       if (sp) {
-        void speechifyKey()
+        return speechifyKey()
           .then((key) => fetchSpeechify(key, text, sp))
-          .then((r) => (r.ok ? player.play(base64ToBlob(r.data, r.mime), rate) : console.warn('speechify:', r.error)))
-          .catch((e) => console.warn('speechify:', e));
-        return;
+          .then((r) => {
+            if (!r.ok) throw new Error(r.error);
+            return player.play(base64ToBlob(r.data, r.mime), rate);
+          });
       }
       const u = new SpeechSynthesisUtterance(text);
       // The object from the current list: one from an older list is read with the browser's default voice.

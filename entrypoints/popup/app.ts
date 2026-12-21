@@ -177,8 +177,11 @@ export interface PopupSpeech {
   getVoices(): DubVoice[];
   /** Calls `cb` on every `voiceschanged` (the list loaded, or Edge added its online voices). */
   onVoicesChanged(cb: () => void): void;
-  /** Reads `text` with `voice` (the browser's default when undefined) at `rate`, stopping anything read before. */
-  speak(text: string, voice: DubVoice | undefined, rate: number): void;
+  /**
+   * Reads `text` with `voice` (the browser's default when undefined) at `rate`, stopping anything read before. May
+   * return a promise that rejects with the reason the line could not be read (EXPERIMENT: Speechify voices).
+   */
+  speak(text: string, voice: DubVoice | undefined, rate: number): void | Promise<void>;
 }
 
 /** Downloads `blob` as `name` through a temporary link: no permission needed, nothing leaves the machine. */
@@ -1298,7 +1301,10 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
   dubVoiceTestBtn.addEventListener('click', () => {
     const v = voiceInUse().voice;
     if (!deps.speech || !v || !dubOpts) return;
-    deps.speech.speak(t('dubVoiceSample'), v, rateFor(dubOpts, v.name));
+    dubVoiceStatus.textContent = '';
+    void Promise.resolve(deps.speech.speak(t('dubVoiceSample'), v, rateFor(dubOpts, v.name))).catch((e: Error) => {
+      dubVoiceStatus.textContent = t('speechifyError', e.message);
+    });
   });
 
   deps.speech?.onVoicesChanged(() => renderVoices());
