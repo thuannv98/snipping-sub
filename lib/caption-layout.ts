@@ -300,8 +300,11 @@ export function layoutCaption(input: CaptionLayoutInput): CaptionLayout {
  * the picture's shape differs from the box's; anything else, or an unknown picture size, fills the box.
  */
 export function videoFrameRect(box: Rect, videoWidth: number, videoHeight: number, objectFit = 'contain'): Rect {
-  if (!(videoWidth > 0 && videoHeight > 0 && box.width > 0 && box.height > 0)) return { ...box };
-  if (objectFit !== 'contain' && objectFit !== 'scale-down') return { ...box };
+  // Copied field by field: `box` is usually a DOMRect, whose fields are getters on its prototype, so `{ ...box }` is an
+  // empty object. YouTube's player (object-fit: cover) took this path, and every caption was placed at NaN, off screen.
+  const whole = { left: box.left, top: box.top, width: box.width, height: box.height };
+  if (!(videoWidth > 0 && videoHeight > 0 && box.width > 0 && box.height > 0)) return whole;
+  if (objectFit !== 'contain' && objectFit !== 'scale-down') return whole;
   let scale = Math.min(box.width / videoWidth, box.height / videoHeight);
   if (objectFit === 'scale-down') scale = Math.min(1, scale);
   const width = videoWidth * scale;
