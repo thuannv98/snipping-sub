@@ -182,6 +182,33 @@ describe('videoFrameRect and regionInFrame', () => {
   });
 });
 
+describe('videoFrameRect with a DOMRect', () => {
+  it('copies it field by field: its fields are prototype getters, which a spread drops (YouTube, object-fit cover)', () => {
+    // What getBoundingClientRect returns: the fields live on the prototype, not on the object.
+    class FakeDomRect {
+      get left() {
+        return 16;
+      }
+      get top() {
+        return 68;
+      }
+      get width() {
+        return 880;
+      }
+      get height() {
+        return 660;
+      }
+    }
+    const dom = new FakeDomRect() as unknown as { left: number; top: number; width: number; height: number };
+    expect({ ...dom }).toEqual({}); // why the old `{ ...box }` broke
+    const whole = { left: 16, top: 68, width: 880, height: 660 };
+    expect(videoFrameRect(dom, 320, 240, 'cover')).toEqual(whole);
+    expect(videoFrameRect(dom, 0, 0)).toEqual(whole);
+    // The contain path computes its own rectangle, so it was never affected.
+    expect(videoFrameRect(dom, 880, 660, 'contain')).toEqual(whole);
+  });
+});
+
 describe('caption style storage', () => {
   it('cleans up what is stored and falls back to the default', () => {
     const s = sanitizeCaptionStyle(
