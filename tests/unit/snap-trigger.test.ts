@@ -248,8 +248,8 @@ describe('snapDecision', () => {
         maxQueue = Math.max(maxQueue, queue);
       }
       // About ten minutes of video. The queue stays near CHANGE_BACKLOG_LIMIT_SECONDS of work, not hundreds of seconds.
-      expect(CHANGE_BACKLOG_LIMIT_SECONDS).toBe(3);
-      expect(backlogSeconds(maxQueue, [readMs])).toBeLessThan(3.5);
+      expect(CHANGE_BACKLOG_LIMIT_SECONDS).toBe(1);
+      expect(backlogSeconds(maxQueue, [readMs])).toBeLessThan(1.5);
       // And it still reads as many frames as OCR can: close to one per CHANGE_THROTTLE_MARGIN reads.
       expect(snaps).toBeGreaterThan(((18_000 * tickMs) / (readMs * CHANGE_THROTTLE_MARGIN)) * 0.95);
     });

@@ -392,6 +392,9 @@ export function createScanDriver(deps: ScanDriverDeps = chromeScanDriverDeps()):
     let capChanges = 0;
     let lowestCap = rate;
     let longestBacklog = 0;
+    /** Pace polls while the region changed faster than OCR reads, and in all (C-04). */
+    let outpacePolls = 0;
+    let pacePolls = 0;
     let paceNote = '';
 
     /**
@@ -626,7 +629,10 @@ export function createScanDriver(deps: ScanDriverDeps = chromeScanDriverDeps()):
             backlog,
             ocrMs: st.ocrMs,
             framesPerVideoSecond: st.framesPerVideoSecond,
+            changesOutpaceOcr: st.changesOutpaceOcr,
           });
+          pacePolls++;
+          if (st.changesOutpaceOcr) outpacePolls++;
           if (d.cap !== cap) {
             cap = d.cap;
             capChanges++;
@@ -704,7 +710,7 @@ export function createScanDriver(deps: ScanDriverDeps = chromeScanDriverDeps()):
       clockListeners.delete(onClock);
       if (lastT !== undefined && !pageNote) pageNote = `last video clock: second ${lastT.toFixed(1)}`;
       if (!control && box)
-        paceNote = ` OCR pace: rate capped ${capChanges} time${capChanges === 1 ? '' : 's'}${lowestCap < rate ? `, lowest ${lowestCap}x` : ''}, longest OCR backlog at a poll ${longestBacklog.toFixed(1)} s.`;
+        paceNote = ` OCR pace: rate capped ${capChanges} time${capChanges === 1 ? '' : 's'}${lowestCap < rate ? `, lowest ${lowestCap}x` : ''}, longest OCR backlog at a poll ${longestBacklog.toFixed(1)} s, region changing faster than OCR on ${outpacePolls}/${pacePolls} polls.`;
       // WebGPU failed mid-scan: later scans on this machine skip it until the version changes (lib/ocr-backend.ts).
       if (capture?.backendSwitch && plan?.ask === 'auto')
         await rememberGpuFailure(deps, 'scan', capture.backendSwitch.reason);

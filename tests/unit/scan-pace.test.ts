@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { MIN_SCAN_RATE, QUEUE_LIMIT_SECONDS, decidePace, scanProgress, type PaceInput } from '../../lib/scan-pace';
-import { backlogSeconds } from '../../lib/snap-trigger';
+import {
+  DENSE_GAP_SECONDS,
+  MIN_SCAN_RATE,
+  QUEUE_LIMIT_SECONDS,
+  THROTTLE_SPACING,
+  decidePace,
+  scanProgress,
+  type PaceInput,
+} from '../../lib/scan-pace';
+import { backlogSeconds, snapDecision } from '../../lib/snap-trigger';
 
 const BASE: PaceInput = { requestedRate: 8, cap: 8, backlog: 0, ocrMs: 40, framesPerVideoSecond: 3 };
 
@@ -234,5 +242,141 @@ describe('pace on a simulated slow machine (fake clock, fake OCR)', () => {
     expect(r.minCap).toBeLessThan(2);
     expect(r.cap).toBe(8);
     expect(r.longestAboveSeconds).toBeLessThanOrEqual(1);
+  });
+});
+
+describe('decidePace with a region that changes faster than OCR reads', () => {
+  it('sets the rate from the OCR speed, so a snap still comes every DENSE_GAP_SECONDS of video', () => {
+    // 105 ms per frame (Windows, WebGPU): snaps every 131 ms of wall clock, so 3.8x keeps them 0.5 s of video apart.
+    const d = decidePace({
+      ...BASE,
+      cap: 1,
+      ocrMs: 105,
+      backlog: 1.2,
+      framesPerVideoSecond: 10,
+      changesOutpaceOcr: true,
+    });
+    expect(d.denseCap).toBeCloseTo((DENSE_GAP_SECONDS * 1000) / (THROTTLE_SPACING * 105), 6);
+    expect(d).toMatchObject({ cap: 3.5, reason: 'raise' });
+    // 167 ms (Windows, WASM): 2x.
+    expect(decidePace({ ...BASE, cap: 1, ocrMs: 167, backlog: 1.2, changesOutpaceOcr: true }).cap).toBe(2);
+    // Never above the requested rate, nor below the floor.
+    expect(decidePace({ ...BASE, requestedRate: 2, cap: 2, ocrMs: 10, changesOutpaceOcr: true }).cap).toBe(2);
+    expect(decidePace({ ...BASE, cap: 2, ocrMs: 2000, changesOutpaceOcr: true }).cap).toBe(MIN_SCAN_RATE);
+  });
+
+  it('still slows down when the queue is past the limit anyway', () => {
+    const d = decidePace({
+      ...BASE,
+      cap: 3.5,
+      ocrMs: 105,
+      backlog: 5,
+      framesPerVideoSecond: 10,
+      changesOutpaceOcr: true,
+    });
+    expect(d.cap).toBeLessThan(3.5);
+  });
+
+  it('uses the queue rules when OCR time is unknown', () => {
+    expect(decidePace({ ...BASE, ocrMs: undefined, backlog: 2, changesOutpaceOcr: true }).cap).toBe(7.5);
+  });
+});
+
+describe('a scan simulated with the snap trigger, the OCR queue and the pace together', () => {
+  /**
+   * Ticks every 33 ms of wall clock (the offscreen tick), OCR reads one frame every `ocrMs`, the driver polls the pace
+   * every 500 ms. `changes(vt)` says which picture the region shows at video second `vt`: a new number means changed.
+   */
+  function simulate(ocrMs: number, picture: (vt: number) => number, videoSeconds = 577) {
+    const W = 8;
+    const H = 4;
+    const img = (n: number) => {
+      const g = new Uint8Array(W * H);
+      // A different 4x4 cell pattern per picture number, enough for regionChanged.
+      for (let i = 0; i < g.length; i++) g[i] = (i * 37 + n * 101) % 2 ? 240 : 20;
+      return g;
+    };
+    const tickMs = 33;
+    let wall = 0;
+    let vt = 0;
+    let cap = 8;
+    let queue = 0;
+    let busyUntil = 0;
+    let lastGray: Uint8Array | null = null;
+    let lastVt: number | null = null;
+    let lastWall: number | null = null;
+    let lastThrottled = -Infinity;
+    let frames = 0;
+    let maxQueue = 0;
+    let maxGap = 0;
+    while (vt < videoSeconds) {
+      while (queue > 0 && busyUntil <= wall) {
+        queue--;
+        busyUntil = Math.max(busyUntil, wall - tickMs) + ocrMs;
+      }
+      const n = picture(vt);
+      const d = snapDecision({
+        gray: img(n),
+        lastGray,
+        w: W,
+        h: H,
+        vt,
+        lastVt,
+        backlog: backlogSeconds(queue, [ocrMs]),
+        wallMs: wall,
+        lastWallMs: lastWall,
+        ocrMs,
+      });
+      if (d.reason === 'change-throttled') lastThrottled = wall;
+      if (d.snap) {
+        if (lastVt !== null) maxGap = Math.max(maxGap, vt - lastVt);
+        queue++;
+        frames++;
+        lastGray = img(n);
+        lastVt = vt;
+        lastWall = wall;
+      }
+      maxQueue = Math.max(maxQueue, queue);
+      if (wall % 495 < tickMs) {
+        cap = decidePace({
+          requestedRate: 8,
+          cap,
+          backlog: backlogSeconds(queue, [ocrMs]),
+          ocrMs,
+          framesPerVideoSecond: vt >= 1 ? frames / vt : undefined,
+          changesOutpaceOcr: wall - lastThrottled < 3000,
+        }).cap;
+      }
+      wall += tickMs;
+      vt += (tickMs / 1000) * cap;
+    }
+    const ocrDone = wall + queue * ocrMs;
+    return { wallSeconds: ocrDone / 1000, maxBacklog: backlogSeconds(maxQueue, [ocrMs]), maxGap };
+  }
+
+  // Motion behind the subtitles: the region differs on every tick.
+  let tickNo = 0;
+  const alwaysChanging = () => ++tickNo;
+  // A calm region: a new line every 3 s of video and nothing else.
+  const linesOnly = (vt: number) => Math.floor(vt / 3);
+
+  it('Windows WebGPU (105 ms a frame), region always changing: about 3.5x instead of 1x, queue short', () => {
+    const r = simulate(105, alwaysChanging);
+    // At 1x the 577 s video took 513 s of playback; the dense rate is 3.5x.
+    expect(r.wallSeconds).toBeLessThan(577 / 3);
+    expect(r.maxBacklog).toBeLessThan(QUEUE_LIMIT_SECONDS);
+    // Never more than DENSE_GAP_SECONDS of video (plus a tick at the start) between two snaps once paced.
+    expect(r.maxGap).toBeLessThan(1.1);
+  });
+
+  it('Windows WASM (167 ms a frame), region always changing: about 2x', () => {
+    const r = simulate(167, alwaysChanging);
+    expect(r.wallSeconds).toBeLessThan(577 / 1.8);
+    expect(r.maxBacklog).toBeLessThan(QUEUE_LIMIT_SECONDS);
+  });
+
+  it('a calm region on a fast machine stays at the requested 8x', () => {
+    const r = simulate(17, linesOnly);
+    expect(r.wallSeconds).toBeLessThan(577 / 7.5);
   });
 });

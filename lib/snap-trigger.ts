@@ -14,13 +14,13 @@
 //
 // A snap triggered by change is never dropped, but it can be put off. The pace (lib/scan-pace.ts) slows playback to
 // keep the queue short, and it stops at 1x. When the region changes faster than OCR reads even at 1x (motion behind the
-// subtitles, a jittery stream: a Windows WebGPU run snapped 10.6 frames per video second at 101 ms each and ended with
-// 1357 frames still queued), the queue grew without bound. So once the queue holds CHANGE_BACKLOG_LIMIT_SECONDS of
+// subtitles: a Windows WebGPU run snapped 10.6 frames per video second at 101 ms each and ended with 1357 frames still
+// queued), the queue grew without bound. So once the queue holds CHANGE_BACKLOG_LIMIT_SECONDS of
 // work, a change snap waits until CHANGE_THROTTLE_MARGIN times the recent OCR time has passed on the wall clock since
 // the last snap. The last snapped thumbnail is kept, so the change still counts and is snapped as soon as the wait is
 // over: a line is read late, not lost, unless it lasts less than about one OCR read.
 
-import { QUEUE_LIMIT_SECONDS } from './scan-pace';
+import { THROTTLE_SPACING } from './scan-pace';
 
 /**
  * Thumbnail size. 64x16 put a character of a 1280-wide crop into about one pixel column and smeared it into its
@@ -47,12 +47,13 @@ export const MAX_SNAP_GAP_SECONDS = 0.5;
  */
 export const CADENCE_BACKLOG_LIMIT_SECONDS = 1;
 /**
- * From this much OCR work queued (estimated wall seconds), change snaps are spaced by the OCR time. The pace's own
- * limit: below it the pace alone keeps the queue short.
+ * From this much OCR work queued (estimated wall seconds), change snaps are spaced by the OCR time. Under the pace's
+ * hold mark (QUEUE_HOLD_SECONDS), so a region that changes all the time is handled by spacing the snaps, and the pace
+ * sets the rate from the OCR speed (`changesOutpaceOcr` in lib/scan-pace.ts) instead of slowing to 1x.
  */
-export const CHANGE_BACKLOG_LIMIT_SECONDS = QUEUE_LIMIT_SECONDS;
+export const CHANGE_BACKLOG_LIMIT_SECONDS = 1;
 /** Spacing of change snaps past that backlog, in recent OCR times: above 1 so the queue drains instead of holding. */
-export const CHANGE_THROTTLE_MARGIN = 1.25;
+export const CHANGE_THROTTLE_MARGIN = THROTTLE_SPACING;
 /** OCR time per frame assumed before any frame has been read (ms). M1 measured 28 to 39 ms on a 540x135 crop. */
 export const DEFAULT_OCR_MS = 40;
 
