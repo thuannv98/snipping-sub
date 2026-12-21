@@ -268,6 +268,8 @@ Hiện bản dịch luôn nằm cạnh vùng phụ đề, chữ trắng trên n�
 ---
  
 ## H-04. Nghiệm thu M3
+
+**Trạng thái (21/12/2026):** tác giả đã thử bản `dev_m3-build` `0d81ad3` (`dev_m3` tại `35ce147`) trên Windows 11, Chrome 159, và báo ổn. Bản này có: phanh chụp khung và tốc độ quét theo tốc độ OCR (C-04, nhánh `fix/snap-throttle` và `fix/dense-pace`); sửa lỗi bản dịch không hiện trên YouTube (`fix/yt-overlay-frame`: video `object-fit: cover` làm khung video thành đối tượng rỗng, chữ và bảng chỉnh kiểu chữ bị đặt ở góc trang); tùy chọn "Đọc chữ bằng AI qua mạng" (`exp/cloud-ocr`, tắt sẵn). Lượt đo trên cùng video YouTube 577 giây trước các bản sửa: CPU 413 giây, GPU 697 giây; sau phanh: CPU 317 giây, GPU 534 giây; đọc chữ qua Gemini: 185 giây. Chưa làm: H-04 cần đường dẫn bản phát hành, tức chờ C-09 (số phiên bản, LICENSE, tag đầu tiên), rồi một người thứ hai tự cài.
  
 **Người làm:** Người, cùng một người thứ hai.
  
