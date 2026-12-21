@@ -60,6 +60,7 @@ import {
   type RepairLine,
 } from './llm';
 import { buildCastMessage, CAST_MAX_TOKENS, CAST_SYSTEM, parseCast, withCast } from './cast';
+import { AD_CUE_TEXT, isAdReply } from './ad-cue';
 import { checkGlossary, selectGlossary, withGlossary, type GlossaryEntry } from './glossary';
 import { resolveBaseUrl } from './store';
 import type { Cast, Cue, Settings } from './types';
@@ -404,6 +405,11 @@ export async function translateCues(
     if (vi === undefined) return void reasons.set(i, 'missing');
     if (vi === '-') {
       cues[i]!.text = '';
+      return void reasons.delete(i);
+    }
+    // An ad line (lib/ad-cue.ts): shown as a note so viewers know why nothing is translated there.
+    if (isAdReply(vi)) {
+      cues[i]!.text = AD_CUE_TEXT;
       return void reasons.delete(i);
     }
     const bad = badOutput(vi);
