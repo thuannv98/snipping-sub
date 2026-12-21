@@ -137,6 +137,7 @@ export default defineContentScript({
     // EXPERIMENT (lib/speechify.ts): the browser's voices plus Speechify's, fetched through the service worker.
     const synth = createSpeechifySynth({
       base: pageSynth as unknown as DubSynth | undefined,
+      browserUtterance: (text) => new SpeechSynthesisUtterance(text) as unknown as DubUtterance,
       fetchAudio: async (text, voice) => {
         const msg: SpeechifyTtsMsg = { to: 'bg', type: 'speechify-tts', text, voice };
         return (
@@ -165,7 +166,8 @@ export default defineContentScript({
     const activation = (navigator as { userActivation?: { isActive: boolean; hasBeenActive: boolean } }).userActivation;
     const dub = createDubDriver({
       synth,
-      createUtterance: (text) => new SpeechSynthesisUtterance(text) as unknown as DubUtterance,
+      // A plain object: the Speechify synth makes the real SpeechSynthesisUtterance for browser voices only.
+      createUtterance: (text) => ({ text, lang: '', rate: 1, voice: null, onstart: null, onend: null, onerror: null }),
       source() {
         const o = controller.overlay;
         // While the page is scanned (a rescan with the translation up), nothing is read: the video runs at 8x and is

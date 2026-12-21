@@ -120,6 +120,65 @@ describe('Speechify synth (experiment)', () => {
   });
 });
 
+describe('Speechify synth with the page utterance rules (experiment)', () => {
+  /** Like Chrome: a real utterance's `voice` only takes the browser's own voices. */
+  function strictUtterance(browserVoices: DubUtterance['voice'][]) {
+    return (text: string): DubUtterance => {
+      let voice: DubUtterance['voice'] = null;
+      return {
+        text,
+        lang: '',
+        rate: 1,
+        onstart: null,
+        onend: null,
+        onerror: null,
+        get voice() {
+          return voice;
+        },
+        set voice(v) {
+          if (v && !browserVoices.includes(v)) throw new TypeError('not a SpeechSynthesisVoice');
+          voice = v;
+        },
+      };
+    };
+  }
+
+  it('a Speechify line never builds a browser utterance; a browser line gets one with the events forwarded', async () => {
+    const linh = { name: 'Linh', lang: 'vi-VN' };
+    const spoken: DubUtterance[] = [];
+    const base = {
+      speak: (u: DubUtterance) => spoken.push(u),
+      cancel: vi.fn(),
+      getVoices: () => [linh],
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    };
+    const browserUtterance = vi.fn(strictUtterance([linh]));
+    const p = fakePlayer();
+    const synth = createSpeechifySynth({ base, browserUtterance, fetchAudio: async () => ok, player: p.player });
+    const voices = synth.getVoices();
+
+    const sp = utterance('Một', 'speechify:thanh-diep');
+    sp.voice = voices.find((v) => v.voiceURI === 'speechify:thanh-diep')!;
+    synth.speak(sp);
+    await flush();
+    expect(browserUtterance).not.toHaveBeenCalled();
+    expect(p.played).toHaveLength(1);
+    p.finish();
+    await flush();
+    expect(sp.events).toEqual(['start', 'end']);
+
+    const br = utterance('Hai', '');
+    br.voice = voices[0]!;
+    synth.speak(br);
+    expect(spoken).toHaveLength(1);
+    expect(spoken[0]).not.toBe(br);
+    expect(spoken[0]!.voice).toBe(linh);
+    spoken[0]!.onend?.({});
+    expect(br.events).toEqual(['end']);
+  });
+});
+
 describe('Speechify request (experiment)', () => {
   it('sends simba-3.5, vi-VN and the key as a bearer token; reads audio_data', async () => {
     const fetchFn = vi.fn(

@@ -157,7 +157,8 @@ export function createClipPlayer(): ClipPlayer {
 
   async function playWebAudio(blob: Blob, rate: number): Promise<void> {
     ctx ??= new AudioContext();
-    if (ctx.state === 'suspended') await ctx.resume();
+    // resume() waits for a user gesture without failing: give up after 2 s rather than hang the dub.
+    if (ctx.state === 'suspended') await Promise.race([ctx.resume(), new Promise((r) => setTimeout(r, 2000))]);
     if (ctx.state !== 'running') throw Object.assign(new Error('AudioContext suspended'), { name: 'NotAllowedError' });
     const buf = await ctx.decodeAudioData(await blob.arrayBuffer());
     return new Promise((resolve) => {
@@ -217,6 +218,11 @@ export function createClipPlayer(): ClipPlayer {
 export interface SpeechifySynthDeps {
   /** The browser's speechSynthesis, if any. */
   base: DubSynth | undefined;
+  /**
+   * A real utterance for the browser (`new SpeechSynthesisUtterance`). The driver works on plain objects: a real
+   * utterance refuses a Speechify voice in its `voice` field (TypeError), so it is only made for browser voices.
+   */
+  browserUtterance?(text: string): DubUtterance;
   /** Fetches one line (through the service worker in the content script). */
   fetchAudio(text: string, voice: string): Promise<SpeechifyTtsReply>;
   player: ClipPlayer;
@@ -284,7 +290,15 @@ export function createSpeechifySynth(deps: SpeechifySynthDeps): SpeechifySynth {
       const voice = speechifyVoiceId(u.voice);
       if (!voice) {
         if (current) stopOwn();
-        base?.speak(u);
+        if (!deps.browserUtterance) return void base?.speak(u);
+        const real = deps.browserUtterance(u.text);
+        real.lang = u.lang;
+        real.rate = u.rate;
+        real.voice = u.voice;
+        real.onstart = (e) => u.onstart?.(e);
+        real.onend = (e) => u.onend?.(e);
+        real.onerror = (e) => u.onerror?.(e);
+        base?.speak(real);
         return;
       }
       if (current) stopOwn();
@@ -300,6 +314,7 @@ export function createSpeechifySynth(deps: SpeechifySynthDeps): SpeechifySynth {
           await player.play(blob, u.rate);
           if (mine !== token) return;
           current = null;
+          deps.log?.(`speechify: played: ${u.text.slice(0, 40)}`);
           u.onend?.({});
         })
         .catch((e: Error) => {
