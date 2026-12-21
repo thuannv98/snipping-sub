@@ -1,0 +1,1 @@
+function e(e){let t;try{t=new URL(e.trim())}catch{return}if(t.protocol===`https:`&&t.host)return t.origin}export{e as t};

@@ -1,0 +1,1 @@
+import{H as e}from"./store-cYeb1UNO.js";function t(t,...n){let r=e?.i18n;return typeof r?.getMessage==`function`&&r.getMessage(t,n.length?n:void 0)||t}export{t};
