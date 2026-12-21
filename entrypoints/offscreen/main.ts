@@ -1,7 +1,10 @@
 import * as ort from 'onnxruntime-web';
 import {
   CLOUD_BATCH,
+  CLOUD_GIVE_UP_IN_A_ROW,
   CLOUD_PARALLEL,
+  CLOUD_RETRY_MAX_MS,
+  CLOUD_TRIES,
   CLOUD_WAIT_MS,
   LABEL_W,
   STRIP_GAP,
@@ -694,7 +697,33 @@ const cloud = {
   outTokens: 0,
   ms: [] as number[],
   lastError: '',
+  /** Frames read on the machine because Gemini refused their batch, or after it gave up. */
+  localFrames: 0,
+  /** Video second at which the rest of the scan went to the local engine, if it did. */
+  gaveUpAt: undefined as number | undefined,
 };
+
+const localCanvas = new OffscreenCanvas(1, 1);
+const localCtx = localCanvas.getContext('2d')!;
+
+/** Reads one queued frame with the local engine (cloud OCR fallback). Undefined when it could not be read. */
+async function readLocally(shot: Shot): Promise<{ items: Item[]; height: number } | undefined> {
+  try {
+    const bmp = await createImageBitmap(await shot.blob);
+    localCanvas.width = bmp.width;
+    localCanvas.height = bmp.height;
+    localCtx.drawImage(bmp, 0, 0);
+    bmp.close();
+    const t0 = performance.now();
+    const items = await readText(localCanvas);
+    scan.ocrMs.push(Math.round(performance.now() - t0));
+    cloud.localFrames++;
+    return { items, height: localCanvas.height };
+  } catch (e) {
+    console.error('[hardsub] frame could not be read on the machine', e);
+    return undefined;
+  }
+}
 
 /** Draws `bitmaps` as numbered strips separated by magenta bars into one JPEG, base64 without the prefix. */
 async function stackStrips(bitmaps: ImageBitmap[]): Promise<{ image: string; blob: Blob }> {
@@ -726,8 +755,7 @@ async function stackStrips(bitmaps: ImageBitmap[]): Promise<{ image: string; blo
 /** Sends one stacked image to the service worker, retrying rate limits and server errors a few times. */
 async function cloudRead(image: string, count: number, gen: number): Promise<CloudOcrReply> {
   let last: CloudOcrReply = { ok: false, error: 'not sent' };
-  // Six tries, up to about a minute of waiting: a free-tier key allows about 15 calls a minute.
-  for (let attempt = 0; attempt < 6; attempt++) {
+  for (let attempt = 0; attempt < CLOUD_TRIES; attempt++) {
     if (!generations.isCurrent(gen)) return { ok: false, error: 'the scan was stopped' };
     const msg: CloudOcrMsg = { to: 'bg', type: 'cloud-ocr', image, count };
     last = ((await browser.runtime.sendMessage(msg).catch((e: unknown) => ({
@@ -739,8 +767,9 @@ async function cloudRead(image: string, count: number, gen: number): Promise<Clo
     const retryable =
       last.status === 429 || (last.status !== undefined && last.status >= 500) || last.status === undefined;
     if (!retryable) return last;
+    if (attempt === CLOUD_TRIES - 1) break;
     cloud.retries++;
-    const wait = last.ok ? 0 : Math.min(30_000, last.retryAfterMs ?? 1000 * 2 ** attempt);
+    const wait = last.ok ? 0 : Math.min(CLOUD_RETRY_MAX_MS, last.retryAfterMs ?? 1000 * 2 ** attempt);
     await new Promise((r) => setTimeout(r, wait));
   }
   return last;
@@ -768,10 +797,16 @@ async function cloudOcrLoop(
       if (!r.ok) {
         cloud.failures++;
         cloud.lastError = r.error;
-        console.error('[hardsub] cloud OCR batch failed', r.error);
-        if (++failuresInARow >= 5) {
-          ocrFatal(`cloud OCR failed 5 batches in a row: ${r.error}`);
-          return true;
+        console.error('[hardsub] cloud OCR batch refused, reading it on the machine', r.error);
+        if (++failuresInARow >= CLOUD_GIVE_UP_IN_A_ROW && cloud.gaveUpAt === undefined) {
+          cloud.gaveUpAt = b.shots[0]?.vt ?? 0;
+          log(`Cloud OCR: ${failuresInARow} batches refused in a row; reading the rest on the machine`);
+        }
+        // The same frames, in the same order, on the local engine: no stretch of video is lost.
+        for (const shot of b.shots) {
+          const got = await readLocally(shot);
+          if (!generations.isCurrent(gen)) return false;
+          if (got) useReading(got.items, shot.vt, got.height);
         }
         continue;
       }
@@ -790,6 +825,22 @@ async function cloudOcrLoop(
           : [];
         useReading(items, shot.vt, b.heights[i]!);
       });
+    }
+    // Gemini gave up: once the batches in flight are fed, read what is left on the machine, frame by frame.
+    if (cloud.gaveUpAt !== undefined) {
+      if (pending.length) {
+        await new Promise((r) => setTimeout(r, 20));
+        continue;
+      }
+      const shot = scan.queue.shift();
+      if (!shot) {
+        await new Promise((r) => setTimeout(r, 20));
+        continue;
+      }
+      const got = await readLocally(shot);
+      if (!generations.isCurrent(gen)) return false;
+      if (got) useReading(got.items, shot.vt, got.height);
+      continue;
     }
     const queued = scan.queue.length;
     if (queued && oldestSince === null) oldestSince = performance.now();
@@ -827,7 +878,7 @@ async function cloudOcrLoop(
 function cloudNote(): string | undefined {
   if (!cloud.requests && !cloud.frames) return undefined;
   const p50 = pct(cloud.ms, 50);
-  return `Cloud OCR (experiment): ${cloud.frames} frames in ${cloud.ms.length} batches of up to ${CLOUD_BATCH}, ${cloud.requests} requests (${cloud.retries} retried, ${cloud.failures} batches failed${cloud.lastError ? `, last error: ${cloud.lastError}` : ''}), ${p50} ms per request (p50), ${cloud.inTokens} tokens in, ${cloud.outTokens} out.`;
+  return `Cloud OCR (experiment): ${cloud.frames} frames in ${cloud.ms.length} batches of up to ${CLOUD_BATCH}, ${cloud.requests} requests (${cloud.retries} retried, ${cloud.failures} batches refused${cloud.lastError ? `, last error: ${cloud.lastError}` : ''}), ${p50} ms per request (p50), ${cloud.inTokens} tokens in, ${cloud.outTokens} out; ${cloud.localFrames} frames read on the machine instead${cloud.gaveUpAt !== undefined ? `, all of them from video second ${cloud.gaveUpAt.toFixed(1)} on` : ''}.`;
 }
 
 /**

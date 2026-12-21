@@ -15,6 +15,14 @@ export const CLOUD_BATCH = 24;
 export const CLOUD_PARALLEL = 3;
 /** A partial batch is sent once its oldest crop has waited this long (ms), so the lines keep coming at a slow rate. */
 export const CLOUD_WAIT_MS = 1500;
+/**
+ * Tries per batch before its frames are read on the machine instead. Short waits between them (CLOUD_RETRY_MAX_MS):
+ * the local engine is ready, so a refused batch costs less read locally than waited for.
+ */
+export const CLOUD_TRIES = 3;
+export const CLOUD_RETRY_MAX_MS = 8000;
+/** Batches refused in a row after which the rest of the scan is read on the machine. */
+export const CLOUD_GIVE_UP_IN_A_ROW = 3;
 /** Height in pixels of the bar drawn between two strips. */
 export const STRIP_GAP = 8;
 /** Width in pixels of the numbered box at the left of each strip. */
