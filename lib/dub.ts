@@ -1,3 +1,4 @@
+import { isAdCue } from './ad-cue';
 import { prepareCues } from './cue-lookup';
 import type { Cue } from './types';
 
@@ -165,11 +166,12 @@ export function calibrate(cal: Calibration, m: SpeechMeasurement): Calibration {
 
 /**
  * The cues dubbing reads: valid times, sorted by start (as `prepareCues`), and only those whose `text` has at least
- * one syllable. Cues without a translation are skipped entirely, so they neither get read nor bound the window of
- * the line before them. All indices in this module refer to the returned array.
+ * one syllable and is not the ad note (lib/ad-cue.ts). Cues without a translation are skipped entirely, so they
+ * neither get read nor bound the window of the line before them. All indices in this module refer to the returned
+ * array.
  */
 export function prepareDubCues(cues: readonly Cue[]): Cue[] {
-  return prepareCues(cues).filter((c) => c.text !== undefined && countSyllables(c.text) > 0);
+  return prepareCues(cues).filter((c) => c.text !== undefined && !isAdCue(c.text) && countSyllables(c.text) > 0);
 }
 
 /**

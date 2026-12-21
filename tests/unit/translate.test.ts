@@ -1,3 +1,4 @@
+import { AD_CUE_TEXT } from '../../lib/ad-cue';
 // Batch translation against a fake provider on a local HTTP server, ported from spike-tests/mock.mjs. A real server
 // (rather than a fetch stub) exercises callLlm's request building and SSE parsing for all three API styles.
 
@@ -274,6 +275,16 @@ describe('translateCues', () => {
     const r = await translateCues(makeCues(5), settings(), options());
     expect(seen).toHaveLength(1);
     expect(r.cues[3]!.text).toBe('');
+    expect(r.errors).toEqual([]);
+  });
+
+  it('stores "[QC]" (an ad line) as the ad note, not an error', async () => {
+    reply = (s) => ({
+      lines: translateAll(s.user).lines.replace('2. V2', '2. [QC]').replace('4. V4', '4. [quảng cáo]'),
+    });
+    const r = await translateCues(makeCues(5), settings(), options());
+    expect(r.cues[1]!.text).toBe(AD_CUE_TEXT);
+    expect(r.cues[3]!.text).toBe(AD_CUE_TEXT);
     expect(r.errors).toEqual([]);
   });
 

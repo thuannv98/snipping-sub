@@ -207,6 +207,7 @@ would not remove any permission, so it stays.
 | `lib/band.ts`                  | Subtitle band filter, run after the scan (pure)                                          |
 | `lib/denoise.ts`               | Drop broken and stray lines from the finished line list (pure)                           |
 | `lib/watermark.ts`             | Watermark filter for text repeated across many lines (pure)                              |
+| `lib/ad-cue.ts`                | The "[Quảng cáo]" note for ad lines: model answer, stored text, not dubbed (pure)        |
 | `lib/translate.ts`             | Batch translation of an episode, retries, error classification                           |
 | `lib/llm.ts`                   | Gemini, Anthropic and OpenAI-compatible calls, presets, prompts, output parsing          |
 | `lib/key-test.ts`              | The popup's "test key" call                                                              |

@@ -1,3 +1,4 @@
+import { AD_CUE_TEXT } from '../../lib/ad-cue';
 import { describe, expect, it } from 'vitest';
 import {
   CALIBRATION_WEIGHT,
@@ -55,6 +56,11 @@ describe('prepareDubCues', () => {
   it('drops cues without text or with nothing to read, and sorts by start', () => {
     const out = prepareDubCues([cue(5, 6, 'năm'), cue(1, 2), cue(2, 3, ' … '), cue(3, 4, 'ba')]);
     expect(out.map((c) => c.start)).toEqual([3, 5]);
+  });
+
+  it('does not read the ad note', () => {
+    const out = prepareDubCues([cue(1, 2, AD_CUE_TEXT), cue(3, 4, 'ba')]);
+    expect(out.map((c) => c.start)).toEqual([3]);
   });
 });
 
