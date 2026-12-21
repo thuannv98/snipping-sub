@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="vi">
+  <head>
+    <meta charset="utf-8">
+    <title>Dịch phụ đề hardsub: thử dịch bằng LLM</title>
+    <style>body{color:#1a1a1a;max-width:1200px;margin:0;padding:20px;font:14px/1.45 system-ui,sans-serif}h1{margin:0 0 4px;font-size:18px}h2{color:#444;margin:16px 0 6px;font-size:13px}p.hint{color:#666;margin:0 0 8px;font-size:12px}.grid{grid-template-columns:repeat(4,1fr);gap:8px;display:grid}.two{grid-template-columns:1fr 1fr;gap:12px;display:grid}label{color:#555;flex-direction:column;gap:3px;font-size:12px;display:flex}input,select,textarea{font:inherit;box-sizing:border-box;width:100%;padding:5px}textarea{resize:vertical;font:12px/1.4 ui-monospace,Menlo,monospace}.row{align-items:center;gap:8px;margin:12px 0;display:flex}button{font:inherit;cursor:pointer;padding:7px 14px}#status{color:#555;font-size:12px}pre{white-space:pre-wrap;background:#f4f4f4;border-radius:6px;margin:0;padding:10px;font-size:12px}table{border-collapse:collapse;width:100%;font-size:13px}th,td{text-align:left;vertical-align:top;border-bottom:1px solid #e4e4e4;padding:5px 8px}th{color:#555;background:#fff;font-size:12px;position:sticky;top:0}td.n,th.n{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}td.zh{white-space:nowrap}tr.err td{color:#c0392b}</style>
+    <script type="module" crossorigin src="/chunks/bench-BQ9ldDAs.js"></script>
+    <link rel="modulepreload" crossorigin href="/chunks/store-cYeb1UNO.js">
+    <link rel="modulepreload" crossorigin href="/chunks/i18n-d5vZKG4I.js">
+    <link rel="modulepreload" crossorigin href="/chunks/base-url-DefzVuK8.js">
+    <link rel="modulepreload" crossorigin href="/chunks/translate-Ct3d0paq.js">
+  </head>
+  <body>
+    <h1>Thử dịch phụ đề bằng LLM có ngữ cảnh (M0.2)</h1>
+    <p class="hint">
+      Dịch lần lượt từng dòng, mỗi dòng kèm các dòng trước làm ngữ cảnh, giống lúc xem phim thật. API key chỉ lưu trên
+      máy này.
+    </p>
+
+    <h2>Model</h2>
+    <div class="grid">
+      <label>Model
+        <select id="preset"></select></label>
+      <label>Mã model <input id="model"></label>
+      <label>Base URL <input id="baseUrl"></label>
+      <label>API key <input id="apiKey" type="password" autocomplete="off"></label>
+      <label>Giá input (USD / 1 triệu token) <input id="priceIn" type="number" step="0.01" min="0"></label>
+      <label>Giá output (USD / 1 triệu token) <input id="priceOut" type="number" step="0.01" min="0"></label>
+      <label>Nghỉ giữa hai lượt (ms) <input id="delayMs" type="number" step="100" min="0"></label>
+      <label>Số dòng ngữ cảnh <input id="contextN" type="number" min="0" max="50"></label>
+    </div>
+    <label style="margin-top: 8px">Tham số thêm gửi kèm request (JSON, để trống nếu không cần). Ví dụ cho model có bước suy luận trên Groq:
+      {"reasoning_effort":"low"} <input id="extra" placeholder="{&quot;reasoning_effort&quot;:&quot;low&quot;}"></label>
+    <p class="hint" id="note"></p>
+
+    <div class="two">
+      <div>
+        <h2>Hướng dẫn cho model</h2>
+        <textarea id="system" rows="12"></textarea>
+        <h2>
+          Bảng thuật ngữ (tuỳ chọn, mỗi dòng một mục, ví dụ: 老沈 = Lão Thẩm # ghi chú). Chế độ cả lô gửi bảng như
+          extension: mỗi lô chỉ kèm các mục có trong lô
+        </h2>
+        <textarea id="glossary" rows="3"></textarea>
+      </div>
+      <div>
+        <h2>Các dòng phụ đề (mỗi dòng một câu, theo thứ tự xuất hiện)</h2>
+        <textarea id="lines" rows="19"></textarea>
+      </div>
+    </div>
+
+    <h2>Cách dịch</h2>
+    <div class="grid">
+      <label>Chế độ
+        <select id="mode">
+          <option value="line">Từng dòng (thời gian thực)</option>
+          <option value="batch">Cả lô (xem trước rồi dịch)</option>
+        </select>
+      </label>
+      <label>Số dòng mỗi lô <input id="batchSize" type="number" min="5" max="2000"></label>
+    </div>
+    <p class="hint">
+      Chế độ cả lô gửi nhiều dòng trong một lượt gọi, model thấy cả đoạn phim. Nó dùng bản hướng dẫn riêng (có sẵn,
+      không lấy từ ô "Hướng dẫn cho model").
+    </p>
+
+    <div class="row">
+      <button id="run">Chạy</button>
+      <button id="stop" disabled>Dừng</button>
+      <button id="copy">Chép kết quả</button>
+      <span id="status"></span>
+    </div>
+
+    <h2>Tổng kết</h2>
+    <pre id="summary">Chưa chạy.</pre>
+
+    <h2>Kết quả</h2>
+    <table>
+      <thead>
+        <tr>
+          <th class="n">#</th>
+          <th>Gốc</th>
+          <th>LLM</th>
+          <th class="n">Chữ đầu (ms)</th>
+          <th class="n">Xong (ms)</th>
+          <th class="n">Token vào / ra</th>
+        </tr>
+      </thead>
+      <tbody id="rows"></tbody>
+    </table>
+  </body>
+</html>
