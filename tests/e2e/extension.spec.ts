@@ -126,12 +126,12 @@ test('the keyboard commands are registered, the suggested ones bound', async () 
     'pick-region': 'R',
     'caption-style': 'C',
   };
-  // Chrome on Linux leaves Alt+Shift+R unbound (seen on the GitHub runner, Ubuntu); the user can set it on Chrome's
-  // shortcuts page, which the popup links to. Windows and macOS bind all four.
+  // Chrome on Linux (the GitHub runner, Ubuntu) leaves some suggested keys unbound, a different one per run; the user
+  // can set them on Chrome's shortcuts page, which the popup links to. Windows and macOS bind all four.
   const linux = process.platform === 'linux';
   for (const [name, letter] of Object.entries(letters)) {
     const got = byName[name]!.shortcut ?? '';
-    if (linux && name === 'pick-region' && got === '') continue;
+    if (linux && got === '') continue;
     expect(got, name).toMatch(new RegExp(`${letter}$`));
   }
   // No suggested key: Chrome takes at most 4.
