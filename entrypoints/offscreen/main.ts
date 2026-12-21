@@ -726,7 +726,8 @@ async function stackStrips(bitmaps: ImageBitmap[]): Promise<{ image: string; blo
 /** Sends one stacked image to the service worker, retrying rate limits and server errors a few times. */
 async function cloudRead(image: string, count: number, gen: number): Promise<CloudOcrReply> {
   let last: CloudOcrReply = { ok: false, error: 'not sent' };
-  for (let attempt = 0; attempt < 4; attempt++) {
+  // Six tries, up to about a minute of waiting: a free-tier key allows about 15 calls a minute.
+  for (let attempt = 0; attempt < 6; attempt++) {
     if (!generations.isCurrent(gen)) return { ok: false, error: 'the scan was stopped' };
     const msg: CloudOcrMsg = { to: 'bg', type: 'cloud-ocr', image, count };
     last = ((await browser.runtime.sendMessage(msg).catch((e: unknown) => ({
@@ -739,7 +740,8 @@ async function cloudRead(image: string, count: number, gen: number): Promise<Clo
       last.status === 429 || (last.status !== undefined && last.status >= 500) || last.status === undefined;
     if (!retryable) return last;
     cloud.retries++;
-    await new Promise((r) => setTimeout(r, last.ok ? 0 : (last.retryAfterMs ?? 1000 * 2 ** attempt)));
+    const wait = last.ok ? 0 : Math.min(30_000, last.retryAfterMs ?? 1000 * 2 ** attempt);
+    await new Promise((r) => setTimeout(r, wait));
   }
   return last;
 }
