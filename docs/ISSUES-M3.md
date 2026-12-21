@@ -120,6 +120,8 @@ Trên máy Windows, sau khi tua xong tool còn mất 20 đến 30 giây đọc n
 - Test đơn vị cho phần tính tiến độ và phần quyết định hạ tốc theo hàng đợi, với đồng hồ và tốc độ OCR giả.
 - Test: OCR giả chậm gấp 5 lần thì hàng đợi không vượt ngưỡng quá 1 giây, và lượt quét vẫn xong.
  
+**Ghi chú 21/12/2026 (nhánh `fix/snap-throttle`):** lượt quét thật trên Windows đã gặp đúng giới hạn trên. Với WebGPU, 101 ms mỗi khung, vùng phụ đề "thay đổi" 10,6 lần mỗi giây video ngay cả ở 1x (6119 khung chụp vì thay đổi), nên hàng đợi lên tới 318,7 giây việc và lượt quét mất 697 giây cho video 577 giây. Khung chụp vì thay đổi trước đây không bao giờ bị bỏ. Nay khi hàng đợi đã quá 3 giây việc, `lib/snap-trigger.ts` hoãn khung chụp vì thay đổi cho tới khi đã qua 1,25 lần thời gian OCR gần đây (tính theo đồng hồ thật) kể từ lần chụp trước. Ảnh mẫu của lần chụp trước được giữ, nên thay đổi vẫn được chụp ngay khi hết thời gian chờ: câu được đọc muộn chứ không mất, trừ câu ngắn hơn khoảng một lần đọc OCR. Test mô phỏng (thay đổi ở mọi nhịp, OCR 101 ms, 1x, 10 phút): không hoãn thì hàng đợi lên 1224 giây việc, có hoãn thì dưới 3,5 giây. Dòng chẩn đoán có thêm "N change stretches put off for a long OCR queue (M ticks)". Chưa rõ vì sao lượt WebGPU thấy thay đổi gấp 3 lần lượt WASM trên cùng video; nếu sau bản sửa vẫn chênh nhiều thì cần đo thêm.
+
 **Chờ người kiểm:** trên máy Windows, thanh tiến độ không đứng yên quá 5 giây ở bất kỳ đâu. Chạy thêm một lượt với WebGPU bị tắt (cờ của trình duyệt) và ghi tốc độ quét thật vào SPEC.
  
 ---
