@@ -7,6 +7,9 @@ import { clampBaseRate } from './dub';
 //     cross from the popup to the page, and Chrome replaces them whenever it reloads its list.
 //   - With no choice: a voice with "Natural" or "Online" in its name (Edge's Microsoft HoaiMy and NamMinh Online
 //     (Natural)), else the first Vietnamese voice in the browser's list. The user's choice always beats this.
+//     Deliberate: such a voice is usually an online one, so the browser sends each translated line to its vendor
+//     (Microsoft, Google). It is kept as the default because local Vietnamese voices are often missing or poor; the
+//     popup labels every voice on-device or online (`voiceKind`) and PRIVACY.md says so, so the user can opt out.
 //   - A chosen voice that is not in the list (another browser, a voice removed, Edge's online voices while offline)
 //     gives the default instead, flagged `missing` so the caller can tell the user. The choice itself is kept: when the
 //     voice comes back it is used again.
@@ -29,6 +32,16 @@ export function isVietnamese(voice: DubVoice): boolean {
 /** The browser's Vietnamese voices, in its order. */
 export function vietnameseVoices(voices: readonly DubVoice[]): DubVoice[] {
   return voices.filter(isVietnamese);
+}
+
+/**
+ * Where `voice` runs, from the browser's own `localService`: 'local' on this device, 'online' on its vendor's servers
+ * (the line read is sent there), undefined when the browser does not say.
+ */
+export function voiceKind(voice: DubVoice): 'local' | 'online' | undefined {
+  if (voice.localService === true) return 'local';
+  if (voice.localService === false) return 'online';
+  return undefined;
 }
 
 /** The voice used when the user has not chosen one: a Natural or Online voice, else the first Vietnamese one. */

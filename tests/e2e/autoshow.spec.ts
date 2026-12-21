@@ -2,7 +2,7 @@ import { expect, test, type Page } from '@playwright/test';
 import { fileURLToPath } from 'node:url';
 import type { OverlayCuesMsg } from '../../lib/overlay-protocol';
 import type { RegionFrac } from '../../lib/types';
-import { startServer, type MockServer } from './helpers';
+import { openShadowRoots, startServer, type MockServer } from './helpers';
 
 /**
  * Auto-show (B-07): the built overlay content script loaded the way a registered content script runs, on page load
@@ -68,6 +68,7 @@ async function open(page: Page, server: MockServer, savedByUrl: Record<string, O
     };
     (document.getElementById('v') as HTMLVideoElement).currentTime = 1;
   }, savedByUrl);
+  await openShadowRoots(page);
   await page.addScriptTag({ path: SCRIPT });
   return requests;
 }

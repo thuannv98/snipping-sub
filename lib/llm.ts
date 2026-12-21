@@ -78,7 +78,19 @@ export type LlmRequest = {
   /** Extra parameters merged into the request body, e.g. {"reasoning_effort":"low"} for reasoning models. */
   extra?: Record<string, unknown>;
   signal?: AbortSignal;
+  /** Longest wait for the first piece of reply text, from the request. Default FIRST_BYTE_TIMEOUT_MS. */
+  firstByteTimeoutMs?: number;
+  /** Once text has arrived, the longest silence between two pieces of the reply body. Default IDLE_TIMEOUT_MS. */
+  idleTimeoutMs?: number;
 };
+
+/**
+ * A provider that answers nothing for this long has stalled. Generous, since reasoning models may think for a while
+ * before the first piece of text (Gemini sends nothing while it thinks).
+ */
+export const FIRST_BYTE_TIMEOUT_MS = 120_000;
+/** Once reply text streams, this long without a new piece means the stream has stalled. */
+export const IDLE_TIMEOUT_MS = 30_000;
 
 export type LlmResult = {
   text: string;
@@ -94,15 +106,54 @@ export type LlmResult = {
    * arrived before the break and `finish` is usually null, so a caller can keep the lines it got.
    */
   broken?: boolean;
+  /** With `broken`: the stream did not break but went silent for `idleTimeoutMs` after some text. */
+  stalled?: boolean;
 };
 
-/** Reads an SSE stream and calls onData with the JSON payload of each `data:` line. */
-async function readSse(res: Response, onData: (json: any) => void): Promise<void> {
+/**
+ * The provider sent no text within `firstByteTimeoutMs` (pieces of the body without text, such as keep-alive comments,
+ * do not count). Not an LlmError: callers treat it like a network error, a temporary failure worth retrying.
+ */
+export class LlmTimeoutError extends Error {
+  constructor(readonly ms: number) {
+    super(`No reply from the provider in ${Math.round(ms / 1000)} s`);
+    this.name = 'LlmTimeoutError';
+  }
+}
+
+/** Rejects once `signal` aborts, with its reason. Never resolves. */
+function aborted(signal: AbortSignal): Promise<never> {
+  return new Promise((_, reject) => {
+    if (signal.aborted) return reject(signal.reason);
+    signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+  });
+}
+
+/**
+ * Reads an SSE stream and calls onData with the JSON payload of each `data:` line, and onChunk on every piece of the
+ * body once its lines were handled. Rejects when `signal` aborts, even if the stream itself never moves again, and
+ * with whatever onData throws (the stream is cancelled).
+ */
+async function readSse(
+  res: Response,
+  onData: (json: any) => void,
+  onChunk: () => void,
+  signal: AbortSignal,
+): Promise<void> {
   const reader = res.body!.getReader();
+  const stop = aborted(signal);
+  stop.catch(() => {});
   const decoder = new TextDecoder();
   let buf = '';
   for (;;) {
-    const { done, value } = await reader.read();
+    let chunk: ReadableStreamReadResult<Uint8Array>;
+    try {
+      chunk = await Promise.race([reader.read(), stop]);
+    } catch (e) {
+      reader.cancel().catch(() => {});
+      throw e;
+    }
+    const { done, value } = chunk;
     if (done) break;
     buf += decoder.decode(value, { stream: true });
     let nl: number;
@@ -112,12 +163,20 @@ async function readSse(res: Response, onData: (json: any) => void): Promise<void
       if (!line.startsWith('data:')) continue;
       const payload = line.slice(5).trim();
       if (!payload || payload === '[DONE]') continue;
+      let json: unknown;
       try {
-        onData(JSON.parse(payload));
+        json = JSON.parse(payload);
       } catch {
-        // Not a JSON line: skip it.
+        continue; // Not a JSON line: skip it.
+      }
+      try {
+        onData(json);
+      } catch (e) {
+        reader.cancel().catch(() => {});
+        throw e;
       }
     }
+    onChunk();
   }
 }
 
@@ -127,7 +186,6 @@ function buildFetch(req: LlmRequest): { url: string; init: RequestInit } {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...headers },
     body: JSON.stringify({ ...(body as object), ...(req.extra ?? {}) }),
-    signal: req.signal,
   });
   switch (req.provider) {
     case 'gemini':
@@ -193,80 +251,164 @@ export class LlmError extends Error {
   }
 }
 
+/**
+ * An error event inside a stream that had answered 200, as an LlmError with an HTTP-like status so the callers' retry
+ * rules apply: Anthropic `{"type":"error","error":{"type":"overloaded_error",...}}`, OpenAI-style `{"error":{...}}`,
+ * Gemini `{"error":{"code":503,"status":"UNAVAILABLE",...}}`. Overloaded is 529, a numeric 429 or 5xx code is kept,
+ * anything else is 500. Null when the event is not an error. The message holds only the provider's error type and
+ * text, with the key masked; never the request or its headers.
+ */
+export function streamError(j: any, apiKey: string): LlmError | null {
+  if (!j || typeof j !== 'object') return null;
+  const err = j.type === 'error' ? (j.error ?? {}) : j.error;
+  if (!err) return null;
+  const type = typeof err === 'object' ? String(err.type ?? err.status ?? '') : '';
+  const text = typeof err === 'object' ? String(err.message ?? '') : String(err);
+  const code = typeof err === 'object' ? Number(err.code) : NaN;
+  const status = /overloaded/i.test(type) ? 529 : code === 429 || (code >= 500 && code <= 599) ? code : 500;
+  const detail = [type, text].filter(Boolean).join(': ');
+  const safe = apiKey ? detail.split(apiKey).join('[key]') : detail;
+  return new LlmError(status, `HTTP ${status} (error event in the stream): ${safe.slice(0, 400)}`);
+}
+
+/**
+ * One streaming call. Rejects with the caller's abort reason when `req.signal` aborts, with LlmError when the provider
+ * answers an HTTP error or sends an error event in the stream (see streamError), and with LlmTimeoutError when no text arrived before a timeout. A stream that breaks or
+ * stalls after some text resolves with that text and `broken` set.
+ */
 export async function callLlm(req: LlmRequest): Promise<LlmResult> {
   const { url, init } = buildFetch(req);
-  const t0 = performance.now();
-  const res = await fetch(url, init);
-  if (!res.ok) {
-    const body = await res.text().catch(() => '');
-    // Some providers echo the key (or part of it) in their error body. Never let it into the message.
-    const safe = req.apiKey ? body.split(req.apiKey).join('[key]') : body;
-    throw new LlmError(res.status, `HTTP ${res.status}: ${safe.slice(0, 400)}`);
-  }
-  let text = '';
-  let firstMs = 0;
-  let inTokens: number | null = null;
-  let outTokens: number | null = null;
-  let finish: string | null = null;
-  const add = (piece: unknown) => {
-    if (typeof piece !== 'string' || !piece) return;
-    if (!text) firstMs = Math.round(performance.now() - t0);
-    text += piece;
+  const firstByteMs = req.firstByteTimeoutMs ?? FIRST_BYTE_TIMEOUT_MS;
+  const idleMs = req.idleTimeoutMs ?? IDLE_TIMEOUT_MS;
+  // One controller for the fetch and the body: aborted by the caller's signal or by a timeout.
+  const ac = new AbortController();
+  const onCallerAbort = () => ac.abort(req.signal!.reason);
+  if (req.signal?.aborted) onCallerAbort();
+  else req.signal?.addEventListener('abort', onCallerAbort, { once: true });
+  let timedOutAfter = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const arm = (ms: number) => {
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      timedOutAfter = ms;
+      ac.abort(new LlmTimeoutError(ms));
+    }, ms);
   };
-
-  let broken = false;
-  const reading = readSse(res, (j) => {
-    switch (req.provider) {
-      case 'gemini': {
-        for (const p of j.candidates?.[0]?.content?.parts ?? []) if (!p.thought) add(p.text);
-        finish = j.candidates?.[0]?.finishReason ?? finish;
-        const u = j.usageMetadata;
-        if (u) {
-          inTokens = u.promptTokenCount ?? inTokens;
-          // Reasoning tokens (if any) are billed as output.
-          outTokens = (u.candidatesTokenCount ?? 0) + (u.thoughtsTokenCount ?? 0);
-        }
-        break;
-      }
-      case 'anthropic': {
-        if (j.type === 'content_block_delta') add(j.delta?.text);
-        if (j.type === 'message_start') inTokens = j.message?.usage?.input_tokens ?? inTokens;
-        if (j.type === 'message_delta') {
-          outTokens = j.usage?.output_tokens ?? outTokens;
-          finish = j.delta?.stop_reason ?? finish;
-        }
-        break;
-      }
-      case 'openai': {
-        add(j.choices?.[0]?.delta?.content);
-        finish = j.choices?.[0]?.finish_reason ?? finish;
-        if (j.usage) {
-          inTokens = j.usage.prompt_tokens ?? inTokens;
-          outTokens = j.usage.completion_tokens ?? outTokens;
-        }
-        break;
-      }
-    }
-  });
+  /** The caller's abort wins over a timeout that fired at about the same time. */
+  const rethrow = (e: unknown): never => {
+    if (req.signal?.aborted) throw req.signal.reason;
+    if (timedOutAfter) throw new LlmTimeoutError(timedOutAfter);
+    throw e;
+  };
+  arm(firstByteMs);
+  // One abort promise for the whole call, with a handler, so an abort after the race it served is never unhandled.
+  const stop = aborted(ac.signal);
+  stop.catch(() => {});
   try {
-    await reading;
-  } catch (e) {
-    // Aborting is the caller's doing and must still reject. Any other read error is a stream cut midway: return
-    // what arrived, so the lines already streamed are not lost.
-    if (req.signal?.aborted) throw e;
-    broken = true;
-  }
+    const t0 = performance.now();
+    let res: Response;
+    try {
+      res = await Promise.race([fetch(url, { ...init, redirect: 'error', signal: ac.signal }), stop]);
+    } catch (e) {
+      return rethrow(e);
+    }
+    if (!res.ok) {
+      let body = '';
+      try {
+        body = await Promise.race([res.text(), stop]);
+      } catch {
+        if (req.signal?.aborted) throw req.signal.reason;
+      }
+      // Some providers echo the key (or part of it) in their error body. Never let it into the message.
+      const safe = req.apiKey ? body.split(req.apiKey).join('[key]') : body;
+      throw new LlmError(res.status, `HTTP ${res.status}: ${safe.slice(0, 400)}`);
+    }
+    let text = '';
+    let firstMs = 0;
+    let inTokens: number | null = null;
+    let outTokens: number | null = null;
+    let finish: string | null = null;
+    const add = (piece: unknown) => {
+      if (typeof piece !== 'string' || !piece) return;
+      if (!text) firstMs = Math.round(performance.now() - t0);
+      text += piece;
+    };
 
-  const result: LlmResult = {
-    text: text.trim(),
-    firstMs,
-    totalMs: Math.round(performance.now() - t0),
-    inTokens,
-    outTokens,
-    finish,
-  };
-  if (broken) result.broken = true;
-  return result;
+    let broken = false;
+    const reading = readSse(
+      res,
+      (j) => {
+        const err = streamError(j, req.apiKey);
+        if (err) throw err;
+        switch (req.provider) {
+          case 'gemini': {
+            for (const p of j.candidates?.[0]?.content?.parts ?? []) if (!p.thought) add(p.text);
+            finish = j.candidates?.[0]?.finishReason ?? finish;
+            const u = j.usageMetadata;
+            if (u) {
+              inTokens = u.promptTokenCount ?? inTokens;
+              // Reasoning tokens (if any) are billed as output.
+              outTokens = (u.candidatesTokenCount ?? 0) + (u.thoughtsTokenCount ?? 0);
+            }
+            break;
+          }
+          case 'anthropic': {
+            if (j.type === 'content_block_delta') add(j.delta?.text);
+            if (j.type === 'message_start') inTokens = j.message?.usage?.input_tokens ?? inTokens;
+            if (j.type === 'message_delta') {
+              outTokens = j.usage?.output_tokens ?? outTokens;
+              finish = j.delta?.stop_reason ?? finish;
+            }
+            break;
+          }
+          case 'openai': {
+            add(j.choices?.[0]?.delta?.content);
+            finish = j.choices?.[0]?.finish_reason ?? finish;
+            if (j.usage) {
+              inTokens = j.usage.prompt_tokens ?? inTokens;
+              outTokens = j.usage.completion_tokens ?? outTokens;
+            }
+            break;
+          }
+        }
+      },
+      // Only text counts as progress: an empty role chunk or a keep-alive comment leaves the first-byte limit running
+      // (reasoning models may think for minutes behind them); once text flows, each piece restarts the idle limit.
+      () => {
+        if (text) arm(idleMs);
+      },
+      ac.signal,
+    );
+    let stalled = false;
+    try {
+      await reading;
+    } catch (e) {
+      // Aborting is the caller's doing and must still reject. A timeout with no text yet is a failed call. Any other
+      // read error, or a timeout once text arrived, is a stream cut midway: return what arrived, so the lines already
+      // streamed are not lost.
+      if (req.signal?.aborted) throw req.signal.reason;
+      // An error event from the provider fails the whole call, so the retry rules apply as for an HTTP error.
+      if (e instanceof LlmError) throw e;
+      if (timedOutAfter && !text.trim()) throw new LlmTimeoutError(timedOutAfter);
+      broken = true;
+      stalled = timedOutAfter > 0;
+    }
+
+    const result: LlmResult = {
+      text: text.trim(),
+      firstMs,
+      totalMs: Math.round(performance.now() - t0),
+      inTokens,
+      outTokens,
+      finish,
+    };
+    if (broken) result.broken = true;
+    if (stalled) result.stalled = true;
+    return result;
+  } finally {
+    clearTimeout(timer);
+    req.signal?.removeEventListener('abort', onCallerAbort);
+  }
 }
 
 /** System prompt for the bench page's line-by-line mode. Not used by the product. */
@@ -295,9 +437,48 @@ export function buildUserMessage(glossary: string, context: ContextLine[], curre
   return parts.join('\n\n');
 }
 
-/** Did the model stop normally, or was it cut off (token limit, content filter, broken stream)? */
+/**
+ * Finish reasons that mean the reply was cut off: a token or context limit, a filter, a refusal, or a stop that is
+ * not the end of the answer. Gemini: every documented value but STOP. Anthropic: max_tokens, refusal, pause_turn,
+ * model_context_window_exceeded. OpenAI: length, content_filter. OpenAI-compatible servers: model_length and error
+ * (Mistral), abort (vLLM).
+ */
+const CUT_FINISHES = new Set([
+  'MAX_TOKENS',
+  'SAFETY',
+  'RECITATION',
+  'LANGUAGE',
+  'OTHER',
+  'BLOCKLIST',
+  'PROHIBITED_CONTENT',
+  'SPII',
+  'MALFORMED_FUNCTION_CALL',
+  'IMAGE_SAFETY',
+  'FINISH_REASON_UNSPECIFIED',
+  'UNEXPECTED_TOOL_CALL',
+  'TOO_MANY_TOOL_CALLS',
+  'max_tokens',
+  'refusal',
+  'pause_turn',
+  'model_context_window_exceeded',
+  'length',
+  'content_filter',
+  'model_length',
+  'error',
+  'abort',
+]);
+
+/** Was the reply cut off by a known cut-off reason? Unknown reasons are a normal end. */
+export function isCutFinish(finish: string | null): boolean {
+  return finish !== null && CUT_FINISHES.has(finish);
+}
+
+/**
+ * Did the model say it stopped normally? Any reason but a known cut-off counts (OpenAI-compatible servers name a
+ * normal end eos_token, eos and the like). No reason at all is not a normal end.
+ */
 export function isNormalFinish(finish: string | null): boolean {
-  return finish !== null && ['STOP', 'end_turn', 'stop_sequence', 'stop'].includes(finish);
+  return finish !== null && !isCutFinish(finish);
 }
 
 /** Why a translation cannot be shown, or null if it can. */
@@ -393,12 +574,51 @@ export function buildRepairMessage(excerpts: RepairLine[][]): string {
   return `Some lines need translating again. Each block below is a short excerpt in on-screen order; blocks are separated by "---". Translate only the numbered lines.\n\n${blocks.join('\n---\n')}`;
 }
 
-/** Splits a reply of "number. translation" lines (LF, CRLF or CR endings) into a map of number to translation. */
-export function parseBatch(text: string): Map<number, string> {
+/**
+ * Splits a reply of "number. translation" lines (LF, CRLF or CR endings) into a map of number to translation.
+ *
+ * With `expected` (the numbers the call asked for):
+ * - a numbered line whose number is expected and not yet read starts a new entry, in any order, so a reply in
+ *   reverse or shuffled order still lands on the right lines;
+ * - a number already read starts over (the last answer wins) only if it is written in the reply's list style (the
+ *   separator of its first entry, "9." or "9)") and is not lower than the entry before it, or is the first expected
+ *   number (the model restating the whole list). A duplicate never shows both versions on screen;
+ * - any other non-blank line continues the entry before it, so a translation wrapped over two lines stays whole and a
+ *   continuation such as "3:00 chiều" or "4. giờ sáng" after line 5 never overwrites line 3 or 4.
+ * A blank line ends the entry, so a note after the answer is not glued to the last line. Lines before the first entry
+ * are ignored. Without `expected` (the bench page), every numbered line is an entry, the last of duplicates wins, and
+ * lines without a number are ignored.
+ *
+ * The map's keys are in the order the reply wrote them (a restated line moves to its new place), so the last key is
+ * the entry the reply ended on.
+ */
+export function parseBatch(text: string, expected?: Iterable<number>): Map<number, string> {
   const out = new Map<number, string>();
+  const want = expected ? new Set(expected) : null;
+  const first = want && want.size ? Math.min(...want) : NaN;
+  /** The entry that unnumbered lines continue, or null after a blank line. */
+  let open: number | null = null;
+  /** The entry started last (kept across blank lines), and the separator of the reply's first entry. */
+  let prev = -Infinity;
+  let listSep: string | null = null;
   for (const raw of text.split(/\r\n|\r|\n/)) {
-    const m = /^\s*(\d+)\s*[.):-]\s*(.*)$/.exec(raw);
-    if (m) out.set(Number(m[1]), m[2]!.trim());
+    const m = /^\s*(\d+)\s*([.):-])\s*(.*)$/.exec(raw);
+    if (!want) {
+      if (m) out.set(Number(m[1]), m[3]!.trim());
+      continue;
+    }
+    const n = m ? Number(m[1]) : NaN;
+    const fresh = m !== null && want.has(n) && !out.has(n);
+    // Only "." and ")" are list styles: "3:00" and "3 - 2" read as text even in a reply numbered "1:" or "1 -".
+    const restated = m !== null && out.has(n) && m[2] === listSep && /[.)]/.test(listSep) && (n >= prev || n === first);
+    if (fresh || restated) {
+      // Re-inserted so the map's order is the order the reply wrote its entries: its last key is where it ended.
+      out.delete(n);
+      out.set(n, m[3]!.trim());
+      listSep ??= m[2]!;
+      open = prev = n;
+    } else if (!raw.trim()) open = null;
+    else if (open !== null) out.set(open, `${out.get(open)!} ${raw.trim()}`.trim());
   }
   return out;
 }

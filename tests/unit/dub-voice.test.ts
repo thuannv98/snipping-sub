@@ -7,6 +7,7 @@ import {
   resolveVoice,
   sanitizeRates,
   vietnameseVoices,
+  voiceKind,
   type DubVoice,
 } from '../../lib/dub-voice';
 
@@ -25,6 +26,18 @@ const NAMMINH: DubVoice = {
   localService: false,
 };
 const ARIA: DubVoice = { name: 'Microsoft Aria Online (Natural) - English (United States)', lang: 'en-US' };
+
+describe('voiceKind', () => {
+  it('on-device or online from localService, unknown when the browser does not say', () => {
+    expect(voiceKind(LINH)).toBe('local');
+    expect(voiceKind(HOAIMY)).toBe('online');
+    expect(voiceKind(ARIA)).toBeUndefined();
+  });
+
+  it('the default may be an online voice: quality first, labelled honestly in the popup', () => {
+    expect(voiceKind(defaultVoice([AN, HOAIMY])!)).toBe('online');
+  });
+});
 
 describe('default voice (C-06)', () => {
   it('a Natural or Online Vietnamese voice when there is one', () => {

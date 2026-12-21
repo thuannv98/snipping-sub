@@ -8,11 +8,17 @@
 // call. Lines still bad after that keep `text` undefined and are listed in `errors`.
 //
 // 5xx and network errors (a busy provider) are retried after 2, 6, 15 and 30 s; while waiting, `onWait` counts the
-// seconds down for the UI. A batch still failing after that keeps the lines it got, and the run goes on with the next
+// seconds down for the UI, with the reason (`network` or `server`). A network error while the browser says it is
+// offline is not retried. A batch still failing after that keeps the lines it got, and the run goes on with the next
 // batches. Once every batch was tried, the lines of the failed batches still without text get one final round (with
 // the same retries). Only if that fails too does the run end with `failure`; the repair round is then skipped, since
-// the server is evidently down. Any other HTTP error (bad key, quota, unknown model) stops the run at once. A stopped
-// run still returns the cues translated so far, so finishing it later sends only the lines without text.
+// the server is evidently down. Two batches in a row failing this way, with no call going through in between, end
+// the run at once (GIVE_UP_AFTER_FAILED_BATCHES): offline or with the host blocked, every batch would fail the same
+// way. A call that gets no reply in time (lib/llm.ts timeouts) counts as a network error; a stream that stalls after
+// some text is kept like a broken one. The first 429 of a run is retried once after QUOTA_RETRY_DELAY_MS, unless the
+// reply says a daily or billing quota is used up; any later 429 and any other HTTP error (bad key, unknown model)
+// stop the run at once. A stopped run still returns the cues translated so far, so finishing it later sends only the
+// lines without text.
 //
 // Character table (B-05, `useCast`): before the first batch, one call sends every source line of the episode and asks
 // for the characters and their Vietnamese forms of address (lib/cast.ts). The table goes in front of every call of the
@@ -21,16 +27,27 @@
 // ladder would hold back every batch for close to a minute. A cast call that fails, or a reply that is not a usable
 // table, is noted in the diagnostic line and the run translates without one; it never fails the run.
 //
-// Every HTTP call's outcome (the provider's finish reason, a broken stream, an HTTP status or a network error) goes
-// into the diagnostic line.
+// Glossary (`glossary`, lib/glossary.ts): the user's fixed renderings. Each translation call (batch, half, final round,
+// repair) carries the entries whose source term occurs in the lines it asks to translate, after the character table,
+// with an instruction that they override it. After the run, the lines it translated are checked: those whose source
+// holds a term but whose translation lacks its rendering are counted in the diagnostic line and listed in
+// `glossaryMisses`. They are not sent again. The check matches plain substrings, so it has false alarms (a name said
+// as a pronoun, a term inside a longer word the model rightly translated as a whole); resending would cost a call per
+// run for those and could replace a good line with a worse one, and a line still missing after a resend would need a
+// rule to stop. The user sees the count and can run "Dịch lại". A miss does not make the episode incomplete.
+//
+// Every HTTP call's outcome (the provider's finish reason, a broken or stalled stream, an HTTP status, a timeout or a
+// network error) goes into the diagnostic line, and so does a run that gave up early.
 //
 // The API key is only ever put in the request to the provider. It is not stored, returned or logged here, and
 // failure messages never include the provider's response body.
 
 import {
   BATCH_SYSTEM,
+  isCutFinish,
   isNormalFinish,
   LlmError,
+  LlmTimeoutError,
   PRESETS,
   badOutput,
   buildBatchMessage,
@@ -43,6 +60,8 @@ import {
   type RepairLine,
 } from './llm';
 import { buildCastMessage, CAST_MAX_TOKENS, CAST_SYSTEM, parseCast, withCast } from './cast';
+import { checkGlossary, selectGlossary, withGlossary, type GlossaryEntry } from './glossary';
+import { resolveBaseUrl } from './store';
 import type { Cast, Cue, Settings } from './types';
 
 export type SettingsProvider = Settings['provider'];
@@ -53,9 +72,17 @@ export type SettingsProvider = Settings['provider'];
  */
 export type TranslateErrorCode = 'no-key' | 'bad-key' | 'quota' | 'network' | 'server' | 'provider';
 
+/**
+ * Why the run waits: `network` (no answer: connection lost or host unreachable), `server` (5xx, or no reply in time),
+ * `quota` (a 429, retried once).
+ */
+export type WaitReason = 'network' | 'server' | 'quota';
+
 /** The run waits for a busy provider before retrying: `seconds` left, counted down once a second. */
 export interface RetryWait {
   seconds: number;
+  /** Absent in states saved by older versions: read as `server`. */
+  reason?: WaitReason;
 }
 
 /** Why a run stopped early. `message` is a developer diagnostic in English; show users text keyed on `code`. */
@@ -93,6 +120,11 @@ export interface TranslateResult {
   calls: number;
   /** The character table the run sent with its batches (generated or reused), if any (B-05). */
   cast?: Cast;
+  /**
+   * With a glossary: indices of the lines this run translated whose source holds a glossary term but whose translation
+   * lacks its rendering (lib/glossary.ts `checkGlossary`). Reported only, never resent.
+   */
+  glossaryMisses?: number[];
   /** One English line for the developer: calls, replies cut short and why, lines left without text (rule 6). */
   diag: string;
 }
@@ -128,8 +160,18 @@ export interface TranslateOptions {
   savedCast?: Cast;
   /** With `useCast`: called once, before the first batch, with the table the run will send. */
   onCast?: (cast: Cast) => void;
+  /**
+   * The user's glossary (lib/glossary.ts). Each call carries the entries whose term occurs in its lines. Default none.
+   */
+  glossary?: readonly GlossaryEntry[];
   /** Replaces the timer, for tests. */
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
+  /** Wait before retrying the first 429 of the run. Default QUOTA_RETRY_DELAY_MS. */
+  quotaRetryDelayMs?: number;
+  /** Timeouts of each call (lib/llm.ts). Default FIRST_BYTE_TIMEOUT_MS and IDLE_TIMEOUT_MS there. */
+  llmTimeouts?: { firstByteMs?: number; idleMs?: number };
+  /** Whether the browser is online. Default `navigator.onLine` (true where there is no navigator). For tests. */
+  isOnline?: () => boolean;
 }
 
 /**
@@ -143,6 +185,12 @@ export const DEFAULT_RETRY_DELAYS_MS: readonly number[] = [2000, 6000, 15000, 30
 const WAIT_TICK_MS = 1000;
 /** Waits before each retry of a failed cast call: one quick retry, since the table is optional (B-05). */
 export const CAST_RETRY_DELAYS_MS: readonly number[] = [2000];
+/** Wait before retrying the first 429 of a run (most per-minute limits have reset by then). */
+export const QUOTA_RETRY_DELAY_MS = 30_000;
+/** Batches in a row that fail after every retry, with no call going through in between, before the run gives up. */
+export const GIVE_UP_AFTER_FAILED_BATCHES = 2;
+/** A 429 whose body says this is a quota no short wait will refill (Gemini's per-day limits, OpenAI's billing quota). */
+const LASTING_QUOTA = /per ?day|daily|insufficient_quota|exceeded your current quota/i;
 /** Neighbours on each side of a bad line sent as context in the repair round. */
 const REPAIR_NEIGHBOURS = 2;
 /** Bad lines per repair call. Small, so one reply cut short loses little. */
@@ -197,6 +245,7 @@ export async function translateCues(
   const contextSize = Math.max(0, Math.floor(options.contextSize ?? DEFAULT_CONTEXT_SIZE));
   const retryDelays = options.retryDelaysMs ?? DEFAULT_RETRY_DELAYS_MS;
   const sleep = options.sleep ?? defaultSleep;
+  const isOnline = options.isOnline ?? defaultIsOnline;
   const { signal } = options;
 
   const cues: Cue[] = input.map(({ text, ...rest }, i) =>
@@ -221,12 +270,21 @@ export async function translateCues(
 
   const provider = toLlmProvider(settings.provider);
   const preset = PRESETS.find((p) => p.provider === provider && p.model === settings.model);
-  const baseUrl = settings.baseUrl || preset?.baseUrl || PRESETS.find((p) => p.provider === provider)!.baseUrl;
+  // The same resolution the store binds keys with (lib/store.ts), so the key goes where it was saved for.
+  const baseUrl = resolveBaseUrl(settings);
   const callDelay = options.callDelayMs ?? preset?.delayMs ?? 0;
   let callsStarted = 0;
+  /** Whether the run already used its one retry of a 429. */
+  let quotaRetried = false;
+  /** Batches that failed after every retry since the last call that went through. */
+  let failStreak = 0;
+  /** Set when the run stopped early because of failStreak, for the diagnostic line. */
+  let gaveUpNote = '';
 
   /** The character table sent with every translation call, once known. */
   let cast: Cast | undefined;
+  /** Calls that carried glossary entries, for the diagnostic line. */
+  let glossaryCalls = 0;
 
   /**
    * One logical call with retries (waits from `delays`). Returns the reply and why it ended (`finish` null when the
@@ -239,12 +297,16 @@ export async function translateCues(
     label: string,
     delays: readonly number[],
     json = false,
-  ): Promise<{ text: string; finish: string | null; broken: boolean }> {
+    /** Whether a 429 may use the run's one quota retry. Not for the optional cast call. */
+    quotaRetry = true,
+  ): Promise<{ text: string; finish: string | null; broken: boolean; stalled: boolean }> {
     if (callsStarted++ && callDelay) await sleep(callDelay, signal);
-    for (let attempt = 0; ; attempt++) {
+    for (let attempt = 0; ;) {
       signal?.throwIfAborted();
       result.calls++;
       let failure: TranslateFailure;
+      let timedOut: boolean;
+      let lastingQuota: boolean;
       try {
         const res = await callLlm({
           provider,
@@ -256,39 +318,79 @@ export async function translateCues(
           maxTokens,
           json,
           signal,
+          firstByteTimeoutMs: options.llmTimeouts?.firstByteMs,
+          idleTimeoutMs: options.llmTimeouts?.idleMs,
         });
         const broken = !!res.broken;
-        outcomes.push(`${label} ${broken ? 'stream broke' : (res.finish ?? 'no reason')}`);
-        return { text: res.text, finish: broken ? null : res.finish, broken };
+        const stalled = broken && !!res.stalled;
+        outcomes.push(`${label} ${stalled ? 'stream stalled' : broken ? 'stream broke' : (res.finish ?? 'no reason')}`);
+        failStreak = 0;
+        return { text: res.text, finish: broken ? null : res.finish, broken, stalled };
       } catch (e) {
         if (signal?.aborted) throw signal.reason;
         failure = classifyLlmError(e);
+        timedOut = e instanceof LlmTimeoutError;
+        lastingQuota = failure.code === 'quota' && e instanceof LlmError && LASTING_QUOTA.test(e.message);
       }
-      outcomes.push(`${label} ${failure.status !== undefined ? `HTTP ${failure.status}` : 'network error'}`);
+      // A timeout means the request went out; only an unanswered request while offline is put down to the browser.
+      const offline = failure.code === 'network' && !timedOut && !isOnline();
+      outcomes.push(`${label} ${outcomeOf(failure, timedOut, offline, lastingQuota)}`);
+      if (failure.code === 'quota' && quotaRetry && !quotaRetried && !lastingQuota) {
+        quotaRetried = true;
+        const wait = options.quotaRetryDelayMs ?? QUOTA_RETRY_DELAY_MS;
+        console.warn(`translate: ${failure.message}, retrying once in ${wait} ms`);
+        await waitForServer(wait, 'quota');
+        continue;
+      }
       const transient = isTransient(failure);
-      if (!transient || attempt >= delays.length) throw new Stop(failure, transient);
-      const wait = delays[attempt]!;
+      if (!transient || offline || attempt >= delays.length) throw new Stop(failure, transient);
+      const wait = delays[attempt++]!;
       console.warn(`translate: ${failure.message}, retrying in ${wait} ms`);
-      await waitForServer(wait);
+      await waitForServer(wait, failure.code === 'network' && !timedOut ? 'network' : 'server');
     }
   }
 
-  /** A translation call: the cast (if any) in front of `user`, the reply parsed into number -> text. */
+  /**
+   * A translation call: the cast (if any), then the glossary entries found in `sources` (the source of the lines to
+   * translate), in front of `user`; the reply parsed into number -> text.
+   */
   async function call(
     user: string,
-    lineCount: number,
+    sources: readonly string[],
+    /** The numbers the reply should answer, one per source. */
+    numbers: readonly number[],
     label: string,
-  ): Promise<{ map: Map<number, string>; finish: string | null; broken: boolean }> {
+  ): Promise<{ map: Map<number, string>; finish: string | null; broken: boolean; stalled: boolean }> {
+    const terms = selectGlossary(options.glossary, sources);
+    if (terms.length) glossaryCalls++;
     // Each translated line is about 15 to 25 tokens, plus headroom for models that reason first.
-    const res = await send(BATCH_SYSTEM, withCast(cast, user), lineCount * 40 + 2000, label, retryDelays);
-    return { map: parseBatch(res.text), finish: res.finish, broken: res.broken };
+    const res = await send(
+      BATCH_SYSTEM,
+      withCast(cast, withGlossary(terms, user)),
+      sources.length * 40 + 2000,
+      label,
+      retryDelays,
+    );
+    const map = parseBatch(res.text, numbers);
+    // A reply cut by a token limit, a filter or a broken stream may end mid-sentence: its last line cannot be trusted,
+    // so it counts as missing and goes again. The last line is the one written last (parseBatch keeps that order), not
+    // the highest number, since a reply may come in any order. A clean stream with no reason at all keeps it (some
+    // OpenAI-compatible servers never send one, and dropping a line every call would leave it untranslated for good).
+    // Only known cut-off reasons count: an unknown one is a server's own name for a normal end. A one-line request
+    // whose reply ends on a cut-off reason keeps its line (the output checks in `take` still apply): sent alone it
+    // can be split no further, and resending it would only end the same way.
+    if (res.broken || (isCutFinish(res.finish) && numbers.length > 1)) {
+      const last = [...map.keys()].at(-1);
+      if (last !== undefined) map.delete(last);
+    }
+    return { map, finish: res.finish, broken: res.broken, stalled: res.stalled };
   }
 
   /** Sleeps `ms` in steps of WAIT_TICK_MS, telling `onWait` the seconds left before each step. */
-  async function waitForServer(ms: number): Promise<void> {
+  async function waitForServer(ms: number, reason: WaitReason): Promise<void> {
     try {
       for (let left = ms; left > 0; left -= WAIT_TICK_MS) {
-        options.onWait?.({ seconds: Math.ceil(left / 1000) });
+        options.onWait?.({ seconds: Math.ceil(left / 1000), reason });
         await sleep(Math.min(WAIT_TICK_MS, left), signal);
       }
     } finally {
@@ -319,12 +421,17 @@ export async function translateCues(
       .map((c) => ({ zh: c.source, vi: c.text ?? '' }));
     const lines = cues.slice(start, end).map((c) => c.source);
     const label = `${start + 1}-${end}`;
-    const { map, finish, broken } = await call(buildBatchMessage('', previous, lines, start + 1), lines.length, label);
+    const { map, finish, broken, stalled } = await call(
+      buildBatchMessage('', previous, lines, start + 1),
+      lines,
+      range(start + 1, end),
+      label,
+    );
     for (let i = start; i < end; i++) take(map, i);
     const missing = range(start, end - 1).filter((i) => reasons.get(i) === 'missing');
     const cut = !isNormalFinish(finish);
     if (cut || missing.length >= SPLIT_MISSING)
-      cuts.push(`${label} ended ${endedHow(finish, broken)} with ${missing.length} missing`);
+      cuts.push(`${label} ended ${endedHow(finish, broken, stalled)} with ${missing.length} missing`);
     if (!missing.length || depth <= 0 || (!cut && missing.length < SPLIT_MISSING)) return;
     const size = Math.ceil((end - start) / 2);
     for (const [from, to] of runs(missing))
@@ -333,6 +440,8 @@ export async function translateCues(
 
   // What to translate: the runs of cues left without text above (every cue, unless kept).
   const todo = runs(range(0, cues.length - 1).filter((i) => cues[i]!.text === undefined));
+  /** Lines this run translates. */
+  const sent = new Set(todo.flatMap(([from, to]) => range(from, to)));
   const pieces: Array<[number, number]> = [];
   for (const [from, to] of todo)
     for (let s = from; s <= to; s += batchSize) pieces.push([s, Math.min(to + 1, s + batchSize)]);
@@ -346,9 +455,13 @@ export async function translateCues(
     } catch (e) {
       if (!(e instanceof Stop) || !e.transient) throw e;
       lastFailure = e.failure;
+      failStreak++;
       return false;
     }
   }
+
+  /** Whether enough batches failed in a row, with nothing going through, that the rest would fail too. */
+  const givingUp = () => failStreak >= GIVE_UP_AFTER_FAILED_BATCHES;
 
   /** The cast part of the diagnostic line. */
   let castNote = 'off';
@@ -367,10 +480,11 @@ export async function translateCues(
           'cast',
           CAST_RETRY_DELAYS_MS,
           true,
+          false,
         );
         const parsed = parseCast(res.text);
         if (typeof parsed === 'string') {
-          castNote = `skipped, reply ${parsed} (ended ${endedHow(res.finish, res.broken)})`;
+          castNote = `skipped, reply ${parsed} (ended ${endedHow(res.finish, res.broken, res.stalled)})`;
           return;
         }
         cast = parsed;
@@ -392,16 +506,31 @@ export async function translateCues(
       const [start, end] = pieces[b]!;
       if (!(await tryBatch(start, end))) failed.push([start, end]);
       options.onProgress?.(b + 1, total, snapshot());
+      if (givingUp()) {
+        for (const [s, e] of failed) failedNotes.push(`${s + 1}-${e} failed`);
+        gaveUpNote = `${failStreak} batches in a row failed, ${total - b - 1} batches and the final round skipped`;
+        throw new Stop(lastFailure!, true);
+      }
     }
 
     // The final round: back to the batches that failed, sending only their lines still without text.
     if (failed.length) {
       lastFailure = undefined;
-      for (const [start, end] of failed) {
+      for (let f = 0; f < failed.length; f++) {
+        const [start, end] = failed[f]!;
         const left = range(start, end - 1).filter((i) => cues[i]!.text === undefined);
         let ok = true;
-        for (const [from, to] of runs(left)) if (!(await tryBatch(from, to + 1))) ok = false;
+        for (const [from, to] of runs(left)) {
+          if (!(await tryBatch(from, to + 1))) ok = false;
+          if (givingUp()) break;
+        }
         failedNotes.push(`${start + 1}-${end} failed, final round ${ok ? 'ok' : 'failed'}`);
+        if (givingUp()) {
+          const skipped = failed.length - f - 1;
+          if (skipped)
+            gaveUpNote = `${failStreak} batches in a row failed, ${skipped} batches of the final round skipped`;
+          break;
+        }
       }
       options.onProgress?.(total, total, snapshot());
       if (lastFailure) throw new Stop(lastFailure, true);
@@ -421,12 +550,14 @@ export async function translateCues(
             ),
         );
         const targets = group.flatMap(([from, to]) => range(from, to).filter((i) => reasons.has(i)));
-        const { map, finish, broken } = await call(
+        const { map, finish, broken, stalled } = await call(
           buildRepairMessage(excerpts),
-          targets.length,
+          targets.map((i) => cues[i]!.source),
+          targets.map((i) => i + 1),
           `repair of ${targets.length}`,
         );
-        if (!isNormalFinish(finish)) cuts.push(`repair of ${targets.length} ended ${endedHow(finish, broken)}`);
+        if (!isNormalFinish(finish))
+          cuts.push(`repair of ${targets.length} ended ${endedHow(finish, broken, stalled)}`);
         for (const i of targets) take(map, i);
       }
       options.onProgress?.(total, total, snapshot());
@@ -437,13 +568,25 @@ export async function translateCues(
   }
 
   if (cast) result.cast = cast;
+  // Only lines this run was asked to translate (`sent`): kept and hand-edited lines are not its doing.
+  let glossaryNote = '';
+  if (options.glossary?.length) {
+    const check = checkGlossary(cues, options.glossary, (i) => sent.has(i));
+    result.glossaryMisses = check.misses.map((m) => m.index);
+    glossaryNote =
+      `; glossary: ${options.glossary.length} entries, sent with ${glossaryCalls} calls, ` +
+      `${check.withTerms} translated lines with a term, ${check.misses.length} missing a rendering` +
+      (check.misses.length ? ` (first at line ${check.misses[0]!.index + 1})` : '');
+  }
   result.errors = [...reasons].sort(([a], [z]) => a - z).map(([index, reason]) => ({ index, reason }));
   const left = cues.filter((c) => c.text === undefined).length;
   result.diag =
     `translated ${cues.length - left}/${cues.length} lines with ${settings.model} in ${result.calls} calls` +
     `; cast: ${castNote}` +
+    glossaryNote +
     `; replies cut short: ${cuts.length ? cuts.join('; ') : 'none'}` +
     (failedNotes.length ? `; batches failed after retries: ${failedNotes.join('; ')}` : '') +
+    (gaveUpNote ? `; gave up early: ${gaveUpNote}` : '') +
     `; lines left without text: ${left}` +
     (result.errors.length ? ` (first at line ${result.errors[0]!.index + 1})` : '') +
     (result.failure ? `; stopped: ${result.failure.message}` : '') +
@@ -455,16 +598,31 @@ function countCast(cast: Cast): string {
   return `${cast.members.length} characters, ${cast.address.length} pairs`;
 }
 
-function endedHow(finish: string | null, broken: boolean): string {
+function endedHow(finish: string | null, broken: boolean, stalled = false): string {
+  if (stalled) return 'with a stalled stream';
   return broken ? 'with a broken stream' : (finish ?? 'without a reason');
+}
+
+/** A failed call for the diagnostic line. */
+function outcomeOf(failure: TranslateFailure, timedOut: boolean, offline: boolean, lastingQuota: boolean): string {
+  if (failure.status !== undefined) return `HTTP ${failure.status}${lastingQuota ? ' (quota used up)' : ''}`;
+  if (timedOut) return 'timeout';
+  return offline ? 'network error (offline)' : 'network error';
+}
+
+/** `navigator.onLine`, read as online where there is no navigator or it does not say (Node). */
+function defaultIsOnline(): boolean {
+  return typeof navigator === 'undefined' || navigator.onLine !== false;
 }
 
 /**
  * Maps an error from callLlm to a failure whose message carries no response body (it could echo the key).
  * 401/403 and Gemini's 400 API_KEY_INVALID are `bad-key`, 429 is `quota`, 5xx is `server`, any other is `provider`,
- * anything that is not an HTTP answer is `network`. Also used by the popup's key test (lib/key-test.ts).
+ * anything that is not an HTTP answer (a timeout included) is `network`. Also used by the popup's key test (lib/key-test.ts).
  */
 export function classifyLlmError(e: unknown): TranslateFailure {
+  // The timeout's message is ours (seconds waited), never the provider's.
+  if (e instanceof LlmTimeoutError) return { code: 'network', message: e.message };
   if (!(e instanceof LlmError)) return { code: 'network', message: 'Network error' };
   const status = e.status;
   if (status === 401 || status === 403) return { code: 'bad-key', status, message: `Key rejected (HTTP ${status})` };

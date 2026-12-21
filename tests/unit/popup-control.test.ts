@@ -8,6 +8,7 @@ import type { JobRequest } from '../../lib/job-protocol';
 import { testKey } from '../../lib/key-test';
 import type { Reply } from '../../lib/messages';
 import { createStore, MemoryStorage } from '../../lib/store';
+import { dubWriter, workerWriter } from '../support/episode-writer';
 import type { Episode, JobState } from '../../lib/types';
 import { createAutoshow } from '../../lib/autoshow';
 import { FakePermissions, FakeScripting } from '../support/fake-autoshow';
@@ -52,6 +53,8 @@ async function mount(opts: { initial?: JobState; control?: boolean; withEpisode?
   const copyText = vi.fn(async () => {});
   const deps: PopupDeps = {
     store,
+    writeEpisode: workerWriter(store),
+    writeDub: dubWriter(store),
     activeTab: async () => TAB,
     sendJob: async (req): Promise<Reply<JobState>> => {
       sent.push(req);

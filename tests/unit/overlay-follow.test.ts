@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   accountWait,
   createEpisodeFollower,
+  HIDDEN_TICKS,
   NO_VIDEO_WAIT_MAX_MS,
   NO_VIDEO_WAIT_MS,
   startWait,
@@ -31,6 +32,8 @@ function harness(saved: Record<string, OverlayCuesMsg> = {}) {
     /** What `handle` answers to overlay-cues. */
     video: true,
     lost: false,
+    /** What `overlayHidden` answers: the overlay's video is hidden and another one is shown. */
+    hidden: false,
     /** Holds lookups until released, to test a page left mid-lookup. */
     hold: null as Promise<void> | null,
     clock: 0,
@@ -53,6 +56,7 @@ function harness(saved: Record<string, OverlayCuesMsg> = {}) {
       return { ok: true };
     },
     overlayLost: () => h.lost,
+    overlayHidden: () => h.hidden,
     now: () => h.clock,
     visible: () => h.visible,
     census: () => (h.video ? '1 video' : '0 videos'),
@@ -68,6 +72,18 @@ function harness(saved: Record<string, OverlayCuesMsg> = {}) {
 }
 
 describe('episode follower', () => {
+  it('takes the old overlay down before drawing cues of another episode that arrive before the tick', () => {
+    const { h, follower, shown } = harness();
+    expect(follower.show(cues(KEY_A, 'a'))).toEqual({ ok: true });
+    h.url = URL_B; // the page moved on; no tick yet
+    expect(follower.show(cues(KEY_B, 'b'))).toEqual({ ok: true });
+    expect(shown()).toEqual(['a', 'remove', 'b']);
+    expect(follower.episodeKey).toBe(KEY_B);
+    // Cues of the same episode again update in place, without a remove.
+    expect(follower.show(cues(KEY_B, 'b2'))).toEqual({ ok: true });
+    expect(shown()).toEqual(['a', 'remove', 'b', 'b2']);
+  });
+
   it('does nothing before the first cues arrive', async () => {
     const { h, follower } = harness();
     h.url = URL_B;
@@ -237,6 +253,25 @@ describe('episode follower', () => {
     const { h, follower, shown } = harness();
     follower.show(cues(KEY_A, 'A'));
     h.lost = true;
+    await follower.tick();
+    expect(shown()).toEqual(['A', 'A']);
+  });
+
+  it('draws again when its video stays hidden with another shown, after HIDDEN_TICKS ticks only', async () => {
+    const { h, follower, shown } = harness();
+    follower.show(cues(KEY_A, 'A'));
+    expect(HIDDEN_TICKS).toBeGreaterThan(1);
+    h.hidden = true;
+    for (let i = 1; i < HIDDEN_TICKS; i++) await follower.tick();
+    expect(shown()).toEqual(['A']); // not yet: a player may hide its video for a moment
+    await follower.tick();
+    expect(shown()).toEqual(['A', 'A']); // drawn again: the controller moves it to the shown video
+    // Hidden for a moment only: the count starts again.
+    h.hidden = false;
+    await follower.tick();
+    h.hidden = true;
+    for (let i = 1; i < HIDDEN_TICKS; i++) await follower.tick();
+    h.hidden = false;
     await follower.tick();
     expect(shown()).toEqual(['A', 'A']);
   });

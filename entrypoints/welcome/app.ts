@@ -5,7 +5,7 @@
 
 import { t, type MessageKey } from '../../lib/i18n';
 import { keyTestMessageKey, type KeyTestOutcome } from '../../lib/key-test';
-import { DEFAULT_MODEL, type Store } from '../../lib/store';
+import { DEFAULT_MODEL, resolveBaseUrl, type Store } from '../../lib/store';
 import type { Settings } from '../../lib/types';
 import { AI_STUDIO_KEY_URL, GEMINI_PRICING_URL } from '../../lib/welcome';
 
@@ -85,7 +85,7 @@ export async function mountWelcome(root: HTMLElement, deps: WelcomeDeps): Promis
       'section',
       { id: 'data' },
       el('h2', {}, t('welcomeDataTitle')),
-      list('ul', ['welcomeDataText', 'welcomeDataKey', 'welcomeDataFreeTier']),
+      list('ul', ['welcomeDataText', 'welcomeDataVoice', 'welcomeDataModel', 'welcomeDataKey', 'welcomeDataFreeTier']),
       el('p', { class: 'note' }, out(GEMINI_PRICING_URL, t('welcomeDataLink'))),
       el('h2', {}, t('welcomeQuotaTitle')),
       p('welcomeQuota'),
@@ -104,9 +104,11 @@ export async function mountWelcome(root: HTMLElement, deps: WelcomeDeps): Promis
     return { ...rest, provider: 'gemini', model: DEFAULT_MODEL };
   }
 
-  async function renderKeyState(): Promise<void> {
+  // Every key read, write and test below uses the base URL the test call is sent to (rule 1), never the store's
+  // default for Gemini, which may be a remembered custom server.
+  async function renderKeyState(baseUrl: string): Promise<void> {
     // Only whether a key exists reaches the page, never the key.
-    const has = (await store.getKey('gemini')) !== undefined;
+    const has = (await store.getKey('gemini', baseUrl)) !== undefined;
     keyInput.placeholder = t(has ? 'keyPlaceholderSaved' : 'keyPlaceholderEmpty');
   }
 
@@ -115,17 +117,21 @@ export async function mountWelcome(root: HTMLElement, deps: WelcomeDeps): Promis
     keyInput.value = '';
     testBtn.disabled = true;
     try {
+      const settings = await geminiSettings();
+      const baseUrl = resolveBaseUrl(settings);
       if (typed.trim()) {
         try {
-          await store.putKey('gemini', typed);
+          await store.putKey('gemini', typed, baseUrl);
         } catch {
           keyStatus.textContent = t('keySaveFailed');
           return;
         }
-        await renderKeyState();
+        await renderKeyState(baseUrl);
       }
+      const state = await store.keyState('gemini', baseUrl);
+      if (state.status === 'other-server') return void (keyStatus.textContent = t(keyTestMessageKey('other-server')));
       keyStatus.textContent = t('keyTesting');
-      const outcome = await deps.testKey(await geminiSettings(), await store.getKey('gemini'));
+      const outcome = await deps.testKey(settings, await store.getKey('gemini', baseUrl));
       keyStatus.textContent = t(outcome === 'ok' ? 'welcomeKeyOk' : keyTestMessageKey(outcome));
     } finally {
       testBtn.disabled = false;
@@ -137,6 +143,5 @@ export async function mountWelcome(root: HTMLElement, deps: WelcomeDeps): Promis
     if (e.key === 'Enter') void saveAndTest();
   });
 
-  await geminiSettings();
-  await renderKeyState();
+  await renderKeyState(resolveBaseUrl(await geminiSettings()));
 }

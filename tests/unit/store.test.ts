@@ -5,6 +5,7 @@ import {
   createStore,
   DEFAULT_SETTINGS,
   episodeKey,
+  legacyEpisodeKey,
   MAX_EPISODES,
   MemoryStorage,
   type StorageArea,
@@ -65,7 +66,7 @@ describe('episodeKey', () => {
     expect(episodeKey('https://www.youtube.com/shorts/dQw4w9WgXcQ')).toBe('youtube:dQw4w9WgXcQ');
   });
 
-  it('uses origin + path for an unknown site, dropping query and hash', () => {
+  it('uses origin + path for an unknown site, dropping noise parameters and the hash', () => {
     expect(episodeKey('https://video.example.com/watch/ep-12?utm_source=x&utm_medium=y#t=30')).toBe(
       'https://video.example.com/watch/ep-12',
     );
@@ -77,6 +78,49 @@ describe('episodeKey', () => {
   it('falls back to origin + path on Douyin and YouTube pages without a video id', () => {
     expect(episodeKey('https://www.douyin.com/jingxuan?from=x')).toBe('https://www.douyin.com/jingxuan');
     expect(episodeKey('https://www.youtube.com/feed/subscriptions')).toBe('https://www.youtube.com/feed/subscriptions');
+  });
+
+  it('keeps the query on an unknown site, so two videos on one page path are two episodes', () => {
+    const one = episodeKey('https://tv.example.com/play?vid=1');
+    const two = episodeKey('https://tv.example.com/play?vid=2');
+    expect(one).toBe('https://tv.example.com/play?vid=1');
+    expect(two).not.toBe(one);
+  });
+
+  it('sorts the parameters, so their order does not matter', () => {
+    const a = episodeKey('https://tv.example.com/play?vid=1&ep=3');
+    expect(a).toBe('https://tv.example.com/play?ep=3&vid=1');
+    expect(episodeKey('https://tv.example.com/play?ep=3&vid=1')).toBe(a);
+    // Repeated names sort by value too.
+    expect(episodeKey('https://x.example/p?a=2&a=1')).toBe(episodeKey('https://x.example/p?a=1&a=2'));
+  });
+
+  it('drops tracking, share, session and start-time parameters, whatever their case', () => {
+    const plain = episodeKey('https://tv.example.com/play?vid=1');
+    const noisy = [
+      '?vid=1&utm_source=a&UTM_Campaign=b&fbclid=c&gclid=d&msclkid=e',
+      '?spm_id_from=333.1&vd_source=x&share_source=copy&share_session_id=s&from=search&vid=1',
+      '?vid=1&t=42&start=10&time_continue=5&si=abc&feature=share&igshid=z',
+      '?sessionid=1&vid=1&ref=feed&_ga=1.2&spm=a.b',
+    ];
+    for (const q of noisy) expect(episodeKey('https://tv.example.com/play' + q)).toBe(plain);
+    // Only noise: the key is origin + path, as before.
+    expect(episodeKey('https://tv.example.com/play?utm_source=a&t=3')).toBe('https://tv.example.com/play');
+  });
+
+  it('keeps the query on Douyin pages without a video id, and the id rules ignore it', () => {
+    expect(episodeKey('https://www.douyin.com/search/abc?type=video&from=x')).toBe(
+      'https://www.douyin.com/search/abc?type=video',
+    );
+    expect(episodeKey('https://www.douyin.com/video/7412345678901234567?vid=2')).toBe('douyin:7412345678901234567');
+    expect(episodeKey('https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=PL1&index=2')).toBe('youtube:dQw4w9WgXcQ');
+  });
+
+  it('names the old rule key only for keys the old rule made differently', () => {
+    expect(legacyEpisodeKey('https://tv.example.com/play?vid=1')).toBe('https://tv.example.com/play');
+    expect(legacyEpisodeKey('https://tv.example.com/play')).toBeUndefined();
+    expect(legacyEpisodeKey('douyin:7412345678901234567')).toBeUndefined();
+    expect(legacyEpisodeKey('youtube:dQw4w9WgXcQ')).toBeUndefined();
   });
 
   it('does not treat look-alike hosts as Douyin', () => {
@@ -144,6 +188,158 @@ describe('episodes', () => {
     await store.putEpisode(episode('a', 1));
     await store.putEpisode(episode('b', 2));
     expect([...mem.data.keys()].sort()).toEqual(['episode:a', 'episode:b']);
+  });
+});
+
+/** MemoryStorage that counts full reads (`get(null)`). */
+class CountingStorage extends MemoryStorage {
+  fullReads = 0;
+  override async get(keys: string | string[] | null): Promise<Record<string, unknown>> {
+    if (keys === null) this.fullReads++;
+    return super.get(keys);
+  }
+}
+
+function webEpisode(url: string, key: string, scannedAt = 1000): Episode {
+  return { ...episode(key, scannedAt), url, site: new URL(url).origin };
+}
+
+describe('episodes saved under the old origin + path key', () => {
+  const PAGE = 'https://tv.example.com/play';
+  const VID1 = `${PAGE}?vid=1`;
+  const VID2 = `${PAGE}?vid=2`;
+
+  it('are found again from the video they were scanned on, under the new key', async () => {
+    const mem = new MemoryStorage();
+    // What an earlier version saved: the key without the query, the full URL in `url`.
+    await mem.set({ [`episode:${PAGE}`]: webEpisode(`${VID1}&utm_source=x`, PAGE) });
+    const store = createStore(mem);
+    const ep = await store.getEpisode(episodeKey(VID1));
+    expect(ep?.key).toBe(episodeKey(VID1));
+    expect(ep?.cues[0]?.source).toBe('没事吧');
+  });
+
+  it('are never shown on another video of the same page path', async () => {
+    const mem = new MemoryStorage();
+    await mem.set({ [`episode:${PAGE}`]: webEpisode(VID1, PAGE) });
+    expect(await createStore(mem).getEpisode(episodeKey(VID2))).toBeUndefined();
+  });
+
+  it('are not shown on any video when the URL they were scanned on does not say which (ambiguous)', async () => {
+    const mem = new MemoryStorage();
+    await mem.set({ [`episode:${PAGE}`]: webEpisode(`${PAGE}?utm_source=x`, PAGE) });
+    const store = createStore(mem);
+    expect(await store.getEpisode(episodeKey(VID1))).toBeUndefined();
+    // Still there for the bare page, and in the list, where the user can delete it.
+    expect((await store.getEpisode(PAGE))?.key).toBe(PAGE);
+    expect(await store.listEpisodes()).toHaveLength(1);
+  });
+
+  it('move to the new key on their first write, leaving no copy behind', async () => {
+    const mem = new MemoryStorage();
+    await mem.set({ [`episode:${PAGE}`]: webEpisode(VID1, PAGE) });
+    const store = createStore(mem);
+    const key = episodeKey(VID1);
+    await store.updateEpisode(
+      key,
+      (e) => e && { ...e, cues: [{ ...e.cues[0]!, text: 'Không sao chứ', edited: true }] },
+    );
+    expect([...mem.data.keys()]).toEqual([`episode:${key}`]);
+    expect((await store.getEpisode(key))?.cues[0]?.text).toBe('Không sao chứ');
+  });
+
+  it('prefer an episode already saved under the new key', async () => {
+    const mem = new MemoryStorage();
+    const key = episodeKey(VID1);
+    await mem.set({ [`episode:${PAGE}`]: webEpisode(VID1, PAGE, 1000) });
+    await mem.set({ [`episode:${key}`]: webEpisode(VID1, key, 2000) });
+    expect((await createStore(mem).getEpisode(key))?.scannedAt).toBe(2000);
+  });
+});
+
+describe('updateEpisode', () => {
+  it('writes, leaves alone (undefined) or deletes (null), and returns what is stored', async () => {
+    const store = createStore(new MemoryStorage());
+    expect(await store.updateEpisode('a', () => episode('a', 1))).toMatchObject({ key: 'a', scannedAt: 1 });
+    expect(await store.updateEpisode('a', () => undefined)).toMatchObject({ key: 'a' });
+    expect(await store.updateEpisode('a', () => null)).toBeUndefined();
+    expect(await store.getEpisode('a')).toBeUndefined();
+  });
+
+  it('runs changes one after another, each on what the one before stored', async () => {
+    const store = createStore(new MemoryStorage());
+    await store.putEpisode({ ...episode('a', 1), cues: [] });
+    const add = (n: number) =>
+      store.updateEpisode('a', (e) => e && { ...e, cues: [...e.cues, { start: n, end: n + 1, source: String(n) }] });
+    await Promise.all([add(1), add(2), add(3), store.putEpisode(episode('b', 2)), add(4)]);
+    expect((await store.getEpisode('a'))!.cues.map((c) => c.source)).toEqual(['1', '2', '3', '4']);
+  });
+
+  it('reads again inside the queue, so a write made through another store (the popup) is seen', async () => {
+    const mem = new MemoryStorage();
+    const worker = createStore(mem);
+    const popup = createStore(mem);
+    await worker.putEpisode(episode('a', 1));
+    await popup.putEpisode({ ...episode('a', 5), cues: [] });
+    const seen = await worker.updateEpisode('a', (e) => e);
+    expect(seen?.scannedAt).toBe(5);
+  });
+});
+
+describe('episode pruning', () => {
+  it('reads the whole storage only when a write creates an episode, not on every save', async () => {
+    const mem = new CountingStorage();
+    const store = createStore(mem);
+    await store.putEpisode(episode('a', 1));
+    expect(mem.fullReads).toBe(1);
+    for (let i = 0; i < 5; i++) await store.updateEpisode('a', (e) => e && { ...e, videoSeconds: i });
+    await store.putEpisode(episode('a', 1));
+    expect(mem.fullReads).toBe(1);
+    await store.putEpisode(episode('b', 2));
+    expect(mem.fullReads).toBe(2);
+  });
+
+  it('counts imported episodes and episodes with a retranslation draft like any other', async () => {
+    const store = createStore(new MemoryStorage(), 3);
+    await store.putEpisode({
+      ...episode('draft', 1),
+      retranslation: { cues: [{ start: 1, end: 2.5, source: '没事吧', text: 'x' }] },
+    });
+    await store.putEpisode({
+      ...episode('imported', 2),
+      translation: { provider: 'import', model: '', at: 2, complete: true },
+    });
+    await store.putEpisode(episode('c', 3));
+    await store.putEpisode(episode('d', 4));
+    expect((await store.listEpisodes()).map((e) => e.key)).toEqual(['d', 'c', 'imported']);
+  });
+
+  it('evicts the least recently written: an old episode being translated now stays', async () => {
+    const store = createStore(new MemoryStorage(), 2);
+    await store.putEpisode(episode('old', 1));
+    await store.putEpisode(episode('mid', 2));
+    // A translation batch saved now for the episode scanned first.
+    await store.updateEpisode(
+      'old',
+      (e) => e && { ...e, translation: { provider: 'gemini', model: 'm', at: 9, complete: false } },
+    );
+    await store.putEpisode(episode('new', 3));
+    expect((await store.listEpisodes()).map((e) => e.key).sort()).toEqual(['new', 'old']);
+  });
+
+  it('does not evict when an episode only moves from its old key', async () => {
+    const mem = new MemoryStorage();
+    const store = createStore(mem, 2);
+    await store.putEpisode(episode('a', 1));
+    await mem.set({
+      'episode:https://tv.example.com/play': webEpisode(
+        'https://tv.example.com/play?vid=1',
+        'https://tv.example.com/play',
+        2,
+      ),
+    });
+    await store.updateEpisode(episodeKey('https://tv.example.com/play?vid=1'), (e) => e);
+    expect((await store.listEpisodes()).map((e) => e.key).sort()).toEqual(['a', 'https://tv.example.com/play?vid=1']);
   });
 });
 
@@ -296,6 +492,32 @@ describe('character table toggle (B-05, advanced)', () => {
   });
 });
 
+describe('OCR backend choice ("Đọc chữ bằng", advanced)', () => {
+  it('is automatic until CPU only is chosen, stored apart from Settings', async () => {
+    const mem = new MemoryStorage();
+    const store = createStore(mem);
+    expect(await store.getOcrBackend()).toBe('auto');
+    await store.putOcrBackend('wasm');
+    expect(await store.getOcrBackend()).toBe('wasm');
+    expect(await mem.get('ocr.backend')).toEqual({ 'ocr.backend': 'wasm' });
+    expect(await store.getSettings()).toEqual(DEFAULT_SETTINGS);
+  });
+
+  it('picking automatic again forgets the remembered WebGPU failure', async () => {
+    const mem = new MemoryStorage();
+    const failure = { during: 'scan', reason: 'device lost', version: '0.5.0', at: 1 };
+    await mem.set({ 'ocr.backend': 'wasm', 'ocr.gpuFailure': failure });
+    const store = createStore(mem);
+    expect(await store.getGpuFailure()).toEqual(failure);
+    await store.putOcrBackend('wasm');
+    expect(await store.getGpuFailure()).toEqual(failure);
+    await store.putOcrBackend('auto');
+    expect(await store.getOcrBackend()).toBe('auto');
+    expect(await store.getGpuFailure()).toBeUndefined();
+    expect(await mem.get(['ocr.backend', 'ocr.gpuFailure'])).toEqual({});
+  });
+});
+
 describe('dubbing options (B-11)', () => {
   it('defaults to off at 0.25 and base speed 1.65, merges patches and clamps the duck factor and speed', async () => {
     const storage = new MemoryStorage();
@@ -414,5 +636,165 @@ describe('API keys', () => {
     const err = await store.putKey('openai' as any, SECRET).catch((e: Error) => e);
     expect((err as Error).message).toMatch(/Unknown provider/);
     expect((err as Error).message).not.toContain(SECRET);
+  });
+});
+
+describe('API key bound to the server it was saved for (rule 1)', () => {
+  const GROQ = 'https://api.groq.com/openai/v1';
+  const GROQ_KEY = 'gsk-groq-secret-0123456789';
+
+  it('keeps plain OpenAI working with no base URL typed', async () => {
+    const store = createStore(new MemoryStorage());
+    await store.putSettings({ provider: 'openai-compatible', model: 'gpt-x' });
+    await store.putKey('openai-compatible', SECRET);
+    expect(await store.getKey('openai-compatible')).toBe(SECRET);
+    expect(await store.keyState('openai-compatible')).toEqual({
+      status: 'ok',
+      savedFor: 'https://api.openai.com',
+      target: 'https://api.openai.com',
+    });
+  });
+
+  it('refuses a key once the base URL points at another origin, and says which', async () => {
+    const storage = new MemoryStorage();
+    const store = createStore(storage);
+    await store.putSettings({ provider: 'openai-compatible', model: 'llama', baseUrl: GROQ });
+    await store.putKey('openai-compatible', GROQ_KEY);
+    expect(await store.getKey('openai-compatible')).toBe(GROQ_KEY);
+    // Another path on the same origin is the same server.
+    expect(await store.getKey('openai-compatible', 'https://api.groq.com/other/v1')).toBe(GROQ_KEY);
+
+    await store.putSettings({ baseUrl: undefined });
+    expect(await store.getKey('openai-compatible')).toBe(undefined);
+    const state = await store.keyState('openai-compatible');
+    expect(state).toEqual({
+      status: 'other-server',
+      savedFor: 'https://api.groq.com',
+      target: 'https://api.openai.com',
+    });
+    expect(JSON.stringify(state)).not.toContain(GROQ_KEY);
+    expect(await store.getKey('openai-compatible', 'https://evil.example/v1')).toBe(undefined);
+    expect(await store.getKey('openai-compatible', 'not a url')).toBe(undefined);
+  });
+
+  it('switching to Gemini and back keeps the base URL and model, so the key still goes to Groq', async () => {
+    const store = createStore(new MemoryStorage());
+    await store.putSettings({ provider: 'openai-compatible', model: 'llama-3.3-70b', baseUrl: GROQ });
+    await store.putKey('openai-compatible', GROQ_KEY);
+
+    const gemini = await store.switchProvider('gemini');
+    expect(gemini).toMatchObject({ provider: 'gemini', model: PRESETS[0]!.model });
+    expect(gemini.baseUrl).toBe(undefined);
+
+    const back = await store.switchProvider('openai-compatible');
+    expect(back).toMatchObject({ provider: 'openai-compatible', model: 'llama-3.3-70b', baseUrl: GROQ });
+    expect(await store.getKey('openai-compatible')).toBe(GROQ_KEY);
+    expect(await store.keyState('openai-compatible')).toMatchObject({ status: 'ok', target: 'https://api.groq.com' });
+  });
+
+  it('remembers a model the user chose per provider', async () => {
+    const store = createStore(new MemoryStorage());
+    await store.putSettings({ model: 'gemini-3.1-flash-lite' }); // chosen by the user
+    await store.switchProvider('anthropic');
+    expect((await store.getSettings()).model).toBe('claude-haiku-5-5');
+    const back = await store.switchProvider('gemini');
+    // A chosen past default stays: it was the user's pick, not the old default.
+    expect(back.model).toBe('gemini-3.1-flash-lite');
+  });
+
+  it('switching to the active provider changes nothing', async () => {
+    const store = createStore(new MemoryStorage());
+    await store.putSettings({ provider: 'openai-compatible', model: 'm', baseUrl: GROQ });
+    expect(await store.switchProvider('openai-compatible')).toMatchObject({ model: 'm', baseUrl: GROQ });
+  });
+
+  it('a key saved for another provider binds to where that provider would send it', async () => {
+    const store = createStore(new MemoryStorage());
+    await store.putSettings({ provider: 'openai-compatible', model: 'm', baseUrl: GROQ });
+    await store.putKey('gemini', SECRET);
+    expect(await store.keyState('gemini')).toMatchObject({
+      status: 'ok',
+      savedFor: 'https://generativelanguage.googleapis.com',
+    });
+    // An explicit base URL wins (the bench).
+    await store.putKey('anthropic', 'sk-ant-x', 'https://proxy.example/v1');
+    expect(await store.getKey('anthropic')).toBe(undefined);
+    expect(await store.getKey('anthropic', 'https://proxy.example/v1')).toBe('sk-ant-x');
+  });
+
+  it('clearing a key removes its binding too', async () => {
+    const storage = new MemoryStorage();
+    const store = createStore(storage);
+    await store.putKey('gemini', SECRET);
+    await store.putKey('gemini', '');
+    expect([...storage.data.keys()].filter((k) => k.startsWith('apiKey'))).toEqual([]);
+    expect(await store.keyState('gemini')).toMatchObject({ status: 'none' });
+  });
+
+  describe('migration of keys saved before the binding existed', () => {
+    async function legacy(settings: Record<string, unknown>, keys: Record<string, string>): Promise<MemoryStorage> {
+      const storage = new MemoryStorage();
+      const items: Record<string, unknown> = { 'settings.v1': settings };
+      for (const [p, k] of Object.entries(keys)) items[`apiKey:${p}`] = k;
+      await storage.set(items);
+      return storage;
+    }
+
+    it('binds an OpenAI-compatible key to the stored base URL', async () => {
+      const storage = await legacy(
+        { provider: 'openai-compatible', model: 'llama', baseUrl: GROQ },
+        {
+          'openai-compatible': GROQ_KEY,
+        },
+      );
+      const store = createStore(storage);
+      expect(await store.getKey('openai-compatible')).toBe(GROQ_KEY);
+      expect(JSON.parse(storage.data.get('apiKeyOrigin:openai-compatible')!)).toBe('https://api.groq.com');
+    });
+
+    it('binds an OpenAI-compatible key to api.openai.com when no base URL is stored', async () => {
+      const storage = await legacy(
+        { provider: 'gemini', model: DEFAULT_SETTINGS.model },
+        { 'openai-compatible': 'sk-o' },
+      );
+      const store = createStore(storage);
+      await store.switchProvider('openai-compatible');
+      expect(await store.getKey('openai-compatible')).toBe('sk-o');
+      expect(JSON.parse(storage.data.get('apiKeyOrigin:openai-compatible')!)).toBe('https://api.openai.com');
+    });
+
+    it('binds Gemini and Anthropic keys to their own servers', async () => {
+      const storage = await legacy({ provider: 'gemini' }, { gemini: SECRET, anthropic: 'sk-ant' });
+      const store = createStore(storage);
+      expect(await store.getKey('gemini')).toBe(SECRET);
+      expect(await store.getKey('anthropic')).toBe('sk-ant');
+    });
+
+    it('binds before a settings change, so a new base URL never inherits the old key', async () => {
+      const storage = await legacy(
+        { provider: 'openai-compatible', model: 'llama', baseUrl: GROQ },
+        {
+          'openai-compatible': GROQ_KEY,
+        },
+      );
+      const store = createStore(storage);
+      // The first thing after the update is the user typing another server.
+      await store.putSettings({ baseUrl: 'https://other.example/v1' });
+      expect(await store.getKey('openai-compatible')).toBe(undefined);
+      expect(await store.keyState('openai-compatible')).toMatchObject({
+        status: 'other-server',
+        savedFor: 'https://api.groq.com',
+      });
+    });
+
+    it('refuses a key whose stored base URL does not parse', async () => {
+      const storage = await legacy(
+        { provider: 'openai-compatible', model: 'm', baseUrl: 'nonsense' },
+        {
+          'openai-compatible': 'sk-x',
+        },
+      );
+      expect(await createStore(storage).getKey('openai-compatible')).toBe(undefined);
+    });
   });
 });

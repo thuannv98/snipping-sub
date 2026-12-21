@@ -268,9 +268,21 @@ describe('dub driver', () => {
     h.video.seeking = false;
     h.frame(0.9);
     expect(h.texts().at(-1)).toBe('câu số 0');
-    // A rate change counts as a seek.
+  });
+
+  it('keeps reading the line on a rate change, and reads the next line at the new rate', async () => {
+    const h = harness();
+    await playing(h);
+    h.frame(0.6);
+    h.video.playbackRate = 2;
     h.video.emit('ratechange');
-    expect(h.synth.cancels).toBe(3);
+    h.frame(0.7);
+    expect(h.synth.cancels).toBe(0);
+    expect(h.texts()).toEqual(['câu số 0']);
+    h.synth.finish();
+    h.frame(2.6);
+    expect(h.texts()).toEqual(['câu số 0', 'câu số 1']);
+    expect(h.synth.spoken[1]!.rate).toBeCloseTo(2 * DEFAULT_BASE_RATE);
   });
 
   it('ignores the late end of a cancelled utterance', async () => {
@@ -348,6 +360,38 @@ describe('dub driver', () => {
     expect(h.synth.cancels).toBe(2);
     expect(h.video.volume).toBe(0.8);
     expect(h.video.listenerCount()).toBe(0);
+  });
+
+  it('a page scan (no source) on the same video: quiet and hands off for the scan, then reads again', async () => {
+    const h = harness();
+    await playing(h);
+    h.frame(0.6);
+    expect(h.video.volume).toBeCloseTo(0.8 * 0.25);
+    // The overlay content script yields no source while the video carries the scan mark (sync is called at once).
+    const src = h.source();
+    h.setSource(null);
+    h.driver.sync();
+    expect(h.synth.cancels).toBe(1);
+    expect(h.video.volume).toBe(0.8);
+    expect(h.video.listenerCount()).toBe(0);
+    // The scan fast-forwards over several lines: nothing is read and the volume is not touched.
+    const writes = h.video.volumeWrites.length;
+    h.video.playbackRate = 8;
+    for (const t of [1, 3, 5, 7, 9]) h.frame(t);
+    expect(h.synth.spoken).toHaveLength(1);
+    expect(h.video.volumeWrites).toHaveLength(writes);
+    // The scan puts the video back (paused, rate 1) and the mark goes: the source returns on the same element.
+    h.video.playbackRate = 1;
+    h.video.paused = true;
+    h.video.currentTime = 0.6;
+    h.setSource(src);
+    h.driver.sync();
+    h.frame(0.6);
+    expect(h.synth.spoken).toHaveLength(1);
+    h.video.paused = false;
+    h.frame(2.6);
+    expect(h.texts().at(-1)).toBe('câu số 1');
+    expect(h.video.volume).toBeCloseTo(0.8 * 0.25);
   });
 
   it('moves to a new video element: restores the old one and remembers the new volume', async () => {

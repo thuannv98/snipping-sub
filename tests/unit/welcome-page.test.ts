@@ -8,7 +8,7 @@ import { resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mountWelcome, type WelcomeDeps } from '../../entrypoints/welcome/app';
 import type { KeyTestOutcome } from '../../lib/key-test';
-import { createStore, DEFAULT_MODEL, MemoryStorage } from '../../lib/store';
+import { createStore, DEFAULT_MODEL, MemoryStorage, resolveBaseUrl } from '../../lib/store';
 import type { Settings } from '../../lib/types';
 import { AI_STUDIO_KEY_URL, GEMINI_PRICING_URL } from '../../lib/welcome';
 
@@ -41,6 +41,8 @@ describe('welcome page', () => {
       'welcomeStep2Title',
       'welcomeStep3Title',
       'welcomeDataText',
+      'welcomeDataVoice',
+      'welcomeDataModel',
       'welcomeDataKey',
       'welcomeDataFreeTier',
       'welcomeQuota',
@@ -101,6 +103,39 @@ describe('welcome page', () => {
     // The user's own choice is left alone.
     expect((await h.deps.store.getSettings()).provider).toBe('anthropic');
   });
+
+  it('binds and reads the key for the very server the test sends it to, not a remembered Gemini base URL', async () => {
+    const h = harness();
+    // Gemini once had a custom base URL; the user then moved to Anthropic, so it is only remembered.
+    await h.deps.store.putSettings({
+      provider: 'gemini',
+      model: DEFAULT_MODEL,
+      baseUrl: 'https://proxy.example/v1beta',
+    });
+    await h.deps.store.switchProvider('anthropic');
+    await mountWelcome(h.root, h.deps);
+    $<HTMLInputElement>('#welcome-key').value = SECRET;
+    $<HTMLButtonElement>('#welcome-key-test').click();
+    await vi.waitFor(() => expect(h.testKey).toHaveBeenCalled());
+    const [settings, key] = h.testKey.mock.calls[0]!;
+    expect(key).toBe(SECRET);
+    expect(await h.deps.store.getKey('gemini', resolveBaseUrl(settings))).toBe(SECRET);
+  });
+
+  it('never tests a Gemini key that was saved for another server', async () => {
+    const h = harness();
+    await h.deps.store.putSettings({
+      provider: 'gemini',
+      model: DEFAULT_MODEL,
+      baseUrl: 'https://proxy.example/v1beta',
+    });
+    await h.deps.store.putKey('gemini', SECRET);
+    await h.deps.store.switchProvider('anthropic');
+    await mountWelcome(h.root, h.deps);
+    $<HTMLButtonElement>('#welcome-key-test').click();
+    await vi.waitFor(() => expect($('#welcome-key-status').textContent).toBe('keyOtherServer'));
+    expect(h.testKey).not.toHaveBeenCalled();
+  });
 });
 
 describe('welcome page text (messages.json)', () => {
@@ -118,6 +153,18 @@ describe('welcome page text (messages.json)', () => {
       expect(messages[key]!.message).not.toMatch(/\d/);
     }
     for (const [key, { message }] of welcome) expect(message, key).not.toContain('—');
+  });
+
+  it('says what leaves the machine the way PRIVACY.md does', () => {
+    const data = ['welcomeDataText', 'welcomeDataVoice', 'welcomeDataModel'].map((k) => messages[k]!.message).join(' ');
+    // Not "the only thing": online voices and the model download go over the network too.
+    expect(data).not.toMatch(/duy nhất/i);
+    expect(messages.welcomeDataText!.message).toContain('nhà cung cấp dịch bạn chọn');
+    expect(messages.welcomeDataText!.message).toContain('không gửi hình ảnh video');
+    expect(messages.welcomeDataText!.message).toContain('địa chỉ trang');
+    expect(messages.welcomeDataVoice!.message).toMatch(/Microsoft hoặc Google/);
+    expect(messages.welcomeDataModel!.message).toContain('Hugging Face');
+    expect(messages.welcomeDataKey!.message).not.toContain('gọi Google');
   });
 
   it('uses the real label of the main popup button', () => {

@@ -13,6 +13,7 @@ import {
   translateCues,
   type TranslateOptions,
 } from '../../lib/translate';
+import { GLOSSARY_HEADER, type GlossaryEntry } from '../../lib/glossary';
 import type { Cast, Cue, Settings } from '../../lib/types';
 
 const KEY = 'sk-test-SECRET-1234567890';
@@ -22,7 +23,14 @@ type Seen = { url: string; headers: http.IncomingHttpHeaders; body: any; user: s
  * `finish: null` ends the stream cleanly with no finish reason; `broken` sends the text, then drops the connection
  * before any finish reason, like a stream cut by the provider.
  */
-type Reply = { status: number; body: string } | { lines: string; finish?: string | null; broken?: boolean };
+type Reply =
+  | { status: number; body: string }
+  | { lines: string; finish?: string | null; broken?: boolean; stall?: boolean }
+  /** `drop`: close the connection without answering (a network error). `hang`: answer 200, then send nothing. */
+  | { drop: true }
+  | { hang: true }
+  /** Answer 200, then send these raw SSE events and end the stream. */
+  | { events: string[] };
 /** Decides the reply to the n-th request (0-based). Default: translate every numbered line. */
 let reply: (req: Seen, n: number) => Reply;
 let seen: Seen[];
@@ -79,11 +87,22 @@ beforeAll(async () => {
       const s: Seen = { url: req.url!, headers: req.headers, body, user: userText(req.url!, body) };
       const r = reply(s, seen.length);
       seen.push(s);
+      if ('drop' in r) return void req.socket.destroy();
+      if ('hang' in r) return void res.writeHead(200, { 'Content-Type': 'text/event-stream' });
       if ('status' in r) {
         res.writeHead(r.status, { 'Content-Type': 'application/json' });
         return res.end(r.body);
       }
       res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      if ('events' in r) {
+        for (const e of r.events) res.write(e);
+        return void res.end();
+      }
+      if (r.stall) {
+        // The text arrives, then nothing more, the connection left open.
+        res.write(d({ choices: [{ delta: { content: r.lines } }] }));
+        return;
+      }
       if (r.broken) {
         // The text arrives, then the connection is reset with no finish reason.
         res.write(d({ choices: [{ delta: { content: r.lines } }] }), () => res.destroy());
@@ -97,7 +116,13 @@ beforeAll(async () => {
   baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
 });
 
-afterAll(() => new Promise<void>((ok) => server.close(() => ok())));
+afterAll(
+  () =>
+    new Promise<void>((ok) => {
+      server.closeAllConnections();
+      server.close(() => ok());
+    }),
+);
 
 let sleeps: number[];
 let progress: Array<[number, number]>;
@@ -271,11 +296,14 @@ describe('translateCues', () => {
     expect(r.failure?.code).toBe('bad-key');
   });
 
-  it('stops at once with quota on 429', async () => {
+  it('retries the first 429 of a run once after 30 s, then stops with quota', async () => {
     reply = () => ({ status: 429, body: '{"error":"rate"}' });
     const r = await translateCues(makeCues(55), settings(), options());
-    expect(seen).toHaveLength(1);
+    expect(seen).toHaveLength(2);
+    expect(waits()).toEqual([30]);
+    expect(waitTicks.filter((w) => w !== null)).toHaveLength(30);
     expect(r.failure).toMatchObject({ code: 'quota', status: 429 });
+    expect(r.diag).toContain('call outcomes: 1-55 HTTP 429, 1-55 HTTP 429');
   });
 
   it('stops at once with provider on another 4xx', async () => {
@@ -342,12 +370,76 @@ describe('replies cut short', () => {
     );
     expect(r.errors).toEqual([]);
     expect(r.cues.every((c, k) => c.text === `V${k + 1}`)).toBe(true);
-    expect(asked(seen[1]!.user)).toEqual(Array.from({ length: 75 }, (_, k) => 47 + k));
-    expect(asked(seen[2]!.user)).toEqual(Array.from({ length: 29 }, (_, k) => 122 + k));
+    // Line 46, the last of the cut reply, is not trusted and goes again with the missing ones.
+    expect(asked(seen[1]!.user)).toEqual(Array.from({ length: 75 }, (_, k) => 46 + k));
+    expect(asked(seen[2]!.user)).toEqual(Array.from({ length: 30 }, (_, k) => 121 + k));
     // The resent half carries the lines before it as context.
-    expect(seen[1]!.user).toContain('> 句子46 => V46');
-    expect(r.diag).toContain('1-150 ended MAX_TOKENS with 104 missing');
+    expect(seen[1]!.user).toContain('> 句子45 => V45');
+    expect(r.diag).toContain('1-150 ended MAX_TOKENS with 105 missing');
     expect(r.diag).toContain('translated 187/187 lines');
+  });
+
+  it.each([
+    ['token limit', { finish: 'length' }],
+    ['broken stream', { broken: true }],
+  ] as const)('%s: the last line of the reply may be cut mid-sentence, so it is sent again', async (_, end) => {
+    reply = (s, n) =>
+      n === 0
+        ? { lines: translateAll(s.user, (k) => k > 7).lines.replace('7. V7', '7. Tôi không'), ...end }
+        : translateAll(s.user);
+    const r = await translateCues(makeCues(10), settings(), options());
+    expect(r.errors).toEqual([]);
+    expect(r.cues.map((c) => c.text)).toEqual(Array.from({ length: 10 }, (_, k) => `V${k + 1}`));
+    expect(asked(seen[1]!.user)[0]).toBe(7);
+  });
+
+  it('a cut repair reply does not keep its last line either', async () => {
+    // Lines 2 and 3 come back in Chinese, then the repair reply is cut inside line 3.
+    reply = (s, n) =>
+      n === 0
+        ? { lines: translateAll(s.user).lines.replace('2. V2', '2. 中文').replace('3. V3', '3. 中文') }
+        : n === 1
+          ? { lines: '2. V2\n3. Tôi không', finish: 'length' }
+          : translateAll(s.user);
+    const r = await translateCues(makeCues(5), settings(), options());
+    expect(r.cues[1]!.text).toBe('V2');
+    expect(r.cues[2]!.text).toBeUndefined();
+    expect(r.errors).toEqual([{ index: 2, reason: 'missing' }]);
+  });
+
+  it.each(['eos_token', 'eos', 'stop_token', 'COMPLETE', 'tool_calls'])(
+    'an unknown finish reason (%s) is a normal end: the last line is kept',
+    async (finish) => {
+      reply = (s) => ({ ...translateAll(s.user), finish });
+      const r = await translateCues(makeCues(10), settings(), options());
+      expect(r.errors).toEqual([]);
+      expect(r.cues.map((c) => c.text)).toEqual(Array.from({ length: 10 }, (_, k) => `V${k + 1}`));
+      expect(seen).toHaveLength(1);
+      expect(r.diag).toContain('replies cut short: none');
+    },
+  );
+
+  it('a one-line request whose reply is cut keeps the line when it passes the output checks', async () => {
+    // Every reply ends `length`: once halving reaches one line, the line is still taken.
+    reply = (s) => ({ ...translateAll(s.user), finish: 'length' });
+    const r = await translateCues(makeCues(4), settings(), options());
+    expect(r.errors).toEqual([]);
+    expect(r.cues.map((c) => c.text)).toEqual(['V1', 'V2', 'V3', 'V4']);
+  });
+
+  it('a one-line request whose cut reply fails the output checks leaves the line listed, without looping', async () => {
+    reply = (s) => ({ lines: translateAll(s.user).lines.replace('1. V1', '1. 中文'), finish: 'length' });
+    const r = await translateCues(makeCues(1), settings(), options());
+    expect(r.cues[0]!.text).toBeUndefined();
+    expect(r.errors).toEqual([{ index: 0, reason: 'han-chars' }]);
+    expect(seen.length).toBeLessThanOrEqual(3);
+  });
+
+  it('a clean stream with no finish reason keeps its last line', async () => {
+    reply = (s) => ({ ...translateAll(s.user), finish: null });
+    const r = await translateCues(makeCues(5), settings(), options());
+    expect(r.errors).toEqual([]);
+    expect(seen).toHaveLength(1);
   });
 
   it('treats a reply missing many lines as cut short even when it says it finished', async () => {
@@ -362,16 +454,21 @@ describe('replies cut short', () => {
     const refused = (k: number) => k >= 47 && k <= 150;
     reply = (s) => ({ ...translateAll(s.user, refused), finish: 'OTHER' });
     const r = await translateCues(makeCues(187), settings(), options({ batchSize: 150 }));
-    expect(r.errors).toHaveLength(104);
-    expect(r.errors[0]).toEqual({ index: 46, reason: 'missing' });
-    expect(r.cues[45]!.text).toBe('V46');
+    // Every reply ends OTHER, so the last line of a multi-line reply is never trusted: line 46 never gets through.
+    // Line 187, sent again alone, is kept (a one-line request cannot be split further).
+    expect(r.errors).toHaveLength(105);
+    expect(r.errors[0]).toEqual({ index: 45, reason: 'missing' });
+    expect(r.errors[104]).toEqual({ index: 149, reason: 'missing' });
+    expect(r.cues[44]!.text).toBe('V45');
     expect(r.cues[150]!.text).toBe('V151');
-    // 1 batch, 2 halves, 4 quarters for the first 150; 1 for the rest; then repairs of at most 40 lines each.
-    const repairs = seen.slice(8);
-    expect(seen.length - repairs.length).toBe(8);
-    expect(repairs).toHaveLength(Math.ceil(104 / REPAIR_MAX_LINES));
+    expect(r.cues[186]!.text).toBe('V187');
+    // 1 batch, 2 halves, 4 quarters for the first 150; 1 for the rest and 1 for its last line; then repairs of at
+    // most 40 lines each.
+    const repairs = seen.slice(9);
+    expect(seen.length - repairs.length).toBe(9);
+    expect(repairs).toHaveLength(Math.ceil(105 / REPAIR_MAX_LINES));
     for (const req of repairs) expect(asked(req.user).length).toBeLessThanOrEqual(REPAIR_MAX_LINES);
-    expect(r.diag).toContain('lines left without text: 104 (first at line 47)');
+    expect(r.diag).toContain('lines left without text: 105 (first at line 46)');
   });
 
   it('with keepTranslated, sends only the lines that have no text yet', async () => {
@@ -430,10 +527,22 @@ describe('busy provider and broken streams (B-03)', () => {
     expect(r.failure).toBeUndefined();
     expect(r.errors).toEqual([]);
     expect(r.cues.every((c, k) => c.text === `V${k + 1}`)).toBe(true);
-    // The 40 lines that arrived are kept; only the 40 lost ones go again.
-    expect(asked(seen[2]!.user)).toEqual(Array.from({ length: 40 }, (_, k) => 121 + k));
-    expect(r.diag).toContain('81-160 ended with a broken stream with 40 missing');
+    // The 39 lines that arrived whole are kept; only the lost ones go again.
+    // Line 120, the last before the break, is not trusted and goes again.
+    expect([...asked(seen[2]!.user), ...asked(seen[3]!.user)]).toEqual(Array.from({ length: 41 }, (_, k) => 120 + k));
+    expect(r.diag).toContain('81-160 ended with a broken stream with 41 missing');
     expect(r.diag).toContain('81-160 stream broke');
+  });
+
+  it('an overloaded error event inside a 200 stream is retried after a wait, not split into more calls', async () => {
+    const overloaded =
+      'event: error\ndata: {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}\n\n';
+    reply = (s, n) => (n === 0 ? { events: [overloaded] } : translateAll(s.user));
+    const r = await translateCues(makeCues(55), settings({ provider: 'anthropic', model: 'm' }), options());
+    expect(seen).toHaveLength(2);
+    expect(waits()).toEqual([2]);
+    expect(r.errors).toEqual([]);
+    expect(r.diag).toContain('call outcomes: 1-55 HTTP 529, 1-55 end_turn');
   });
 
   it('a stream that ends with no finish reason is cut short too, and noted as such', async () => {
@@ -492,7 +601,8 @@ describe('busy provider and broken streams (B-03)', () => {
       return translateAll(s.user);
     };
     const r = await translateCues(makeCues(80), settings(), options());
-    expect(r.diag).toContain('call outcomes: 1-80 length, 71-80 HTTP 503, 71-80 content_filter');
+    // A cut reply's last line (70, then 80) is not trusted and goes again.
+    expect(r.diag).toContain('call outcomes: 1-80 length, 70-80 HTTP 503, 70-80 content_filter, 80-80 stop');
   });
 
   it('stops waiting when aborted, and clears the wait', async () => {
@@ -771,5 +881,232 @@ describe('character table (B-05)', () => {
       translateCues(makeCues(3), settings(), options({ useCast: true, signal: ctrl.signal })),
     ).rejects.toThrow('stopped');
     expect(seen.filter((s) => !isCastCall(s))).toHaveLength(0);
+  });
+});
+
+describe('stalled calls, lost connection and rate limits', () => {
+  /** Every onWait call with its reason, or null when a wait ends. */
+  let reasons: Array<string | null>;
+  beforeEach(() => (reasons = []));
+  const withReasons = (patch: Partial<TranslateOptions> = {}) =>
+    options({
+      onWait: (w) => {
+        waitTicks.push(w ? w.seconds : null);
+        if (!w || reasons[reasons.length - 1] !== w.reason) reasons.push(w ? (w.reason ?? null) : null);
+      },
+      ...patch,
+    });
+  const fast = { firstByteMs: 80, idleMs: 80 };
+
+  it('a provider that never sends anything times out and is retried like a busy server', async () => {
+    reply = (s, n) => (n === 0 ? { hang: true } : translateAll(s.user));
+    const r = await translateCues(makeCues(5), settings(), withReasons({ llmTimeouts: fast }));
+    expect(r.failure).toBeUndefined();
+    expect(r.cues.every((c, k) => c.text === `V${k + 1}`)).toBe(true);
+    expect(waits()).toEqual([2]);
+    expect(reasons).toEqual(['server', null]);
+    expect(r.diag).toContain('call outcomes: 1-5 timeout, 1-5 stop');
+  });
+
+  it('a stream that stalls midway keeps its lines and resends only the missing ones', async () => {
+    reply = (s, n) => (n === 0 ? { ...translateAll(s.user, (k) => k > 30), stall: true } : translateAll(s.user));
+    const r = await translateCues(makeCues(55), settings(), withReasons({ llmTimeouts: fast }));
+    expect(r.failure).toBeUndefined();
+    expect(r.cues.every((c, k) => c.text === `V${k + 1}`)).toBe(true);
+    expect(asked(seen[1]!.user)).toEqual(Array.from({ length: 26 }, (_, k) => 30 + k));
+    expect(waits()).toEqual([]);
+    expect(r.diag).toContain('1-55 ended with a stalled stream with 26 missing');
+    expect(r.diag).toContain('call outcomes: 1-55 stream stalled, 30-55 stop');
+  });
+
+  it("Stop while the provider hangs rejects with the user's reason, not a timeout", async () => {
+    reply = () => ({ hang: true });
+    const ac = new AbortController();
+    setTimeout(() => ac.abort(new Error('stopped')), 30);
+    await expect(
+      translateCues(makeCues(5), settings(), withReasons({ signal: ac.signal, llmTimeouts: { firstByteMs: 5000 } })),
+    ).rejects.toThrow('stopped');
+    expect(reasons).toEqual([]);
+  });
+
+  it('offline: no retry ladder, gives up after two failed batches, keeps what it translated, resumable', async () => {
+    reply = (s, n) => (n === 0 ? translateAll(s.user) : { drop: true });
+    const r = await translateCues(makeCues(400), settings(), withReasons({ isOnline: () => false }));
+    expect(r.calls).toBe(3);
+    expect(waits()).toEqual([]);
+    expect(r.failure).toMatchObject({ code: 'network' });
+    expect(r.cues.slice(0, 80).every((c, k) => c.text === `V${k + 1}`)).toBe(true);
+    expect(r.cues.slice(80).every((c) => c.text === undefined)).toBe(true);
+    expect(progress[progress.length - 1]).toEqual([3, 5]);
+    expect(r.diag).toContain('81-160 network error (offline), 161-240 network error (offline)');
+    expect(r.diag).toContain('gave up early: 2 batches in a row failed, 2 batches and the final round skipped');
+
+    seen = [];
+    reply = (s) => translateAll(s.user);
+    const again = await translateCues(r.cues, settings(), options({ keepTranslated: true }));
+    expect(seen.flatMap((x) => asked(x.user))).toEqual(Array.from({ length: 320 }, (_, k) => 81 + k));
+    expect(again.cues.every((c, k) => c.text === `V${k + 1}`)).toBe(true);
+  });
+
+  it('host unreachable while online: two full retry ladders, then gives up, waiting on the connection', async () => {
+    reply = (s, n) => (n === 0 ? translateAll(s.user) : { drop: true });
+    const r = await translateCues(makeCues(400), settings(), withReasons());
+    expect(r.calls).toBe(1 + 5 + 5);
+    expect(waits()).toEqual([2, 6, 15, 30, 2, 6, 15, 30]);
+    expect(new Set(reasons.filter(Boolean))).toEqual(new Set(['network']));
+    expect(r.failure).toMatchObject({ code: 'network' });
+    expect(r.diag).toContain('gave up early');
+  });
+
+  it('a call going through between two failed batches resets the count: the run goes on', async () => {
+    reply = (s) => (busyFor(81)(s) || busyFor(241)(s) ? { status: 503, body: '' } : translateAll(s.user));
+    const r = await translateCues(makeCues(400), settings(), withReasons());
+    expect(r.diag).not.toContain('gave up early');
+    // Every batch was tried; the two failed ones got the final round.
+    expect(r.cues.filter((c) => c.text === undefined)).toHaveLength(160);
+    expect(r.diag).toContain('81-160 failed, final round failed; 241-320 failed, final round failed');
+    expect(reasons.filter(Boolean)[0]).toBe('server');
+  });
+
+  it('a 429 retried once goes on when the second try works; the retry is only once per run', async () => {
+    reply = (s, n) => (n === 0 || n === 2 ? { status: 429, body: '' } : translateAll(s.user));
+    const r = await translateCues(makeCues(240), settings(), withReasons());
+    expect(reasons).toEqual(['quota', null]);
+    expect(waits()).toEqual([30]);
+    expect(r.failure).toMatchObject({ code: 'quota' });
+    expect(r.cues.slice(0, 80).every((c) => c.text)).toBe(true);
+    expect(r.diag).toContain('call outcomes: 1-80 HTTP 429, 1-80 stop, 81-160 HTTP 429');
+  });
+
+  it('a 429 saying a daily or billing quota is used up is not retried', async () => {
+    for (const body of [
+      '{"error":{"details":[{"violations":[{"quotaId":"GenerateRequestsPerDayPerProjectPerModel-FreeTier"}]}]}}',
+      '{"error":{"code":"insufficient_quota"}}',
+    ]) {
+      seen = [];
+      waitTicks = [];
+      reply = () => ({ status: 429, body });
+      const r = await translateCues(makeCues(5), settings(), withReasons());
+      expect(seen).toHaveLength(1);
+      expect(waits()).toEqual([]);
+      expect(r.failure).toMatchObject({ code: 'quota' });
+      expect(r.diag).toContain('1-5 HTTP 429 (quota used up)');
+    }
+  });
+
+  it('honours a custom quota retry delay', async () => {
+    reply = (s, n) => (n === 0 ? { status: 429, body: '' } : translateAll(s.user));
+    const r = await translateCues(makeCues(5), settings(), withReasons({ quotaRetryDelayMs: 3000 }));
+    expect(waits()).toEqual([3]);
+    expect(r.failure).toBeUndefined();
+  });
+});
+
+describe('glossary', () => {
+  const GLOSSARY: GlossaryEntry[] = [
+    { source: '云梦', target: 'Vân Mộng', note: 'địa danh' },
+    { source: '江澄', target: 'Giang Trừng' },
+  ];
+  /** Lines 1-4 plain, 5 and 9 with 云梦, 10 with 江澄. */
+  function cues(): Cue[] {
+    return makeCues(10).map((c, k) =>
+      k === 4 || k === 8 ? { ...c, source: `去云梦${k + 1}` } : k === 9 ? { ...c, source: '江澄来了' } : c,
+    );
+  }
+  /** Translates numbered lines, writing the rendering for 云梦 except on the lines in `forget`. */
+  function withTerms(user: string, forget: number[] = []): { lines: string } {
+    const out: string[] = [];
+    for (const line of user.split('\n')) {
+      const m = /^(\d+)\. (.*)$/.exec(line);
+      if (!m) continue;
+      const n = Number(m[1]);
+      const src = m[2]!;
+      const text = src.includes('云梦')
+        ? forget.includes(n)
+          ? `Đi Vân Mông ${n}`
+          : `Đi Vân Mộng ${n}`
+        : src.includes('江澄')
+          ? 'Giang Trừng tới'
+          : `V${n}`;
+      out.push(`${n}. ${text}`);
+    }
+    return { lines: out.join('\n') };
+  }
+
+  it.each(['gemini', 'anthropic', 'openai-compatible'] as const)(
+    '%s: only calls whose lines hold a term carry the glossary, with only those terms',
+    async (provider) => {
+      reply = (s) => withTerms(s.user);
+      const r = await translateCues(
+        cues(),
+        settings({ provider, model: 'm' }),
+        options({ batchSize: 4, glossary: GLOSSARY }),
+      );
+      expect(r.failure).toBeUndefined();
+      expect(seen).toHaveLength(3);
+      // 1-4: no term. 5-8: 云梦 only. 9-10: both.
+      expect(seen[0]!.user).not.toContain('GLOSSARY');
+      expect(seen[1]!.user.startsWith(`${GLOSSARY_HEADER}\n- 云梦 = Vân Mộng (địa danh)\n\n`)).toBe(true);
+      expect(seen[1]!.user).not.toContain('江澄 =');
+      expect(
+        seen[2]!.user.startsWith(`${GLOSSARY_HEADER}\n- 云梦 = Vân Mộng (địa danh)\n- 江澄 = Giang Trừng\n\n`),
+      ).toBe(true);
+      // Context lines (from the previous batch) do not pull terms in: 5-8's context is 1-4.
+      expect(r.glossaryMisses).toEqual([]);
+      expect(r.diag).toContain(
+        'glossary: 2 entries, sent with 2 calls, 3 translated lines with a term, 0 missing a rendering',
+      );
+    },
+  );
+
+  it('reports lines missing a rendering without sending them again', async () => {
+    reply = (s) => withTerms(s.user, [9]);
+    const r = await translateCues(cues(), settings(), options({ batchSize: 4, glossary: GLOSSARY }));
+    expect(seen).toHaveLength(3);
+    expect(r.errors).toEqual([]);
+    expect(r.cues[8]!.text).toBe('Đi Vân Mông 9');
+    expect(r.glossaryMisses).toEqual([8]);
+    expect(r.diag).toContain('3 translated lines with a term, 1 missing a rendering (first at line 9)');
+  });
+
+  it('carries the terms of the repair targets into the repair round', async () => {
+    // Line 5 comes back in Chinese the first time, so it is repaired alone.
+    reply = (s, n) =>
+      n === 0 ? { lines: withTerms(s.user).lines.replace(/^5\. .*$/m, '5. 云梦') } : withTerms(s.user);
+    const r = await translateCues(cues(), settings(), options({ glossary: GLOSSARY }));
+    expect(seen).toHaveLength(2);
+    expect(seen[1]!.user).toContain('Some lines need translating again');
+    expect(seen[1]!.user.startsWith(`${GLOSSARY_HEADER}\n- 云梦 = Vân Mộng (địa danh)\n\n`)).toBe(true);
+    expect(r.cues[4]!.text).toBe('Đi Vân Mộng 5');
+  });
+
+  it('never sends or counts hand-edited or kept lines', async () => {
+    reply = (s) => withTerms(s.user);
+    const input = cues();
+    input[4] = { ...input[4]!, text: 'sửa tay, không có tên', edited: true };
+    input[8] = { ...input[8]!, text: 'bản cũ không có tên' };
+    const r = await translateCues(input, settings(), options({ glossary: GLOSSARY, keepTranslated: true }));
+    expect(asked(seen[0]!.user)).not.toContain(5);
+    expect(asked(seen[0]!.user)).not.toContain(9);
+    expect(r.cues[4]).toMatchObject({ text: 'sửa tay, không có tên', edited: true });
+    expect(r.glossaryMisses).toEqual([]);
+    expect(r.diag).toContain('1 translated lines with a term, 0 missing');
+  });
+
+  it('puts the glossary after the character table, which it overrides', async () => {
+    const saved: Cast = { members: [{ name: '江澄', gender: 'male' }], address: [] };
+    reply = (s) => withTerms(s.user);
+    await translateCues(cues(), settings(), options({ glossary: GLOSSARY, useCast: true, savedCast: saved }));
+    const user = seen[0]!.user;
+    expect(user.startsWith('CHARACTERS (')).toBe(true);
+    expect(user.indexOf('CHARACTERS (')).toBeLessThan(user.indexOf(GLOSSARY_HEADER));
+    expect(GLOSSARY_HEADER).toContain('override every other rule in this message, including the character table');
+  });
+
+  it('without a glossary, nothing changes', async () => {
+    const r = await translateCues(cues(), settings(), options({ batchSize: 4 }));
+    for (const s of seen) expect(s.user).not.toContain('GLOSSARY');
+    expect(r.glossaryMisses).toBeUndefined();
+    expect(r.diag).not.toContain('glossary');
   });
 });

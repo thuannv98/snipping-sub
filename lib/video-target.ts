@@ -44,6 +44,8 @@ export function regionToViewport(
 export function findVideoTarget(hint: VideoTargetHint, doc: Document = document): VideoTarget | null {
   const win = doc.defaultView ?? window;
   const isTop = win.top === win;
+  // A region hint is laid on each video's own box, so it means the same in any frame (same rule as `pageScan`).
+  const local = isTop || 'region' in hint;
   const vw = win.innerWidth;
   const vh = win.innerHeight;
   const cands = [...doc.querySelectorAll('video')]
@@ -69,7 +71,7 @@ export function findVideoTarget(hint: VideoTargetHint, doc: Document = document)
         px = r.left + (hint.region.x + hint.region.w / 2) * r.width;
         py = r.top + (hint.region.y + hint.region.h / 2) * r.height;
       }
-      const contains = isTop && px >= r.left && px <= r.right && py >= r.top && py <= r.bottom;
+      const contains = local && px >= r.left && px <= r.right && py >= r.top && py <= r.bottom;
       return { v, px, py, shown, inView, contains, playing: !v.paused };
     })
     .filter((c) => c.shown && c.inView > 0 && c.v.readyState >= 1);
@@ -78,7 +80,7 @@ export function findVideoTarget(hint: VideoTargetHint, doc: Document = document)
   const stackAt = (x: number, y: number) => {
     const k = `${x},${y}`;
     let s = stacks.get(k);
-    if (!s) stacks.set(k, (s = isTop ? doc.elementsFromPoint(x, y) : []));
+    if (!s) stacks.set(k, (s = local ? doc.elementsFromPoint(x, y) : []));
     return s;
   };
   const scoreOf = (c: (typeof cands)[number]) => {
@@ -93,6 +95,20 @@ export function findVideoTarget(hint: VideoTargetHint, doc: Document = document)
   };
   const scored = cands.map((c) => ({ video: c.v, score: scoreOf(c) })).sort((a, b) => b.score - a.score);
   return scored[0]!;
+}
+
+/**
+ * The `shown` filter of `findVideoTarget` on one video: big enough, not `visibility: hidden`, not `display: none`
+ * (a hidden ancestor gives a zero box), not transparent. Being out of view or without metadata does not matter here.
+ * Used by the overlay to notice that its video was hidden. Keep the rule the same as in `findVideoTarget`.
+ */
+export function isVideoShown(v: HTMLVideoElement): boolean {
+  const win = v.ownerDocument.defaultView ?? window;
+  const r = v.getBoundingClientRect();
+  const cs = win.getComputedStyle(v);
+  return (
+    r.width > 50 && r.height > 50 && cs.visibility !== 'hidden' && cs.display !== 'none' && Number(cs.opacity) > 0.01
+  );
 }
 
 /**

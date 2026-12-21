@@ -9,11 +9,13 @@
     "postinstall": "node scripts/copy-ort.mjs && wxt prepare",
     "dev": "wxt",
     "build": "wxt build",
+    "zip": "wxt zip",
     "typecheck": "tsc --noEmit",
     "lint": "eslint . && prettier --check .",
     "format": "prettier --write . && eslint --fix .",
     "test": "vitest run",
-    "test:e2e": "playwright test"
+    "test:e2e": "playwright test",
+    "test:ext": "playwright test tests/e2e/extension"
   },
   "dependencies": {
     "onnxruntime-web": "1.31.1",

@@ -1,5 +1,6 @@
 import { browser } from 'wxt/browser';
-import { createAutoshow } from '../../lib/autoshow';
+import { SHORTCUTS_PAGE } from '../../lib/commands';
+import { createAutoshowClient } from '../../lib/autoshow';
 import { t } from '../../lib/i18n';
 import { createControlStore } from '../../lib/control-scan';
 import { isJobStateMsg, SCAN_DIAG_KEY, TRANSLATE_DIAG_KEY } from '../../lib/job-protocol';
@@ -12,11 +13,16 @@ import {
   type CaptionStyleModeReply,
   type DubSetMsg,
   type DubSetReply,
+  type OverlayShowSavedMsg,
+  type OverlayShowSavedReply,
 } from '../../lib/overlay-protocol';
 import { pickRegion } from '../../lib/region-picker';
 import { cropFileName, SCAN_CROP_KEY, type CropImage } from '../../lib/scan-diag';
+import { senderKind } from '../../lib/sender-policy';
 import { createStore } from '../../lib/store';
+import { IMPORT_PATH, importQuery } from '../../lib/subtitle-import';
 import { TIMING_DIAG_KEY } from '../../lib/timing';
+import type { EpisodeOffsetMsg, EpisodeOffsetReply } from '../../lib/timing-offset';
 import { WELCOME_PATH } from '../../lib/welcome';
 import type { JobState } from '../../lib/types';
 import { mountPopup, type PopupSpeech } from './app';
@@ -45,14 +51,20 @@ function popupSpeech(): PopupSpeech | undefined {
 
 void mountPopup(document.getElementById('app')!, {
   store: createStore(browser.storage.local),
+  // The service worker is the only writer of episodes (lib/episode-write.ts).
+  writeEpisode: (msg) => browser.runtime.sendMessage(msg),
+  // The service worker is the only writer of the dubbing options too (lib/popup-write.ts).
+  writeDub: (msg) => browser.runtime.sendMessage(msg),
   async activeTab() {
     const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
-    return tab?.id === undefined ? undefined : { id: tab.id, url: tab.url };
+    return tab?.id === undefined ? undefined : { id: tab.id, url: tab.url, title: tab.title };
   },
   sendJob: (req) => browser.runtime.sendMessage(req) as Promise<Reply<JobState>>,
   onJobState(cb) {
-    browser.runtime.onMessage.addListener((msg: unknown) => {
-      if (isJobStateMsg(msg)) cb(msg.state);
+    const self = { id: browser.runtime.id, base: browser.runtime.getURL('/') };
+    browser.runtime.onMessage.addListener((msg: unknown, sender) => {
+      // Run state comes from the service worker only, never from a content script (lib/sender-policy.ts).
+      if (isJobStateMsg(msg) && senderKind(sender, self) === 'extension') cb(msg.state);
     });
   },
   pickRegion,
@@ -85,6 +97,9 @@ void mountPopup(document.getElementById('app')!, {
     const commands = await browser.commands.getAll();
     return commands.find((c) => c.name === command)?.shortcut || undefined;
   },
+  shortcuts: () => browser.commands.getAll(),
+  // Extensions may open chrome:// pages with tabs.create; no permission needed.
+  openShortcuts: () => void browser.tabs.create({ url: SHORTCUTS_PAGE }),
   setDub(tabId, patch) {
     const msg: DubSetMsg = { to: 'bg', type: 'dub-set', tabId, ...patch };
     return browser.runtime.sendMessage(msg) as Promise<DubSetReply>;
@@ -94,9 +109,29 @@ void mountPopup(document.getElementById('app')!, {
     const msg: CaptionStyleModeMsg = { to: 'bg', type: 'caption-style-mode', tabId };
     return browser.runtime.sendMessage(msg) as Promise<CaptionStyleModeReply>;
   },
-  autoshow: createAutoshow({
+  // The service worker injects the overlay with the click's activeTab grant and sends it the saved (live) cues, never
+  // the retranslation draft. No run starts, so no API call is made.
+  async showSaved(tabId) {
+    const msg: OverlayShowSavedMsg = { to: 'bg', type: 'overlay-show-saved', tabId };
+    const reply = (await browser.runtime.sendMessage(msg)) as OverlayShowSavedReply | undefined;
+    return reply?.result ?? 'unavailable';
+  },
+  // The service worker stores the offset in its episode queue and sends the overlay in the tab its cues again.
+  async setOffset(tabId, change) {
+    const msg: EpisodeOffsetMsg = { to: 'bg', type: 'episode-offset', tabId, ...change };
+    const reply = (await browser.runtime.sendMessage(msg)) as EpisodeOffsetReply | undefined;
+    return reply ?? { result: 'unavailable' };
+  },
+  // A tab next to the video's: the import page survives the file dialog, which may close this popup.
+  openImport: (target) =>
+    void browser.tabs.create({
+      url: browser.runtime.getURL(IMPORT_PATH) + importQuery(target),
+      openerTabId: target.tabId,
+    }),
+  // The popup asks for the permission (it needs the click); the service worker writes the list (lib/autoshow.ts).
+  autoshow: createAutoshowClient({
     permissions: browser.permissions,
-    scripting: browser.scripting,
     storage: browser.storage.local,
+    send: (msg) => browser.runtime.sendMessage(msg),
   }),
 });

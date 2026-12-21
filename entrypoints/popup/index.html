@@ -93,6 +93,11 @@
       .row input {
         flex: 1;
       }
+      .offset-side {
+        align-self: center;
+        font-size: 12px;
+        color: #555;
+      }
       .status {
         margin: 4px 0 0;
         font-size: 12px;
@@ -107,21 +112,47 @@
       }
       .episodes li {
         display: flex;
+        flex-wrap: wrap;
         justify-content: space-between;
         align-items: center;
         gap: 6px;
         padding: 4px 0;
         border-bottom: 1px solid #eee;
       }
+      .keys {
+        font-family: ui-monospace, monospace;
+        white-space: nowrap;
+      }
+      .keys.unset {
+        font-family: inherit;
+        color: #a15c00;
+      }
       .ep {
         display: flex;
         flex-direction: column;
         min-width: 0;
       }
-      .ep-key {
+      .delete-ask {
+        flex-basis: 100%;
+      }
+      .ep-key,
+      .ep-address {
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
+      }
+      textarea {
+        font: inherit;
+        width: 100%;
+        box-sizing: border-box;
+        margin-top: 8px;
+        padding: 3px 4px;
+      }
+      .issues {
+        margin: 4px 0 0;
+        padding-left: 16px;
+        font-size: 12px;
+        color: #7a1c12;
       }
       pre {
         white-space: pre-wrap;

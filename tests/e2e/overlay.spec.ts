@@ -4,11 +4,18 @@ import type { AddressInfo } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { createEditSaver } from '../../lib/cue-edit';
 import { createJob } from '../../lib/job';
-import type { OverlayCuesMsg, OverlayMsg, OverlayReply } from '../../lib/overlay-protocol';
-import { createStore, episodeKey, MemoryStorage } from '../../lib/store';
+import type {
+  OverlayCuesMsg,
+  OverlayMsg,
+  OverlayReply,
+  OverlayToggleMsg,
+  OverlayToggleReply,
+} from '../../lib/overlay-protocol';
+import { createStore, DEFAULT_CAPTION_STYLE, episodeKey, MemoryStorage } from '../../lib/store';
+import { changeEpisodeOffset, leadWithOffset, type EpisodeOffsetMsg } from '../../lib/timing-offset';
 import { translateCues } from '../../lib/translate';
 import type { Cue, Episode, JobState, RegionFrac } from '../../lib/types';
-import { startServer, type MockServer } from './helpers';
+import { openShadowRoots, startServer, type MockServer } from './helpers';
 
 /**
  * The overlay content script as shipped: the built `content-scripts/overlay.js` (see global-setup.ts) is added to a
@@ -156,10 +163,17 @@ async function openWithOverlay(page: Page, server: MockServer, noFrameCallback =
       return reply;
     };
   });
+  await openShadowRoots(page);
   await page.addScriptTag({ path: SCRIPT });
 }
 
 function send(page: Page, msg: OverlayMsg): Promise<OverlayReply> {
+  return page.evaluate((m) => (window as any).__deliver(m), msg);
+}
+
+/** Sends `overlay-toggle`, as the service worker does for the `toggle-overlay` command. */
+function toggleMsg(page: Page): Promise<OverlayToggleReply> {
+  const msg: OverlayToggleMsg = { type: 'overlay-toggle' };
   return page.evaluate((m) => (window as any).__deliver(m), msg);
 }
 
@@ -357,7 +371,7 @@ test.describe('translation overlay', () => {
     await inside('scrolled 150 px');
   });
 
-  test('takes a new cue list without a reload, and the shortcut toggles it', async ({ page }) => {
+  test('takes a new cue list without a reload, and the toggle command hides and shows it', async ({ page }) => {
     const scanned = CUES.map(({ start, end, source }) => ({ start, end, source }));
     await seekPaused(page, 4.6);
     expect(await send(page, cuesMsg(0, scanned))).toEqual({ ok: true });
@@ -367,12 +381,85 @@ test.describe('translation overlay', () => {
     await expect.poll(() => shown(page)).toBe('translated source 2');
     expect(await page.locator('[data-hardsub-overlay]').count()).toBe(1);
 
-    await page.keyboard.press('Alt+Shift+KeyT');
+    // The `toggle-overlay` command, as the service worker relays it (lib/commands.ts).
+    expect(await toggleMsg(page)).toEqual({ ok: true, visible: false });
     expect(await shown(page)).toBe('');
     await seekPaused(page, 6.6);
     expect(await shown(page)).toBe('');
-    await page.keyboard.press('Alt+Shift+KeyT');
+    expect(await toggleMsg(page)).toEqual({ ok: true, visible: true });
     await expect.poll(() => shown(page)).toBe('translated source 3');
+  });
+
+  test('the toggle command with nothing drawn says so, and the old page key does nothing', async ({ page }) => {
+    expect(await toggleMsg(page)).toEqual({ ok: false, reason: 'no-overlay' });
+    expect(await send(page, cuesMsg())).toEqual({ ok: true });
+    await seekPaused(page, 4.6);
+    await expect.poll(() => shown(page)).toBe('line 2');
+    // Alt+Shift+T used to be caught here. The key now belongs to Chrome (manifest `commands`), so the page gets it
+    // untouched and the line stays.
+    await page.evaluate(() => {
+      const w = window as any;
+      w.__pageKeys = [];
+      window.addEventListener('keydown', (e) => {
+        if (e.code === 'KeyT') w.__pageKeys.push(`${e.code}:${e.defaultPrevented}`);
+      });
+    });
+    await page.keyboard.press('Alt+Shift+KeyT');
+    expect(await page.evaluate(() => (window as any).__pageKeys)).toEqual(['KeyT:false']);
+    expect(await shown(page)).toBe('line 2');
+  });
+
+  test('a timing offset changed in the popup moves the line on screen without a reload', async ({ page }) => {
+    // The service worker's side as shipped (lib/timing-offset.ts): stored through updateEpisode, then the saved cues
+    // are sent again with the offset folded into the lead, the way `lookupOverlay` in entrypoints/background.ts does.
+    const url = 'https://www.douyin.com/video/7412345678901234567';
+    const key = episodeKey(url);
+    const store = createStore(new MemoryStorage());
+    await store.putEpisode({
+      key,
+      url,
+      site: 'https://www.douyin.com',
+      scannedAt: 1,
+      videoSeconds: 40,
+      scanRate: 8,
+      holes: [],
+      cues: CUES,
+    });
+    const refresh = async () => {
+      const episode = (await store.getEpisode(key))!;
+      const msg: OverlayCuesMsg = {
+        type: 'overlay-cues',
+        cues: episode.cues,
+        region: REGION,
+        cueLeadSeconds: leadWithOffset(0, episode),
+      };
+      expect(await send(page, msg)).toEqual({ ok: true });
+    };
+    const offset = async (change: Partial<EpisodeOffsetMsg>) => {
+      const msg: EpisodeOffsetMsg = { to: 'bg', type: 'episode-offset', tabId: 1, ...change };
+      return changeEpisodeOffset(msg, { store, tabUrl: async () => url, keyOf: episodeKey, refresh });
+    };
+
+    await seekPaused(page, 4.6);
+    await refresh();
+    await expect.poll(() => shown(page)).toBe('line 2');
+    // Later by 0.5 s: line 2 now starts at 5.0 s, so 4.6 s falls in the gap.
+    expect(await offset({ deltaMs: 500 })).toEqual({ result: 'ok', offsetMs: 500 });
+    await expect.poll(() => shown(page)).toBe('');
+    // Later by 1.0 s: the line before is still up.
+    expect(await offset({ deltaMs: 500 })).toEqual({ result: 'ok', offsetMs: 1000 });
+    await expect.poll(() => shown(page)).toBe('line 1');
+    expect(await offset({ reset: true })).toEqual({ result: 'ok', offsetMs: 0 });
+    await expect.poll(() => shown(page)).toBe('line 2');
+    // Earlier by 2.0 s: the next line is up.
+    for (let i = 0; i < 4; i++) await offset({ deltaMs: -500 });
+    await expect.poll(() => shown(page)).toBe('line 3');
+    expect((await store.getEpisode(key))!.offsetMs).toBe(-2000);
+    // Stored times untouched, one overlay, and the clock still drives it: playing on shows the following line.
+    expect((await store.getEpisode(key))!.cues[3]!.start).toBe(6.5);
+    expect(await page.locator('[data-hardsub-overlay]').count()).toBe(1);
+    await seekPaused(page, 6.6);
+    await expect.poll(() => shown(page)).toBe('line 4');
   });
 
   test('teardown leaves no element or listener behind', async ({ page }) => {
@@ -710,7 +797,7 @@ test.describe('editing a translated line (B-06)', () => {
         type: 'overlay-edit',
         url: server.url,
         episodeKey: key,
-        edit: { start: 4.5, end: 5.7, source: 'source 2', text: 'Đã sửa dòng hai' },
+        edit: { start: 4.5, end: 5.7, source: 'source 2', text: 'Đã sửa dòng hai', index: 2 },
       },
     ]);
     // No key typed into the field, nor the E that opened it, reached the page's own key handlers.
@@ -743,6 +830,67 @@ test.describe('editing a translated line (B-06)', () => {
     await page.keyboard.press('Enter');
     expect(await edits(page)).toEqual([]);
     expect(await shown(page)).toBe('line 3');
+  });
+
+  test('Tab or a click elsewhere saves and closes the field; a press on the editor itself keeps it', async ({
+    page,
+  }) => {
+    expect(await send(page, cuesMsg())).toEqual({ ok: true });
+    await page.evaluate(() => document.body.insertAdjacentHTML('beforeend', '<button id=elsewhere>x</button>'));
+    await play(page, 4.6);
+    await expect.poll(() => shown(page)).toBe('line 2');
+    await watchPageKeys(page);
+
+    await page.keyboard.press('e');
+    await retype(page, 'qua Tab');
+    await page.keyboard.press('Tab');
+    expect(await editor(page)).toBeNull();
+    expect(await shown(page)).toBe('qua Tab');
+    expect(await paused(page)).toBe(false);
+    // The Tab, like Enter, never reached the page.
+    expect(await page.evaluate(() => (window as any).__pageKeys)).toEqual([]);
+
+    await seekPaused(page, 6.6);
+    await expect.poll(() => shown(page)).toBe('line 3');
+    await page.keyboard.press('e');
+    await retype(page, 'qua click');
+    // A press on the editor's hint, around the field, keeps the focus in the field.
+    await page.locator('[data-hardsub-overlay] .hint').click();
+    expect(await editor(page)).toEqual({ value: 'qua click', focused: true });
+    await page.locator('#elsewhere').click();
+    await expect.poll(() => editor(page)).toBeNull();
+    expect(await shown(page)).toBe('qua click');
+    expect((await edits(page)).map((e) => (e.edit as { text: string }).text)).toEqual(['qua Tab', 'qua click']);
+    // A Space typed now is the page's: the field is gone, so it is not typed into it.
+    await page.keyboard.press('Space');
+    expect(await page.evaluate(() => (window as any).__pageKeys)).toContain('keydown: ');
+  });
+
+  test('keys and clicks made up by a page script open and save nothing', async ({ page }) => {
+    expect(await send(page, cuesMsg())).toEqual({ ok: true });
+    await seekPaused(page, 4.6);
+    await expect.poll(() => shown(page)).toBe('line 2');
+    await page.evaluate(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'e', code: 'KeyE', bubbles: true }));
+      const host = document.querySelector('[data-hardsub-overlay]') as HTMLElement;
+      host.shadowRoot!.querySelector('.box')!.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
+    });
+    expect(await editor(page)).toBeNull();
+    // Opened by the user, the field ignores a scripted Enter; the user's own Enter still saves.
+    await page.keyboard.press('e');
+    await retype(page, 'của người dùng');
+    await page.evaluate(() => {
+      const host = document.querySelector('[data-hardsub-overlay]') as HTMLElement;
+      const input = host.shadowRoot!.querySelector('input.edit') as HTMLInputElement;
+      input.value = 'của trang';
+      input.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, composed: true, cancelable: true }),
+      );
+    });
+    expect((await editor(page))?.value).toBe('của trang');
+    await retype(page, 'của người dùng');
+    await page.keyboard.press('Enter');
+    expect((await edits(page)).map((e) => (e.edit as { text: string }).text)).toEqual(['của người dùng']);
   });
 
   test('typing E in a field of the page does not open the editor', async ({ page }) => {
@@ -890,6 +1038,115 @@ test.describe('editing a translated line (B-06)', () => {
     } finally {
       await provider.close();
     }
+  });
+});
+
+test.describe('an edit left open when the overlay goes away is saved to its own line and episode', () => {
+  let server: MockServer;
+  test.beforeAll(async () => {
+    server = await startServer(PAGE);
+  });
+  test.afterAll(async () => {
+    await server.close();
+  });
+
+  const EDIT = { start: 4.5, end: 5.7, source: 'source 2', text: 'đang gõ dở', index: 2 };
+
+  /** Shows the cues of the page's episode at 4.6 s, opens line 2 and types without pressing Enter. */
+  async function typing(page: Page): Promise<string> {
+    await openWithOverlay(page, server);
+    const key = episodeKey(server.url);
+    expect(await send(page, { ...cuesMsg(), episodeKey: key })).toEqual({ ok: true });
+    await seekPaused(page, 4.6);
+    await expect.poll(() => shown(page)).toBe('line 2');
+    await page.keyboard.press('e');
+    await retype(page, EDIT.text);
+    expect(await edits(page)).toEqual([]);
+    return key;
+  }
+
+  test('the page moves to another video (single-page app): saved with the old URL and episode', async ({ page }) => {
+    const key = await typing(page);
+    await page.evaluate(() => history.pushState(null, '', '/other-video'));
+    await expect.poll(() => edits(page), { timeout: 3000 }).toHaveLength(1);
+    expect(await edits(page)).toEqual([
+      { to: 'bg', type: 'overlay-edit', url: server.url, episodeKey: key, edit: EDIT },
+    ]);
+    expect(await page.locator('[data-hardsub-overlay]').count()).toBe(0);
+  });
+
+  test('cues of the next video arrive before the page tick: saved to the old episode, not carried over', async ({
+    page,
+  }) => {
+    const key = await typing(page);
+    await page.evaluate(() => history.pushState(null, '', '/other-video'));
+    const other = new URL('/other-video', server.url).href;
+    const next = CUES.map((c) => ({ ...c, text: `next ${c.source}` }));
+    expect(await send(page, { ...cuesMsg(0, next), episodeKey: episodeKey(other) })).toEqual({ ok: true });
+    await expect.poll(() => edits(page)).toHaveLength(1);
+    expect(await edits(page)).toEqual([
+      { to: 'bg', type: 'overlay-edit', url: server.url, episodeKey: key, edit: EDIT },
+    ]);
+    // The new video shows its own line, untouched by the edit.
+    expect(await editor(page)).toBeNull();
+    await expect.poll(() => shown(page)).toBe('next source 2');
+  });
+
+  test('a scan starts: saved, and the video is not played again', async ({ page }) => {
+    const key = await typing(page);
+    await page.evaluate(() => document.getElementById('v')!.setAttribute('data-hardsub-scan', '1'));
+    await expect.poll(() => edits(page)).toHaveLength(1);
+    expect(await edits(page)).toEqual([
+      { to: 'bg', type: 'overlay-edit', url: server.url, episodeKey: key, edit: EDIT },
+    ]);
+    expect(await editor(page)).toBeNull();
+    expect(await paused(page)).toBe(true);
+    // The scan ends: the saved line is drawn, no edit field comes back.
+    await page.evaluate(() => document.getElementById('v')!.removeAttribute('data-hardsub-scan'));
+    await expect.poll(() => shown(page)).toBe(EDIT.text);
+    expect(await editor(page)).toBeNull();
+  });
+
+  test('the overlay is removed: saved', async ({ page }) => {
+    const key = await typing(page);
+    expect(await send(page, { type: 'overlay-remove' })).toEqual({ ok: true });
+    await expect.poll(() => edits(page)).toHaveLength(1);
+    expect(await edits(page)).toEqual([
+      { to: 'bg', type: 'overlay-edit', url: server.url, episodeKey: key, edit: EDIT },
+    ]);
+  });
+
+  test('the page hides its video and shows another: saved, and drawn on the other video', async ({ page }) => {
+    const key = await typing(page);
+    await page.evaluate(() => {
+      const decoy = document.getElementById('decoy') as HTMLVideoElement;
+      decoy.currentTime = 4.6;
+      document.getElementById('v')!.style.display = 'none';
+    });
+    await expect.poll(() => edits(page), { timeout: 3000 }).toHaveLength(1);
+    expect(await edits(page)).toEqual([
+      { to: 'bg', type: 'overlay-edit', url: server.url, episodeKey: key, edit: EDIT },
+    ]);
+    await expect.poll(() => shown(page)).toBe(EDIT.text);
+  });
+
+  test('the tab closes or navigates away (pagehide): saved', async ({ page }) => {
+    const key = await typing(page);
+    await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: false })));
+    await expect.poll(() => edits(page)).toHaveLength(1);
+    expect(await edits(page)).toEqual([
+      { to: 'bg', type: 'overlay-edit', url: server.url, episodeKey: key, edit: EDIT },
+    ]);
+    expect(await editor(page)).toBeNull();
+  });
+
+  test('Esc still throws it away, and nothing is sent when the overlay goes later', async ({ page }) => {
+    await typing(page);
+    await page.keyboard.press('Escape');
+    expect(await send(page, { type: 'overlay-remove' })).toEqual({ ok: true });
+    await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: false })));
+    await page.waitForTimeout(100);
+    expect(await edits(page)).toEqual([]);
   });
 });
 
@@ -1070,7 +1327,8 @@ test.describe('fullscreen (B-08)', () => {
     await play(page, 4.6);
     await expect.poll(() => shown(page)).toBe('line 2');
 
-    // The <video> itself fullscreen: it cannot hold the overlay. The open edit closes unsaved, playback resumes.
+    // The <video> itself fullscreen: it cannot hold the overlay. The open edit closes (nothing typed, so nothing
+    // sent), playback resumes.
     await page.keyboard.press('e');
     expect(await paused(page)).toBe(true);
     await fullscreen(page, 'v');
@@ -1078,6 +1336,19 @@ test.describe('fullscreen (B-08)', () => {
     expect(await editor(page)).toBeNull();
     expect(await paused(page)).toBe(false);
     await fullscreen(page, null);
+    expect(await edits(page)).toEqual([]);
+
+    // Same with a line typed: it is saved as Enter would, not lost.
+    await seekPaused(page, 4.6);
+    await expect.poll(() => shown(page)).toBe('line 2');
+    await page.keyboard.press('e');
+    await retype(page, 'gõ trước khi toàn màn hình');
+    await fullscreen(page, 'v');
+    expect(await editor(page)).toBeNull();
+    await fullscreen(page, null);
+    await expect.poll(() => edits(page)).toHaveLength(1);
+    expect((await edits(page))[0]!.edit).toMatchObject({ text: 'gõ trước khi toàn màn hình', index: 2 });
+    await page.evaluate(() => ((window as any).__edits = []));
     await seekPaused(page, 6.6);
     await expect.poll(() => shown(page)).toBe('line 3');
     await placedRight(page, 'after a video fullscreen');
@@ -1136,5 +1407,204 @@ test.describe('fullscreen (B-08)', () => {
       expect(await page.locator('[data-hardsub-overlay]').count()).toBe(0);
       expect(await page.evaluate(() => (window as any).__leaks())).toEqual(before);
     }
+  });
+});
+
+/** Text of each stacked line drawn, grouped by the cue it comes from (`data-seg`). */
+function stackedLines(page: Page): Promise<string[]> {
+  return page.evaluate(() => {
+    const host = document.querySelector('[data-hardsub-overlay]') as HTMLElement | null;
+    if (!host || host.style.display === 'none') return [];
+    const out: string[] = [];
+    for (const span of host.shadowRoot!.querySelectorAll<HTMLElement>('.line')) {
+      const k = Number(span.dataset.seg);
+      out[k] = ((out[k] ?? '') + ' ' + span.textContent!.trim()).trim();
+    }
+    return out;
+  });
+}
+
+/** An imported file: two speakers with the same times and no source text, then a sign under a line of dialogue. */
+const OVERLAPPING: Cue[] = [
+  { start: 0.5, end: 4, source: '', text: 'người thứ nhất' },
+  { start: 0.5, end: 4, source: '', text: 'người thứ hai' },
+  { start: 6, end: 12, source: '', text: 'BIỂN HIỆU' },
+  { start: 7, end: 9, source: '', text: 'lời thoại' },
+];
+
+test.describe('overlapping cues (imported files)', () => {
+  let server: MockServer;
+  test.beforeAll(async () => {
+    server = await startServer(PAGE);
+  });
+  test.afterAll(async () => {
+    await server.close();
+  });
+  test.beforeEach(async ({ page }) => {
+    await openWithOverlay(page, server);
+  });
+
+  test('stacks the lines on screen, earliest start on top, in one placed block', async ({ page }) => {
+    expect(await send(page, cuesMsg(0, OVERLAPPING))).toEqual({ ok: true });
+    await seekPaused(page, 2);
+    await expect.poll(() => stackedLines(page)).toEqual(['người thứ nhất', 'người thứ hai']);
+    expect(await shown(page)).toBe('người thứ nhất\nngười thứ hai');
+    await seekPaused(page, 6.5);
+    await expect.poll(() => stackedLines(page)).toEqual(['BIỂN HIỆU']);
+    await seekPaused(page, 8);
+    await expect.poll(() => stackedLines(page)).toEqual(['BIỂN HIỆU', 'lời thoại']);
+    await seekPaused(page, 10);
+    await expect.poll(() => stackedLines(page)).toEqual(['BIỂN HIỆU']);
+    // Still one block above the subtitle region, inside the video; lines top to bottom.
+    await seekPaused(page, 8);
+    const b = await boxes(page, REGION);
+    expect(b.overlay.bottom).toBeLessThanOrEqual(b.region.top + 0.5);
+    expect(b.overlay.top).toBeGreaterThanOrEqual(b.video.top - 0.5);
+    const tops = await page.evaluate(() =>
+      [...document.querySelector('[data-hardsub-overlay]')!.shadowRoot!.querySelectorAll<HTMLElement>('.line')].map(
+        (s) => s.getBoundingClientRect().top,
+      ),
+    );
+    expect(tops[1]!).toBeGreaterThan(tops[0]!);
+  });
+
+  test('a click on the second of two identical-time lines edits that one, saved by its index', async ({ page }) => {
+    expect(await send(page, { ...cuesMsg(0, OVERLAPPING), episodeKey: episodeKey(server.url) })).toEqual({
+      ok: true,
+    });
+    await seekPaused(page, 2);
+    await expect.poll(() => stackedLines(page)).toEqual(['người thứ nhất', 'người thứ hai']);
+    await page.locator('[data-hardsub-overlay] .line[data-seg="1"]').first().click();
+    expect(await editor(page)).toEqual({ value: 'người thứ hai', focused: true });
+    await retype(page, 'người hai đã sửa');
+    await page.keyboard.press('Enter');
+    await expect.poll(() => stackedLines(page)).toEqual(['người thứ nhất', 'người hai đã sửa']);
+    expect((await edits(page)).map((m) => (m as unknown as { edit: unknown }).edit)).toEqual([
+      { start: 0.5, end: 4, source: '', text: 'người hai đã sửa', index: 1 },
+    ]);
+    // E edits the top line.
+    await page.keyboard.press('e');
+    expect(await editor(page)).toEqual({ value: 'người thứ nhất', focused: true });
+    await page.keyboard.press('Escape');
+    // Seeking away and back keeps both: the edit stayed on its own line.
+    await seekPaused(page, 8);
+    await seekPaused(page, 2);
+    await expect.poll(() => stackedLines(page)).toEqual(['người thứ nhất', 'người hai đã sửa']);
+  });
+
+  test('the caption style mode still shows its sample and the stacked lines come back after it', async ({ page }) => {
+    expect(await send(page, cuesMsg(0, OVERLAPPING))).toEqual({ ok: true });
+    await seekPaused(page, 8);
+    await expect.poll(() => stackedLines(page)).toEqual(['BIỂN HIỆU', 'lời thoại']);
+    const style = { ...DEFAULT_CAPTION_STYLE, fontSize: 0.06 };
+    await page.evaluate((s) => (window as any).__deliver({ type: 'overlay-style', on: true, style: s }), style);
+    await expect.poll(() => shown(page)).toBe('captionSample');
+    await page.evaluate((s) => (window as any).__deliver({ type: 'overlay-style', on: false, style: s }), style);
+    await expect.poll(() => stackedLines(page)).toEqual(['BIỂN HIỆU', 'lời thoại']);
+  });
+});
+
+/** Where the overlay host is, and the box of each video, in viewport pixels. */
+function hostOver(page: Page): Promise<string | null> {
+  return page.evaluate(() => {
+    const host = document.querySelector('[data-hardsub-overlay]') as HTMLElement | null;
+    if (!host || host.style.display === 'none') return null;
+    const h = host.getBoundingClientRect();
+    if (h.width < 1 || h.height < 1) return 'nowhere';
+    const cx = h.left + h.width / 2;
+    const cy = h.top + h.height / 2;
+    for (const v of document.querySelectorAll('video')) {
+      const r = v.getBoundingClientRect();
+      if (r.width > 1 && cx >= r.left && cx <= r.right && cy >= r.top && cy <= r.bottom) return v.id;
+    }
+    return 'nowhere';
+  });
+}
+
+test.describe('the page adds a new video and hides the old one', () => {
+  let server: MockServer;
+  test.beforeAll(async () => {
+    server = await startServer(PAGE);
+  });
+  test.afterAll(async () => {
+    await server.close();
+  });
+  test.beforeEach(async ({ page }) => {
+    await openWithOverlay(page, server);
+    // Only `v` counts at first.
+    await page.evaluate(() => (document.getElementById('decoy') as HTMLVideoElement).remove());
+  });
+
+  /** Adds `#fresh`, a new player under the old one, playing from `at`. */
+  const addFresh = (page: Page, at: number) =>
+    page.evaluate(async (at) => {
+      const v = document.createElement('video');
+      v.id = 'fresh';
+      v.muted = true;
+      v.src = '/v.mp4?fresh';
+      document.getElementById('wrap')!.after(v);
+      await new Promise((r) => v.addEventListener('loadeddata', r, { once: true }));
+      v.currentTime = at;
+      await new Promise((r) => v.addEventListener('seeked', r, { once: true }));
+    }, at);
+
+  test('moves the overlay to the new video once the old one is hidden', async ({ page }) => {
+    expect(await send(page, cuesMsg())).toEqual({ ok: true });
+    await seekPaused(page, 4.6);
+    await expect.poll(() => shown(page)).toBe('line 2');
+    expect(await hostOver(page)).toBe('v');
+
+    await addFresh(page, 10.6);
+    // Two shown videos: the overlay stays where it is, however long.
+    await page.waitForTimeout(1500);
+    expect(await hostOver(page)).toBe('v');
+    expect(await shown(page)).toBe('line 2');
+
+    // The page hides the old player (still in the document): the overlay follows the new one, with its clock.
+    // `visibility` keeps the layout, so the new video does not move when the old one comes back.
+    await page.evaluate(() => ((document.getElementById('wrap') as HTMLElement).style.visibility = 'hidden'));
+    await expect.poll(() => hostOver(page), { timeout: 3000 }).toBe('fresh');
+    await expect.poll(() => shown(page)).toBe('line 5');
+    expect(await page.locator('[data-hardsub-overlay]').count()).toBe(1);
+
+    // Edits now go with the new video.
+    await page.keyboard.press('e');
+    expect(await editor(page)).toEqual({ value: 'line 5', focused: true });
+    await page.keyboard.press('Escape');
+
+    // The old one shown again: two shown videos, so the overlay stays on the new one.
+    await page.evaluate(() => ((document.getElementById('wrap') as HTMLElement).style.visibility = ''));
+    await page.waitForTimeout(1500);
+    expect(await hostOver(page)).toBe('fresh');
+  });
+
+  test('a video hidden for a moment keeps the overlay', async ({ page }) => {
+    expect(await send(page, cuesMsg())).toEqual({ ok: true });
+    await seekPaused(page, 4.6);
+    await expect.poll(() => shown(page)).toBe('line 2');
+    await addFresh(page, 10.6);
+    // Hidden for less than one follower tick (500 ms; HIDDEN_TICKS in a row are needed).
+    await page.evaluate(async () => {
+      const wrap = document.getElementById('wrap') as HTMLElement;
+      wrap.style.visibility = 'hidden';
+      await new Promise((r) => setTimeout(r, 300));
+      wrap.style.visibility = '';
+    });
+    await page.waitForTimeout(1500);
+    expect(await hostOver(page)).toBe('v');
+  });
+
+  test('a video scrolled out of view keeps the overlay', async ({ page }) => {
+    expect(await send(page, cuesMsg())).toEqual({ ok: true });
+    await seekPaused(page, 4.6);
+    await expect.poll(() => shown(page)).toBe('line 2');
+    await addFresh(page, 10.6);
+    // The new video lies below the fold; scroll the old one out of view and the new one in.
+    await page.evaluate(() => document.getElementById('fresh')!.scrollIntoView());
+    await page.waitForTimeout(1500);
+    expect(await page.evaluate(() => document.getElementById('v')!.getBoundingClientRect().bottom)).toBeLessThan(0);
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await page.waitForTimeout(100);
+    expect(await hostOver(page)).toBe('v');
   });
 });

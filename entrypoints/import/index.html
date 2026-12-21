@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="vi">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title></title>
+    <!-- "Nhập phụ đề" page. Everything is local: system fonts, no images, no remote scripts or styles. -->
+    <style>
+      body {
+        margin: 0 auto;
+        padding: 24px 20px 40px;
+        max-width: 680px;
+        font:
+          15px/1.55 system-ui,
+          sans-serif;
+        color: #1a1a1a;
+      }
+      h1 {
+        font-size: 22px;
+        margin: 0 0 8px;
+      }
+      .note {
+        color: #555;
+        font-size: 13px;
+      }
+      .row {
+        display: flex;
+        gap: 8px;
+        margin-top: 8px;
+      }
+      button {
+        font: inherit;
+        padding: 6px 12px;
+        cursor: pointer;
+      }
+      .status {
+        min-height: 1.5em;
+        margin: 6px 0 0;
+        font-weight: 600;
+      }
+      .ask {
+        margin-top: 12px;
+        padding: 10px 12px;
+        border-radius: 6px;
+        background: #fff4e5;
+        border: 1px solid #f0b35b;
+      }
+      .ask p {
+        margin: 0;
+      }
+      [hidden] {
+        display: none !important;
+      }
+    </style>
+  </head>
+  <body>
+    <main id="app"></main>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

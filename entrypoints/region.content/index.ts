@@ -1,14 +1,23 @@
 import { browser } from 'wxt/browser';
 import { defineContentScript } from 'wxt/utils/define-content-script';
-import { isRegionMsg, type RegionPickedMsg } from '../../lib/region-protocol';
+import {
+  isRegionMsg,
+  type RegionGetReply,
+  type RegionPickedMsg,
+  type RegionPutReply,
+  type RegionStoreMsg,
+} from '../../lib/region-protocol';
 import { createRegionController } from '../../lib/region-ui';
-import { createStore } from '../../lib/store';
 
 /**
  * Subtitle region picker content script (A-07). Not listed in the manifest and no host permission is requested:
  * it is injected on demand with the `activeTab` grant, through `pickRegion(tabId)` in `lib/region-picker.ts`.
  *
  * Injecting twice is harmless (the second run does nothing). Message shapes: `lib/region-protocol.ts`.
+ *
+ * It never touches chrome.storage (rule 1: storage.local, which holds the API key, is locked to trusted contexts). The
+ * saved region is read and written by the service worker (`region-get`, `region-put`), for the site the worker sees
+ * this page on. Keep it that way: tests/e2e/extension.spec.ts fails a build whose content scripts contain the store.
  */
 export default defineContentScript({
   registration: 'runtime',
@@ -17,11 +26,14 @@ export default defineContentScript({
     if (g.__hardsubRegion) return;
     g.__hardsubRegion = true;
 
-    const store = createStore(browser.storage.local);
+    const ask = <R>(msg: RegionStoreMsg) => browser.runtime.sendMessage(msg) as Promise<R | undefined>;
     const controller = createRegionController(
       {
-        load: () => store.getRegion(location.href),
-        save: (region) => store.putRegion(location.href, region),
+        load: async () => (await ask<RegionGetReply>({ to: 'bg', type: 'region-get' }))?.region ?? undefined,
+        save: async (region) => {
+          const reply = await ask<RegionPutReply>({ to: 'bg', type: 'region-put', region });
+          if (!reply?.ok) throw new Error('The service worker did not save the region');
+        },
       },
       location.href,
       (result) => {

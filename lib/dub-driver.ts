@@ -31,14 +31,15 @@ import type { Cue } from './types';
 //
 //   - Clock: one scheduler tick per animation frame while dubbing is on and the video plays (not `timeupdate`, which
 //     fires only every 250 ms or so).
-//   - Seek, pause, rate change, a new source on the video, an edit starting, the overlay going away or another cue
-//     list: speechSynthesis.cancel() and `dubInterrupt`. When the video plays again the next tick reads the line on
-//     screen at that moment.
+//   - Seek, pause, a new source on the video, an edit starting, the overlay going away or another cue list:
+//     speechSynthesis.cancel() and `dubInterrupt`. When the video plays again the next tick reads the line on screen
+//     that started last. A rate change does not stop the voice: the line goes on at its rate, the next one is read at
+//     the new playback rate.
 //   - Ducking follows the line on screen (decisions in lib/duck.ts): the user's volume times `duck` while a line is
 //     read; when the voice ends before its line does, a fade up to the tail level held while the line is on screen
 //     and across gaps shorter than HOLD_GAP_S; then a fade back to the user's volume over RESTORE_FADE_MS, stepped
-//     by timers (FADE_STEPS writes). A new line ducks again at once, also in the middle of a fade. Seek, pause and
-//     rate change stop the voice and fade back the same way (the video is usually silent then; a line on screen
+//     by timers (FADE_STEPS writes). A new line ducks again at once, also in the middle of a fade. Seek and pause
+//     stop the voice and fade back the same way (the video is usually silent then; a line on screen
 //     when it plays again ducks at once). Dub off, overlay removal, a video swap and Chrome blocking the voice write
 //     the user's exact volume back at once.
 //     The user's volume is remembered when dubbing attaches to a video. A volume change we did not make (our own
@@ -145,8 +146,11 @@ export const VOICE_WAIT_MS = 2000;
 /** Least time between two diagnostic reports while dubbing runs. */
 export const REPORT_MS = 2000;
 
-/** Video events that stop the voice at once. `ratechange` counts as a seek: the plan was made for the old rate. */
-const STOP_EVENTS = ['seeking', 'pause', 'ratechange', 'emptied', 'loadstart', 'ended'] as const;
+/**
+ * Video events that stop the voice at once. Not `ratechange`: restarting the line would read it again from its
+ * start; the utterance keeps its rate and the next line is planned at the new one.
+ */
+const STOP_EVENTS = ['seeking', 'pause', 'emptied', 'loadstart', 'ended'] as const;
 
 export { isVietnamese } from './dub-voice';
 

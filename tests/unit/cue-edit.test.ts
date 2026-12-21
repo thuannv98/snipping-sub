@@ -62,9 +62,47 @@ describe('cue edits', () => {
     expect(editedCount(applyCueEdit(CUES, edit(0, 'Chào'))!)).toBe(1);
   });
 
+  it('finds a cue by its stored index first, checked against start, end and source', () => {
+    // An imported file: no source, and two cues with the same times and different text.
+    const twins: Cue[] = [
+      { start: 1, end: 2, source: '', text: 'A' },
+      { start: 1, end: 2, source: '', text: 'B' },
+    ];
+    const at = { start: 1, end: 2, source: '' };
+    expect(findEditedCue(twins, at)).toBe(0); // without an index, the first
+    expect(findEditedCue(twins, { ...at, index: 1 })).toBe(1);
+    expect(applyCueEdit(twins, { ...at, text: 'B mới', index: 1 })!.map((c) => c.text)).toEqual(['A', 'B mới']);
+    // An index that no longer names that cue (the episode changed) falls back to the search.
+    expect(findEditedCue(CUES, { ...edit(1, 'x'), index: 0 })).toBe(1);
+    expect(findEditedCue(CUES, { ...edit(1, 'x'), index: 7 })).toBe(1);
+    expect(findEditedCue(CUES, { ...edit(1, 'x'), index: -1 })).toBe(1);
+    expect(findEditedCue(CUES, { ...edit(1, 'x'), index: 0.5 })).toBe(1);
+  });
+
+  it('saves the second of two identical cues, through the store, by index', async () => {
+    const twins: Cue[] = [
+      { start: 1, end: 2, source: '', text: 'A' },
+      { start: 1, end: 2, source: '', text: 'B' },
+    ];
+    const store = createStore(new MemoryStorage());
+    await store.putEpisode(episode(twins));
+    const save = createEditSaver(store);
+    expect(await save('douyin:1', { start: 1, end: 2, source: '', text: 'B mới', index: 1 })).toEqual({ ok: true });
+    expect((await store.getEpisode('douyin:1'))!.cues.map((c) => [c.text, !!c.edited])).toEqual([
+      ['A', false],
+      ['B mới', true],
+    ]);
+  });
+
   it('checks the overlay-edit message', () => {
     const ok = { to: 'bg', type: 'overlay-edit', url: 'https://x/', edit: edit(0, 'a') };
     expect(isOverlayEditMsg(ok)).toBe(true);
+    // The index is optional; when present it must be a whole, non-negative number.
+    expect(isOverlayEditMsg({ ...ok, edit: { ...ok.edit, index: 0 } })).toBe(true);
+    expect(isOverlayEditMsg({ ...ok, edit: { ...ok.edit, index: 3 } })).toBe(true);
+    expect(isOverlayEditMsg({ ...ok, edit: { ...ok.edit, index: -1 } })).toBe(false);
+    expect(isOverlayEditMsg({ ...ok, edit: { ...ok.edit, index: 1.5 } })).toBe(false);
+    expect(isOverlayEditMsg({ ...ok, edit: { ...ok.edit, index: '1' } })).toBe(false);
     expect(isOverlayEditMsg({ ...ok, edit: { ...ok.edit, start: NaN } })).toBe(false);
     expect(isOverlayEditMsg({ ...ok, edit: undefined })).toBe(false);
     expect(isOverlayEditMsg({ ...ok, to: 'ui' })).toBe(false);

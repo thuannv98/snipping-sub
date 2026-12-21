@@ -4,7 +4,7 @@ import { DEFAULT_BASE_RATE } from '../../lib/dub';
 import { tailLevel } from '../../lib/duck';
 import type { DubStatus, OverlayCuesMsg, OverlayDubMsg } from '../../lib/overlay-protocol';
 import type { Cue, RegionFrac } from '../../lib/types';
-import { startServer, type MockServer } from './helpers';
+import { openShadowRoots, startServer, type MockServer } from './helpers';
 
 /**
  * Dubbing (B-11) in the overlay content script as shipped (the built `content-scripts/overlay.js`), on a mock page
@@ -153,6 +153,7 @@ async function open(page: Page, server: MockServer): Promise<void> {
       });
     (document.getElementById('v') as HTMLVideoElement).volume = 0.7;
   });
+  await openShadowRoots(page);
   await page.addScriptTag({ path: SCRIPT });
 }
 
@@ -374,5 +375,42 @@ test.describe('dubbing (B-11)', () => {
     await play(page, 0.55);
     await expect.poll(async () => (await spoken(page)).length).toBe(1);
     await expect.poll(() => volume(page)).toBeCloseTo(0.35);
+  });
+});
+
+test.describe('dubbing overlapping lines (imported files)', () => {
+  let server: MockServer;
+  test.beforeAll(async () => {
+    server = await startServer(PAGE);
+  });
+  test.afterAll(async () => {
+    await server.close();
+  });
+
+  test('reads lines on screen together in start order, one after the other, never cutting', async ({ page }) => {
+    await open(page, server);
+    // Two speakers at the same time (same start and end, no source: an imported SRT), then a sign under dialogue.
+    const cues: Cue[] = [
+      { start: 0.5, end: 4, source: '', text: 'người thứ nhất nói' },
+      { start: 0.5, end: 4, source: '', text: 'người thứ hai đáp' },
+      { start: 5, end: 9, source: '', text: 'biển hiệu cửa hàng' },
+      { start: 5.5, end: 8, source: '', text: 'vào đây đi' },
+    ];
+    expect(await deliver(page, { ...cuesMsg, cues })).toEqual({ ok: true });
+    expect(await dub(page, true)).toMatchObject({ on: true, overlay: true });
+    await play(page, 0);
+    await page.waitForTimeout(8500);
+    await pause(page);
+    const entries = await log(page);
+    // The pause at the end cancels the last utterance, if it is still running; nothing is cancelled before.
+    const beforePause = entries.slice(0, entries.findLastIndex((e) => e.type === 'speak') + 1);
+    expect(beforePause.map((e) => e.type)).toEqual(['speak', 'speak', 'speak', 'speak']);
+    expect(beforePause.map((e) => e.text)).toEqual(cues.map((c) => c.text));
+    expect(await page.evaluate(() => (window as any).__overlaps)).toBe(0);
+    // Each one starts while its line is on screen.
+    beforePause.forEach((e, i) => {
+      expect(e.at).toBeGreaterThanOrEqual(cues[i]!.start);
+      expect(e.at).toBeLessThan(cues[i]!.end);
+    });
   });
 });

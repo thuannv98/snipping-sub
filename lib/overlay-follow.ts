@@ -10,7 +10,9 @@ import { episodeKey } from './store';
  *   - another episode: hide the overlay, then ask the service worker for that episode's saved translation and show it;
  *   - cues that could not be drawn yet (no video qualified: not on the page yet, no metadata, hidden): wait for one,
  *     trying again on every tick and on the page's media events (`watch`), for a bounded time (see `waitVerdict`);
- *   - the same episode whose video element was swapped out: draw again on the new one.
+ *   - the same episode whose video element was swapped out: draw again on the new one;
+ *   - the same episode whose video element is still there but hidden while another video is shown (a page that adds a
+ *     new player and only hides the old one): draw again on the shown one, once that has lasted `HIDDEN_TICKS` ticks.
  * Cues pushed by the service worker for an episode the page has already left are kept off the screen.
  *
  * No extension API here: everything comes in through FollowDeps, so it is unit-tested with fakes.
@@ -24,6 +26,11 @@ export interface FollowDeps {
   handle(msg: OverlayMsg): OverlayReply;
   /** True when an overlay is up but its video element has left the page. */
   overlayLost(): boolean;
+  /**
+   * True when an overlay is up on a video that is still on the page but no longer shown, while another video
+   * qualifies (the controller's `videoReplaced`). Drawing again then moves the overlay to that video. Optional.
+   */
+  overlayHidden?(): boolean;
   /** Wall clock in ms. Default Date.now. Not the tick count: a background tab's timers are throttled. */
   now?(): number;
   /** Is the page visible now (document.visibilityState)? Default true. Only visible time counts toward the wait. */
@@ -46,6 +53,12 @@ export interface FollowDeps {
 export const NO_VIDEO_WAIT_MS = 60_000;
 /** Hard cap on the same wait, hidden time included, so a tab left in the background does not wait for ever. */
 export const NO_VIDEO_WAIT_MAX_MS = 10 * 60_000;
+
+/**
+ * Ticks in a row the overlay's video must be hidden, with another video shown, before the overlay moves: a player that
+ * hides its video for a moment (a transition, a reload of the stream) keeps it.
+ */
+export const HIDDEN_TICKS = 2;
 
 /** A wait for a video to draw cues on. Plain data, advanced by `accountWait`. */
 export interface NoVideoWait {
@@ -135,6 +148,8 @@ export function createEpisodeFollower(deps: FollowDeps): EpisodeFollower {
   let active = false;
   /** Bumped on every URL change, so a slow lookup for a page already left is dropped. */
   let generation = 0;
+  /** Ticks in a row the drawn overlay's video was hidden with another one shown. */
+  let hiddenTicks = 0;
 
   /** Ends the wait, if any; reports how it ended when there is something worth telling. */
   function endWait(outcome: 'attached' | 'gave-up' | 'page-moved' | null): void {
@@ -198,6 +213,9 @@ export function createEpisodeFollower(deps: FollowDeps): EpisodeFollower {
       const key = msg.episodeKey ?? pageKey;
       // The run finished after the page moved on: nothing to draw here. Saved, so it comes back with the URL.
       if (key !== pageKey) return { ok: true };
+      // Cues of another episode while the old one is still drawn (the URL changed and these came before the tick):
+      // take the old overlay down first, so a line being typed there is saved to its own episode, not carried over.
+      if (drawn && cues && cues.episodeKey !== key) hide();
       return take({ ...msg, episodeKey: key }, true);
     },
 
@@ -250,8 +268,18 @@ export function createEpisodeFollower(deps: FollowDeps): EpisodeFollower {
         return;
       }
       if (!cues) return;
-      if (!drawn) retry();
-      else if (deps.overlayLost()) attempt(false);
+      if (!drawn) {
+        hiddenTicks = 0;
+        retry();
+      } else if (deps.overlayLost()) {
+        hiddenTicks = 0;
+        attempt(false);
+      } else if (deps.overlayHidden?.()) {
+        if (++hiddenTicks >= HIDDEN_TICKS) {
+          hiddenTicks = 0;
+          attempt(false);
+        }
+      } else hiddenTicks = 0;
     },
   };
 }

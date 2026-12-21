@@ -8,9 +8,8 @@
 // popup only ever learns whether a key exists.
 
 import { autoshowOrigin, type Autoshow } from '../../lib/autoshow';
-import { editedCount } from '../../lib/cue-edit';
 import { clampBaseRate, DEFAULT_BASE_RATE, MAX_BASE_RATE, MIN_BASE_RATE } from '../../lib/dub';
-import { defaultVoice, rateFor, resolveVoice, vietnameseVoices, type DubVoice } from '../../lib/dub-voice';
+import { defaultVoice, rateFor, resolveVoice, vietnameseVoices, voiceKind, type DubVoice } from '../../lib/dub-voice';
 import {
   CONTROL_DEFAULT_SECONDS,
   CONTROL_MAX_SECONDS,
@@ -21,30 +20,81 @@ import {
   formatVideoTime,
   type ControlStore,
 } from '../../lib/control-scan';
+import { serializeGlossary, type GlossaryEntry } from '../../lib/glossary';
+import { glossaryCheckView, glossaryEditorView, glossarySite } from '../../lib/glossary-view';
+import { COMMANDS, shortcutRows, type CommandName } from '../../lib/commands';
 import { t, type MessageKey } from '../../lib/i18n';
 import type { JobRequest, StartMode } from '../../lib/job-protocol';
 import { keyTestMessageKey, type KeyTestOutcome } from '../../lib/key-test';
 import { PRESETS } from '../../lib/llm';
 import type { CropImage } from '../../lib/scan-diag';
 import type { Reply } from '../../lib/messages';
-import type { CaptionStyleModeReply, DubOptions, DubSetReply } from '../../lib/overlay-protocol';
+import type { CaptionStyleModeReply, DubOptions, DubSetReply, OverlayShowSavedReply } from '../../lib/overlay-protocol';
 import {
   jobErrorDiag,
+  contentLabel,
+  draftProgress,
+  episodeName,
   popupView,
+  rescanWarning,
   savedState,
+  untranslatedCount,
+  subtitleView,
   type ActiveTab,
   type ErrorAction,
+  type PopupContext,
   type PopupView,
   type RedoAction,
   type SavedState,
 } from '../../lib/popup-view';
 import type { RegionPickResult } from '../../lib/region-protocol';
-import { BATCH_SIZE_MAX, BATCH_SIZE_MIN, episodeKey, PROVIDERS, type Provider, type Store } from '../../lib/store';
+import {
+  BATCH_SIZE_MAX,
+  BATCH_SIZE_MIN,
+  episodeKey,
+  GlossaryLimitError,
+  MAX_GLOSSARY_SITES,
+  originOf,
+  PROVIDERS,
+  resolveBaseUrl,
+  type KeyState,
+  type Provider,
+  type Store,
+} from '../../lib/store';
+import { secureOriginOf } from '../../lib/base-url';
+import {
+  exportableCount,
+  isImported,
+  serializeCues,
+  SUBTITLE_MIME,
+  subtitleFileName,
+  type SubtitleContent,
+  type SubtitleFormat,
+} from '../../lib/subtitle-file';
+import type { ImportTarget } from '../../lib/subtitle-import';
+import type { EpisodeWriteMsg, EpisodeWriteReply } from '../../lib/episode-write';
+import type { DubWrite, DubWriteMsg, DubWriteReply } from '../../lib/popup-write';
+import {
+  episodeOffsetMs,
+  formatOffset,
+  OFFSET_STEPS_MS,
+  type EpisodeOffsetReply,
+  type OffsetChange,
+} from '../../lib/timing-offset';
 import { DEFAULT_BATCH_SIZE, toLlmProvider } from '../../lib/translate';
-import type { JobState, Settings } from '../../lib/types';
+import type { Episode, JobState, Settings } from '../../lib/types';
 
 export interface PopupDeps {
-  store: Store;
+  /**
+   * Everything but episode and dubbing writes: the service worker is the only writer of episodes (`writeEpisode`) and
+   * of the dubbing options (`writeDub`), so a delete or a discarded draft goes through the queue the job's batch saves
+   * go through, a voice change through the one dubbing on and off goes through, and neither can undo the other.
+   */
+  store: Omit<Store, 'updateEpisode' | 'putEpisode' | 'deleteEpisode' | 'putDubOptions' | 'putDubRate'>;
+  /** Sends an episode write to the service worker (lib/episode-write.ts). */
+  writeEpisode(msg: EpisodeWriteMsg): Promise<EpisodeWriteReply | undefined>;
+  /** Sends a dubbing option write to the service worker (lib/popup-write.ts). */
+  writeDub(msg: DubWriteMsg): Promise<DubWriteReply | undefined>;
   /** The tab the popup was opened on, or undefined when there is none. */
   activeTab(): Promise<ActiveTab | undefined>;
   sendJob(req: JobRequest): Promise<Reply<JobState>>;
@@ -66,6 +116,13 @@ export interface PopupDeps {
   openWelcome?(): void;
   /** The key combination bound to a manifest command (`pick-region`, `toggle-dub`), if any. */
   shortcut(command: string): Promise<string | undefined>;
+  /**
+   * Every manifest command with its key (`chrome.commands.getAll()`), for the shortcut list in the settings
+   * (lib/commands.ts). Without it the list is not shown.
+   */
+  shortcuts?(): Promise<ReadonlyArray<{ name?: string; shortcut?: string }>>;
+  /** Opens chrome://extensions/shortcuts, where Chrome lets the user change the keys. */
+  openShortcuts?(): void;
   /** Dubbing (B-11): store the change and apply it on the active tab, through the service worker. Call from the click. */
   setDub(tabId: number, patch: Partial<DubOptions>): Promise<DubSetReply>;
   /**
@@ -84,6 +141,29 @@ export interface PopupDeps {
   cropImage?: { read(): Promise<CropImage | undefined>; save(image: CropImage): void };
   /** The popup's own speechSynthesis (C-06): the voice list and the preview. Without it no voice list is shown. */
   speech?: PopupSpeech;
+  /**
+   * Hands an exported subtitle file to the user. Default: a Blob URL clicked as a download link in the popup, which
+   * needs no `downloads` permission and sends nothing anywhere.
+   */
+  saveFile?(name: string, blob: Blob): void;
+  /**
+   * Opens the subtitle import page (entrypoints/import/) in a tab for `target`. The import happens there, not in the
+   * popup: on some platforms the file dialog closes the popup and its code with it. Without it there is no import
+   * button.
+   */
+  openImport?(target: ImportTarget): void;
+  /**
+   * Shows the saved (live) translation on the tab without starting a run, so without any API call: for an episode
+   * whose retranslation draft is unfinished, where the main button would continue the draft. Resolves with what
+   * happened (`overlay-show-saved`, lib/overlay-protocol.ts). Call from the click. Without it there is no "show the
+   * old translation" button.
+   */
+  showSaved?(tabId: number): Promise<OverlayShowSavedReply['result']>;
+  /**
+   * Changes the timing offset of the tab's episode (lib/timing-offset.ts) through the service worker, which stores it
+   * and sends the overlay in the tab its cues again. Without it there are no offset buttons.
+   */
+  setOffset?(tabId: number, change: OffsetChange): Promise<EpisodeOffsetReply>;
 }
 
 /**
@@ -97,6 +177,20 @@ export interface PopupSpeech {
   onVoicesChanged(cb: () => void): void;
   /** Reads `text` with `voice` (the browser's default when undefined) at `rate`, stopping anything read before. */
   speak(text: string, voice: DubVoice | undefined, rate: number): void;
+}
+
+/** Downloads `blob` as `name` through a temporary link: no permission needed, nothing leaves the machine. */
+function downloadBlob(doc: Document, name: string, blob: Blob): void {
+  const url = URL.createObjectURL(blob);
+  const a = doc.createElement('a');
+  a.href = url;
+  a.download = name;
+  a.hidden = true;
+  doc.body.append(a);
+  a.click();
+  a.remove();
+  // The download has its own copy once started; a closing popup frees the URL anyway.
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
 const PROVIDER_LABELS: Record<Provider, MessageKey> = {
@@ -131,8 +225,15 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
   // ---------- Main: button, progress, message, error ----------
 
   const mainBtn = el('button', { id: 'main', class: 'primary' });
-  const progress = el('progress', { id: 'progress', max: '1', value: '0', hidden: '' });
-  const message = el('p', { id: 'message', class: 'message' });
+  const progress = el('progress', {
+    id: 'progress',
+    max: '1',
+    value: '0',
+    hidden: '',
+    'aria-label': t('progressLabel'),
+  });
+  const message = el('p', { id: 'message', class: 'message', 'aria-live': 'polite' });
+  const notice = el('p', { id: 'notice', class: 'status', hidden: '' });
   const errorText = el('p', { id: 'error-text' });
   const errorBtn = el('button', { id: 'error-action' });
   const errorBox = el('div', { id: 'error', class: 'error', role: 'alert', hidden: '' }, errorText, errorBtn);
@@ -141,6 +242,12 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
     rescan: el('button', { id: 'rescan', title: t('actionRescanHint') }, t('actionRescan')),
   };
   const redoRow = el('div', { id: 'redo', class: 'row', hidden: '' }, redoBtns.retranslate, redoBtns.rescan);
+  // What each redo button costs, in plain sight: one click sends the whole video to the provider again.
+  const redoHints: Record<RedoAction, HTMLParagraphElement> = {
+    retranslate: el('p', { id: 'retranslate-hint', class: 'status' }, t('actionRetranslateHint')),
+    rescan: el('p', { id: 'rescan-hint', class: 'status' }, t('actionRescanHint')),
+  };
+  const redoHintBox = el('div', { id: 'redo-hints', hidden: '' }, redoHints.retranslate, redoHints.rescan);
   const autoshowBtn = el('button', { id: 'autoshow-on', hidden: '' }, t('autoshowOffer'));
   // Dubbing (B-11): read the translation aloud.
   const dubInput = el('input', { id: 'dub', type: 'checkbox' });
@@ -158,9 +265,63 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
   const styleStatus = el('p', { id: 'caption-style-status', class: 'status', 'aria-live': 'polite' });
   const styleShortcut = el('p', { id: 'caption-style-shortcut', class: 'status' });
   const styleBox = el('div', { id: 'caption-style-box' }, styleBtn, styleStatus, styleShortcut);
+  // Timing offset of the tab's episode: show every line earlier or later by a constant amount.
+  const offsetValue = el('span', { id: 'offset-value' });
+  const offsetStepBtn = (sign: 1 | -1, ms: number) => {
+    const btn = el('button', { class: 'offset-step', 'data-delta': String(sign * ms) }, formatOffset(ms).slice(1));
+    btn.title = t(sign < 0 ? 'offsetEarlierHint' : 'offsetLaterHint', formatOffset(ms).slice(1));
+    return btn;
+  };
+  const offsetEarlierBtns = [...OFFSET_STEPS_MS].reverse().map((ms) => offsetStepBtn(-1, ms));
+  const offsetLaterBtns = OFFSET_STEPS_MS.map((ms) => offsetStepBtn(1, ms));
+  const offsetResetBtn = el('button', { id: 'offset-reset' }, t('offsetReset'));
+  const offsetStatus = el('p', { id: 'offset-status', class: 'status', 'aria-live': 'polite' });
+  const offsetBox = el(
+    'div',
+    { id: 'offset-box', hidden: '' },
+    el('p', { class: 'status' }, t('offsetLabel'), ' ', offsetValue),
+    el(
+      'div',
+      { class: 'row' },
+      el('span', { class: 'offset-side' }, t('offsetEarlier')),
+      ...offsetEarlierBtns,
+      el('span', { class: 'offset-side' }, t('offsetLater')),
+      ...offsetLaterBtns,
+    ),
+    el('div', { class: 'row' }, offsetResetBtn),
+    offsetStatus,
+  );
   styleBox.hidden = !deps.captionStyle;
   const autoshowStatus = el('p', { id: 'autoshow-status', class: 'status', 'aria-live': 'polite' });
-  // Asked before a rescan drops lines the user edited on the overlay (B-06).
+  // An unfinished retranslation (Episode.retranslation): the old translation is still live. Show it without an API
+  // call, or throw the draft away after an inline confirmation.
+  const draftText = el('p', { id: 'draft-text' });
+  const draftShowBtn = el('button', { id: 'draft-show-old', title: t('draftShowOldHint') }, t('draftShowOld'));
+  draftShowBtn.hidden = !deps.showSaved;
+  const draftDiscardBtn = el('button', { id: 'draft-discard' }, t('draftDiscard'));
+  const draftAskText = el('p', { id: 'draft-discard-warning' });
+  const draftConfirmBtn = el('button', { id: 'draft-discard-confirm' }, t('draftDiscardConfirm'));
+  const draftCancelBtn = el('button', { id: 'draft-discard-cancel' }, t('draftDiscardCancel'));
+  const draftAsk = el(
+    'div',
+    { id: 'draft-discard-ask', class: 'error', role: 'alert', hidden: '' },
+    draftAskText,
+    el('div', { class: 'row' }, draftConfirmBtn, draftCancelBtn),
+  );
+  const draftBox = el(
+    'div',
+    { id: 'draft', hidden: '' },
+    draftText,
+    el('div', { class: 'row' }, draftShowBtn, draftDiscardBtn),
+    el(
+      'p',
+      { id: 'draft-show-old-hint', class: 'status', ...(deps.showSaved ? {} : { hidden: '' }) },
+      t('draftShowOldHint'),
+    ),
+    draftAsk,
+  );
+  const draftStatus = el('p', { id: 'draft-status', class: 'status', 'aria-live': 'polite' });
+  // Asked before a rescan drops lines the user edited on the overlay (B-06), or lines imported from a file.
   const rescanWarnText = el('p', { id: 'rescan-warning' });
   const rescanConfirmBtn = el('button', { id: 'rescan-confirm' }, t('rescanConfirm'));
   const rescanCancelBtn = el('button', { id: 'rescan-cancel' }, t('rescanCancel'));
@@ -171,12 +332,84 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
     el('div', { class: 'row' }, rescanConfirmBtn, rescanCancelBtn),
   );
 
+  // ---------- Subtitle files: export and import ----------
+
+  const subFormatSel = el('select', { id: 'subtitle-format' });
+  subFormatSel.add(option(t('subtitleFormatSrt'), 'srt'));
+  subFormatSel.add(option(t('subtitleFormatVtt'), 'vtt'));
+  const subContentSel = el('select', { id: 'subtitle-content' });
+  const subExportBtn = el('button', { id: 'subtitle-export' }, t('subtitleExport'));
+  const subExportBox = el(
+    'div',
+    { id: 'subtitle-export-box' },
+    el('label', {}, t('subtitleFormat'), subFormatSel),
+    el('label', {}, t('subtitleContent'), subContentSel),
+    el('div', { class: 'row' }, subExportBtn),
+  );
+  const subExportNone = el('p', { id: 'subtitle-export-none', class: 'status' }, t('subtitleExportNone'));
+  // Import happens on its own page (entrypoints/import/): the file dialog may close the popup (see `openImport`).
+  const subImportBtn = el('button', { id: 'subtitle-import' }, t('subtitleImport'));
+  const subImportBox = el(
+    'div',
+    { id: 'subtitle-import-box' },
+    el('div', { class: 'row' }, subImportBtn),
+    el('p', { class: 'status' }, t('subtitleImportOpenHint')),
+  );
+  subImportBox.hidden = !deps.openImport;
+  const subStatus = el('p', { id: 'subtitle-status', class: 'status', 'aria-live': 'polite' });
+  const subtitles = el(
+    'details',
+    { id: 'subtitles' },
+    el('summary', {}, t('subtitlesTitle')),
+    subExportBox,
+    subExportNone,
+    subImportBox,
+    subStatus,
+  );
+
+  // ---------- Glossary ----------
+
+  const glossaryScopeSel = el('select', { id: 'glossary-scope' });
+  const glossaryText = el('textarea', {
+    id: 'glossary-text',
+    rows: '6',
+    spellcheck: 'false',
+    'aria-label': t('glossaryTextLabel'),
+    placeholder: t('glossaryPlaceholder'),
+  });
+  const glossaryStatus = el('p', { id: 'glossary-status', class: 'status', 'aria-live': 'polite' });
+  const glossaryIssues = el('ul', { id: 'glossary-issues', class: 'issues' });
+  const glossarySaveBtn = el('button', { id: 'glossary-save' }, t('glossarySave'));
+  const glossaryCheckBtn = el('button', { id: 'glossary-check', title: t('glossaryCheckHint') }, t('glossaryCheck'));
+  const glossaryCheckResult = el('p', { id: 'glossary-check-result', class: 'status', 'aria-live': 'polite' });
+  const glossarySection = el(
+    'details',
+    { id: 'glossary' },
+    el('summary', {}, t('glossaryTitle')),
+    el('label', {}, t('glossaryScope'), glossaryScopeSel),
+    glossaryText,
+    el('p', { class: 'status' }, t('glossaryHint')),
+    glossaryStatus,
+    glossaryIssues,
+    el('div', { class: 'row' }, glossarySaveBtn),
+    el('div', { class: 'row' }, glossaryCheckBtn),
+    el('p', { class: 'status' }, t('glossaryCheckHint')),
+    glossaryCheckResult,
+  );
+
   // ---------- Settings ----------
 
   const providerSel = el('select', { id: 'provider' });
   for (const p of PROVIDERS) providerSel.add(option(t(PROVIDER_LABELS[p]), p));
-  const modelSel = el('select', { id: 'model-select' });
-  const modelInput = el('input', { id: 'model-input', type: 'text', placeholder: t('settingsModelPlaceholder') });
+  // One visible caption for two controls (only one shows at a time): each names itself by it, as a <label> holding
+  // both would give the hidden one's state to the shown one.
+  const modelSel = el('select', { id: 'model-select', 'aria-labelledby': 'model-label' });
+  const modelInput = el('input', {
+    id: 'model-input',
+    type: 'text',
+    placeholder: t('settingsModelPlaceholder'),
+    'aria-labelledby': 'model-label',
+  });
   const baseUrlInput = el('input', { id: 'base-url', type: 'url', placeholder: 'https://api.openai.com/v1' });
   const baseUrlBtn = el('button', { id: 'base-url-save' }, t('settingsBaseUrlSave'));
   const baseUrlStatus = el('p', { id: 'base-url-status', class: 'status' });
@@ -210,6 +443,15 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
     placeholder: String(DEFAULT_BATCH_SIZE),
   });
   const castInput = el('input', { id: 'cast', type: 'checkbox' });
+  // What OCR runs on (advanced): automatic (WebGPU when it works) or CPU only, and a WebGPU failure this machine
+  // remembers (lib/ocr-backend.ts), with a way to try WebGPU again.
+  const ocrBackendSel = el('select', { id: 'ocr-backend' });
+  ocrBackendSel.add(option(t('settingsOcrBackendAuto'), 'auto'));
+  ocrBackendSel.add(option(t('settingsOcrBackendWasm'), 'wasm'));
+  const ocrGpuStatus = el('p', { id: 'ocr-gpu-status', class: 'status' });
+  const ocrGpuRetryBtn = el('button', { id: 'ocr-gpu-retry' }, t('settingsOcrGpuRetry'));
+  const ocrGpuBox = el('div', { id: 'ocr-gpu-box' }, ocrGpuStatus, el('div', { class: 'row' }, ocrGpuRetryBtn));
+  ocrGpuBox.hidden = true;
   const duckInput = el('input', { id: 'dub-duck', type: 'number', min: '0', max: '1', step: '0.05' });
   const dubRateInput = el('input', {
     id: 'dub-rate',
@@ -234,15 +476,32 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
   const repickBtn = el('button', { id: 'repick' }, t('actionRepickRegion'));
   const shortcutHint = el('p', { id: 'shortcut', class: 'status' });
   const regionStatus = el('p', { id: 'region-status', class: 'status' });
+  // Keyboard shortcuts (lib/commands.ts): Chrome owns the keys, the user changes them on its shortcuts page.
+  const shortcutsList = el('ul', { id: 'shortcuts', class: 'episodes' });
+  const shortcutsUnset = el('p', { id: 'shortcuts-unset', class: 'status', hidden: '' }, t('shortcutUnsetHint'));
+  const shortcutsOpenBtn = el('button', { id: 'shortcuts-open' }, t('shortcutsOpen'));
+  shortcutsOpenBtn.hidden = !deps.openShortcuts;
+  const shortcutsBox = el(
+    'div',
+    { id: 'shortcuts-box' },
+    el('h2', {}, t('shortcutsTitle')),
+    shortcutsList,
+    shortcutsUnset,
+    el('p', { class: 'status' }, t('shortcutsHint')),
+    el('div', { class: 'row' }, shortcutsOpenBtn),
+  );
+  shortcutsBox.hidden = true;
   const episodesList = el('ul', { id: 'episodes', class: 'episodes' });
+  const episodesStatus = el('p', { id: 'episodes-status', class: 'status', 'aria-live': 'polite' });
   const autoshowList = el('ul', { id: 'autoshow-sites', class: 'episodes' });
 
   const settings = el(
     'details',
     { id: 'settings' },
     el('summary', {}, t('settingsTitle')),
+    el('p', { id: 'settings-note', class: 'status' }, t('settingsSavedNote')),
     el('label', {}, t('settingsProvider'), providerSel),
-    el('label', {}, t('settingsModel'), modelSel, modelInput),
+    el('div', { class: 'field' }, el('span', { id: 'model-label' }, t('settingsModel')), modelSel, modelInput),
     baseUrlRow,
     el('label', {}, t('settingsKey'), keyInput),
     el('div', { class: 'row' }, keySaveBtn, keyTestBtn, keyClearBtn),
@@ -253,14 +512,19 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
     el('p', { class: 'status' }, t('settingsBatchSizeHint', String(DEFAULT_BATCH_SIZE))),
     el('label', { class: 'check' }, castInput, t('settingsCast')),
     el('p', { class: 'status' }, t('settingsCastHint')),
+    el('label', {}, t('settingsOcrBackend'), ocrBackendSel),
+    el('p', { class: 'status' }, t('settingsOcrBackendHint')),
+    ocrGpuBox,
     el('label', {}, t('settingsDuck'), duckInput),
     el('p', { class: 'status' }, t('settingsDuckHint')),
     dubVoiceBox,
     el('label', {}, t('settingsDubRate'), dubRateInput),
     el('p', { class: 'status' }, t('settingsDubRateHint')),
     el('div', { class: 'field' }, el('span', {}, t('settingsRegion')), repickBtn, shortcutHint, regionStatus),
+    shortcutsBox,
     el('h2', {}, t('episodesTitle')),
     episodesList,
+    episodesStatus,
     el('h2', {}, t('autoshowSitesTitle')),
     autoshowList,
   );
@@ -314,13 +578,20 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
     mainBtn,
     progress,
     message,
+    notice,
     errorBox,
     redoRow,
+    redoHintBox,
+    draftBox,
+    draftStatus,
     autoshowBtn,
     autoshowStatus,
     rescanAsk,
     dubBox,
     styleBox,
+    offsetBox,
+    subtitles,
+    glossarySection,
     settings,
     diag,
   );
@@ -335,8 +606,14 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
     tabKey = undefined;
   }
   let saved: SavedState = 'none';
-  /** Lines of the tab's episode the user edited by hand. */
-  let edited = 0;
+  /** Lines of the tab's episode still without a translation. */
+  let untranslated = 0;
+  /** Whether the saved key belongs to another server than the one the settings point at (rule 1). */
+  let keyOtherServer = false;
+  /** What is known now about the causes of the last run's error (region, key), so a fixed one is no longer shown. */
+  const fixes: PopupContext = {};
+  /** What is saved for the tab's video, for the subtitle file section. */
+  let tabEpisode: Episode | undefined;
   let lastState: JobState | undefined;
   let view: PopupView = popupView(undefined, tab);
   let errorActionKind: ErrorAction | undefined;
@@ -348,7 +625,8 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
   async function refreshSaved(): Promise<void> {
     const episode = tabKey ? await store.getEpisode(tabKey).catch(() => undefined) : undefined;
     saved = savedState(episode);
-    edited = editedCount(episode?.cues);
+    untranslated = untranslatedCount(episode);
+    tabEpisode = episode;
   }
 
   /** Stored diagnostic lines, read once on open. */
@@ -368,11 +646,23 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
 
   function render(state: JobState | undefined): void {
     lastState = state;
+    // A run that starts uses the key saved then: a `bad-key` error it raises is about that key.
+    if (state?.phase === 'scanning' || state?.phase === 'translating') fixes.keyChanged = false;
     renderDiag();
-    view = popupView(state, tab, saved);
+    view = popupView(state, tab, saved, isImported(tabEpisode), untranslated, draftProgress(tabEpisode), fixes);
+    renderSubtitles();
+    renderOffset();
     redoRow.hidden = !view.redo.length;
+    redoHintBox.hidden = !view.redo.length;
     for (const [kind, btn] of Object.entries(redoBtns)) btn.hidden = !view.redo.includes(kind as RedoAction);
+    for (const [kind, p] of Object.entries(redoHints)) p.hidden = !view.redo.includes(kind as RedoAction);
     if (!view.redo.includes('rescan')) rescanAsk.hidden = true;
+    // Only once the job state is known: until its reply lands a run may be writing the draft, and a discard then would
+    // be undone by its next batch. The view itself has no draft while a run is active.
+    draftBox.hidden = !view.draft || !state;
+    if (view.draft && state)
+      draftText.textContent = t('draftPending', String(view.draft.done), String(view.draft.total));
+    else draftAsk.hidden = true;
     mainBtn.textContent = t(view.button.label);
     mainBtn.disabled = !view.button.enabled;
     if (view.progress) {
@@ -381,12 +671,19 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
     } else progress.hidden = true;
     message.textContent = view.message ? t(view.message.key, ...view.message.subs) : '';
     if (state?.phase === 'scanning' || state?.phase === 'translating') message.textContent += ' ' + t('busyHint');
+    notice.hidden = !view.notice;
+    notice.textContent = view.notice ? t(view.notice) : '';
     // Offered once the tab's video has a translation to show, on a site where auto-show is not on yet.
-    const ready = saved === 'translated' || (state?.phase === 'ready' && view.message?.key === 'phaseReady');
+    const shownKeys: MessageKey[] = ['phaseReady', 'phaseReadyIncomplete', 'phaseReadyIncompleteNoCount'];
+    const ready =
+      saved === 'translated' || (state?.phase === 'ready' && !!view.message && shownKeys.includes(view.message.key));
     autoshowBtn.hidden = !tabOrigin || !ready || autoshowOrigins.includes(tabOrigin);
     if (tabOrigin) autoshowBtn.title = t('autoshowOfferHint', new URL(tabOrigin).host);
     errorBox.hidden = !view.error;
-    errorText.textContent = view.error ? t(view.error.key) : '';
+    // No key reached the run because the saved one belongs to another server: say that, not "no key".
+    const errorKey = view.error?.key === 'errorNoKey' && keyOtherServer ? 'errorKeyOtherServer' : view.error?.key;
+    errorText.textContent = errorKey ? t(errorKey) : '';
+    if (view.error?.hint) errorText.textContent += ' ' + t(view.error.hint);
     if (view.error?.untranslated) errorText.textContent += ' ' + t('errorLinesLeft', String(view.error.untranslated));
     errorActionKind = view.error?.action;
     errorBtn.hidden = !errorActionKind;
@@ -425,8 +722,11 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
     regionStatus.textContent = '';
     if (!tab) return void (regionStatus.textContent = t('regionUnavailable'));
     const result = await deps.pickRegion(tab.id);
-    if (result.ok) regionStatus.textContent = t('regionSaved');
-    else if (result.reason === 'busy') regionStatus.textContent = t('regionBusy');
+    if (result.ok) {
+      regionStatus.textContent = t('regionSaved');
+      fixes.hasRegion = true;
+      render(lastState);
+    } else if (result.reason === 'busy') regionStatus.textContent = t('regionBusy');
     else if (result.reason === 'unavailable' || result.reason === 'bad-message')
       regionStatus.textContent = t('regionUnavailable');
     // cancelled, no-video, save-failed: the page itself told the user.
@@ -434,8 +734,10 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
 
   redoBtns.retranslate.addEventListener('click', () => start('retranslate'));
   redoBtns.rescan.addEventListener('click', () => {
-    if (!edited) return start('rescan');
-    rescanWarnText.textContent = t('rescanEditedWarning', String(edited));
+    // Nothing awaited before `start`: the scan needs this click's tab capture grant.
+    const warning = rescanWarning(tabEpisode);
+    if (!warning) return start('rescan');
+    rescanWarnText.textContent = t(warning.key, ...warning.subs);
     rescanAsk.hidden = false;
   });
   // The confirming click is itself a user gesture, so the scan still gets its tab capture grant.
@@ -444,6 +746,47 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
     start('rescan');
   });
   rescanCancelBtn.addEventListener('click', () => (rescanAsk.hidden = true));
+
+  // ---------- Unfinished retranslation ----------
+
+  draftShowBtn.addEventListener('click', () => {
+    if (!tab || !deps.showSaved) return;
+    draftStatus.textContent = '';
+    // Sent straight from the click: the service worker injects the overlay with the activeTab grant.
+    const said: Record<OverlayShowSavedReply['result'], MessageKey> = {
+      shown: 'draftShowOldShown',
+      'no-video': 'draftShowOldNoVideo',
+      'no-episode': 'draftShowOldNoEpisode',
+      unavailable: 'draftShowOldFailed',
+    };
+    void deps.showSaved(tab.id).then(
+      (result) => void (draftStatus.textContent = t(said[result] ?? 'draftShowOldFailed')),
+      () => void (draftStatus.textContent = t('draftShowOldFailed')),
+    );
+  });
+  draftDiscardBtn.addEventListener('click', () => {
+    if (!view.draft) return;
+    draftStatus.textContent = '';
+    draftAskText.textContent = t('draftDiscardWarning', String(view.draft.done), String(view.draft.total));
+    draftAsk.hidden = false;
+  });
+  draftCancelBtn.addEventListener('click', () => (draftAsk.hidden = true));
+  draftConfirmBtn.addEventListener('click', async () => {
+    draftAsk.hidden = true;
+    // A run writes the draft as it goes: never drop it under one. The view has no draft while a run is active, and the
+    // box shows only once the job state is known.
+    if (!tabKey || !view.draft || !lastState) return;
+    // Applied by the service worker in its episode queue, on what is stored then: a line edited on the overlay
+    // meanwhile is kept, and a run that started since is never undercut (it refuses with `busy`).
+    const reply = await deps
+      .writeEpisode({ to: 'bg', type: 'episode-discard-draft', key: tabKey })
+      .catch(() => undefined);
+    if (!reply?.ok) return void (draftStatus.textContent = t('draftDiscardFailed'));
+    draftStatus.textContent = t('draftDiscarded');
+    await refreshSaved();
+    render(lastState);
+    await renderEpisodes();
+  });
 
   // The popup closes as soon as the user clicks the page, so the pick usually outlives it; that is fine.
   repickBtn.addEventListener('click', () => void pick());
@@ -457,6 +800,145 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
     }
   });
 
+  // ---------- Subtitle file behaviour ----------
+
+  function renderSubtitles(): void {
+    const sv = subtitleView(tabEpisode, !!tabKey && !!tab?.url, view.button.action === 'stop');
+    subExportBox.hidden = !sv.exportContents.length;
+    subExportNone.hidden = !!sv.exportContents.length;
+    const chosen = subContentSel.value as SubtitleContent;
+    const before = [...subContentSel.options].map((o) => o.value).join();
+    if (before !== sv.exportContents.join()) {
+      subContentSel.replaceChildren(...sv.exportContents.map((c) => option(t(contentLabel(c)), c)));
+      subContentSel.value = sv.exportContents.includes(chosen) ? chosen : (sv.defaultContent ?? '');
+    }
+    subImportBtn.disabled = !sv.canImport;
+  }
+
+  subExportBtn.addEventListener('click', () => {
+    if (!tabEpisode) return;
+    const format = subFormatSel.value as SubtitleFormat;
+    const content = subContentSel.value as SubtitleContent;
+    const offsetMs = episodeOffsetMs(tabEpisode);
+    const count = exportableCount(tabEpisode.cues, content, offsetMs);
+    if (!count) return void (subStatus.textContent = t('subtitleExportEmpty'));
+    const text = serializeCues(tabEpisode.cues, { format, content, offsetMs });
+    const name = subtitleFileName({ title: tab?.title, url: tab?.url, format, content, date: new Date() });
+    const blob = new Blob([text], { type: `${SUBTITLE_MIME[format]};charset=utf-8` });
+    if (deps.saveFile) deps.saveFile(name, blob);
+    else downloadBlob(doc, name, blob);
+    subStatus.textContent = t('subtitleExported', name, String(count));
+  });
+
+  // The page asks before replacing what is saved, and checks again that no run is active when the file is picked.
+  subImportBtn.addEventListener('click', () => {
+    if (!tab?.url || !tabKey) return;
+    subStatus.textContent = '';
+    deps.openImport?.({ tabId: tab.id, url: tab.url, ...(tab.title ? { title: tab.title } : {}) });
+  });
+
+  // ---------- Timing offset behaviour ----------
+
+  /** Shown for a translated episode on the tab, with the stored offset. */
+  function renderOffset(): void {
+    offsetBox.hidden = !deps.setOffset || !tab || !tabEpisode?.cues.some((c) => c.text);
+    const ms = episodeOffsetMs(tabEpisode);
+    offsetValue.textContent =
+      formatOffset(ms) + (ms > 0 ? ` (${t('offsetLaterState')})` : ms < 0 ? ` (${t('offsetEarlierState')})` : '');
+    offsetResetBtn.disabled = !ms;
+  }
+
+  /** Changes are sent one at a time, in click order, so quick clicks add up rather than race. */
+  let offsetQueue: Promise<void> = Promise.resolve();
+  function changeOffset(change: OffsetChange): void {
+    if (!tab || !deps.setOffset) return;
+    const tabId = tab.id;
+    const send = deps.setOffset;
+    offsetQueue = offsetQueue.then(async () => {
+      const reply = await send(tabId, change).catch((): EpisodeOffsetReply => ({ result: 'unavailable' }));
+      if (reply.result === 'ok' && tabEpisode) {
+        const { offsetMs: _old, ...rest } = tabEpisode;
+        tabEpisode = reply.offsetMs ? { ...rest, offsetMs: reply.offsetMs } : rest;
+        offsetStatus.textContent = '';
+      } else offsetStatus.textContent = t('offsetFailed');
+      renderOffset();
+    });
+  }
+  for (const btn of [...offsetEarlierBtns, ...offsetLaterBtns]) {
+    btn.addEventListener('click', () => changeOffset({ deltaMs: Number(btn.dataset.delta) }));
+  }
+  offsetResetBtn.addEventListener('click', () => changeOffset({ reset: true }));
+
+  // ---------- Glossary behaviour ----------
+
+  /** The tab's site, whose glossary can be edited beside the shared one. */
+  const glossaryOrigin = glossarySite(tab?.url);
+  if (glossaryOrigin) glossaryScopeSel.add(option(t('glossaryScopeSite', new URL(glossaryOrigin).host), 'site'));
+  glossaryScopeSel.add(option(t('glossaryScopeShared'), 'shared'));
+  /** Text form of the glossary stored for the chosen scope, to tell whether the box was changed. */
+  let glossarySaved = '';
+  /** The store's scope argument: the site's origin, or null for the shared glossary. */
+  const glossaryScope = () => (glossaryScopeSel.value === 'site' && glossaryOrigin ? glossaryOrigin : null);
+
+  function renderGlossary(): void {
+    const v = glossaryEditorView(glossaryText.value, glossarySaved);
+    glossaryStatus.textContent = t(v.status.key, ...v.status.subs);
+    glossaryIssues.replaceChildren(...v.issues.map((m) => el('li', {}, t(m.key, ...m.subs))));
+    glossarySaveBtn.disabled = !v.canSave;
+  }
+
+  /** Unsaved text per scope (`site`, `shared`), kept while the other scope is shown so switching loses nothing. */
+  const glossaryDrafts = new Map<string, string>();
+  /** The scope whose glossary the box shows now. */
+  let glossaryShown = glossaryScopeSel.value;
+
+  /** Shows the chosen scope: its unsaved text if it was left with some, else what is stored. */
+  async function loadGlossary(): Promise<void> {
+    const scope = glossaryScopeSel.value;
+    const entries = await store.getGlossary(glossaryScope()).catch(() => []);
+    glossarySaved = serializeGlossary(entries);
+    glossaryText.value = glossaryDrafts.get(scope) ?? glossarySaved;
+    glossaryDrafts.delete(scope);
+    glossaryShown = scope;
+    renderGlossary();
+  }
+
+  glossaryText.addEventListener('input', renderGlossary);
+  glossaryScopeSel.addEventListener('change', () => {
+    if (glossaryText.value !== glossarySaved) glossaryDrafts.set(glossaryShown, glossaryText.value);
+    else glossaryDrafts.delete(glossaryShown);
+    void loadGlossary();
+  });
+
+  glossarySaveBtn.addEventListener('click', async () => {
+    const v = glossaryEditorView(glossaryText.value, glossarySaved);
+    if (!v.canSave) return;
+    let stored: GlossaryEntry[];
+    try {
+      stored = await store.putGlossary(glossaryScope(), v.entries);
+    } catch (e) {
+      glossaryStatus.textContent =
+        e instanceof GlossaryLimitError
+          ? t('glossaryTooManySites', String(MAX_GLOSSARY_SITES))
+          : t('glossarySaveFailed');
+      return;
+    }
+    glossarySaved = serializeGlossary(stored);
+    glossaryText.value = glossarySaved;
+    renderGlossary();
+    glossaryStatus.textContent = stored.length ? t('glossarySaved', String(stored.length)) : t('glossaryCleared');
+  });
+
+  // No API call and no write: the saved translation is only compared with the saved glossary.
+  glossaryCheckBtn.addEventListener('click', async () => {
+    const [episode, entries] = await Promise.all([
+      tabKey ? store.getEpisode(tabKey).catch(() => undefined) : undefined,
+      (glossaryOrigin ? store.getGlossaryFor(glossaryOrigin) : store.getGlossary(null)).catch(() => []),
+    ]);
+    const m = glossaryCheckView(episode, entries);
+    glossaryCheckResult.textContent = t(m.key, ...m.subs);
+  });
+
   // ---------- Settings behaviour ----------
 
   let current: Settings = await store.getSettings();
@@ -466,11 +948,61 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
     return PRESETS.filter((p) => p.provider === llm && p.model);
   }
 
-  async function renderKeyState(): Promise<void> {
-    // Only whether a key exists reaches the page, never the key.
-    const has = (await store.getKey(current.provider)) !== undefined;
-    keyInput.placeholder = t(has ? 'keyPlaceholderSaved' : 'keyPlaceholderEmpty');
-    keyClearBtn.hidden = !has;
+  /** Host of an origin, for messages. */
+  const hostOf = (origin: string | undefined) => (origin && originOf(origin) ? new URL(origin).host : '?');
+
+  const SHORTCUT_NAMES: Record<CommandName, MessageKey> = {
+    [COMMANDS.toggleOverlay]: 'shortcutNameToggleOverlay',
+    [COMMANDS.toggleDub]: 'shortcutNameToggleDub',
+    [COMMANDS.pickRegion]: 'shortcutNamePickRegion',
+    [COMMANDS.captionStyle]: 'shortcutNameCaptionStyle',
+    [COMMANDS.openPopup]: 'shortcutNameOpenPopup',
+  };
+  /**
+   * The shortcut list: each command and its key, or `shortcutUnset`. A command other than the popup one (which has no
+   * suggested key) without a key was cleared, or its key was taken by another extension at install: say where to fix
+   * it.
+   */
+  async function renderShortcuts(): Promise<void> {
+    if (!deps.shortcuts) return;
+    const all = await deps.shortcuts().catch(() => undefined);
+    const rows = all ? shortcutRows(all) : [];
+    shortcutsBox.hidden = !rows.length;
+    shortcutsList.replaceChildren(
+      ...rows.map((row) =>
+        el(
+          'li',
+          { 'data-command': row.name },
+          el('span', {}, t(SHORTCUT_NAMES[row.name])),
+          el('span', { class: row.keys ? 'keys' : 'keys unset' }, row.keys ?? t('shortcutUnset')),
+        ),
+      ),
+    );
+    shortcutsUnset.hidden = !rows.some((row) => !row.keys && row.name !== COMMANDS.openPopup);
+  }
+
+  /**
+   * Shows whether a key is saved for the server the settings point at. Only that state and origins reach the page,
+   * never the key. A key saved for another server is not used (rule 1): say so, so the user fixes the base URL or
+   * enters the key again. Returns the state.
+   */
+  async function renderKeyState(): Promise<KeyState> {
+    const state = await store.keyState(current.provider);
+    const wasOther = keyOtherServer;
+    keyOtherServer = state.status === 'other-server';
+    const hadKey = fixes.hasKey;
+    fixes.hasKey = state.status === 'ok';
+    keyInput.placeholder = t(
+      state.status === 'ok'
+        ? 'keyPlaceholderSaved'
+        : state.status === 'other-server'
+          ? 'keyPlaceholderOtherServer'
+          : 'keyPlaceholderEmpty',
+    );
+    keyClearBtn.hidden = state.status === 'none';
+    if (keyOtherServer) keyStatus.textContent = t('keyOtherServerHosts', hostOf(state.savedFor), hostOf(state.target));
+    if (keyOtherServer !== wasOther || fixes.hasKey !== hadKey) render(lastState);
+    return state;
   }
 
   function renderModel(): void {
@@ -494,12 +1026,9 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
   }
 
   providerSel.addEventListener('change', async () => {
-    const provider = providerSel.value as Provider;
-    const first = presetsFor(provider)[0];
-    // A base URL belongs to the OpenAI-compatible provider only: keep it from redirecting another provider's calls.
-    const patch: Partial<Settings> = { provider, baseUrl: undefined };
-    if (provider !== 'openai-compatible' && first) patch.model = first.model;
-    current = await store.putSettings(patch);
+    // The store remembers the model and base URL of the provider left and brings back those of the one chosen, so a
+    // round trip through another provider keeps the server a key was saved for.
+    current = await store.switchProvider(providerSel.value as Provider);
     keyStatus.textContent = '';
     renderModel();
     await renderKeyState();
@@ -519,19 +1048,19 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
     const raw = baseUrlInput.value.trim();
     if (!raw) {
       current = await store.putSettings({ baseUrl: undefined });
+      keyStatus.textContent = '';
+      await renderKeyState();
       return;
     }
-    let url: URL;
-    try {
-      url = new URL(raw);
-    } catch {
-      return void (baseUrlStatus.textContent = t('baseUrlInvalid'));
-    }
-    if (url.protocol !== 'https:') return void (baseUrlStatus.textContent = t('baseUrlInvalid'));
+    const origin = secureOriginOf(raw);
+    if (!origin) return void (baseUrlStatus.textContent = t('baseUrlInvalid'));
+    const url = new URL(origin);
     // Ask first, inside the click: the request needs the user gesture. Already granted hosts answer at once.
-    const granted = await deps.requestOrigin(`${url.origin}/*`).catch(() => false);
+    const granted = await deps.requestOrigin(`${origin}/*`).catch(() => false);
     current = await store.putSettings({ baseUrl: raw.replace(/\/+$/, '') });
     baseUrlStatus.textContent = granted ? t('baseUrlSaved') : t('baseUrlDenied', url.host);
+    keyStatus.textContent = '';
+    await renderKeyState();
   }
 
   baseUrlBtn.addEventListener('click', () => void saveBaseUrl());
@@ -545,17 +1074,22 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
     keyInput.value = '';
     if (!typed.trim()) return false;
     try {
-      await store.putKey(current.provider, typed);
+      // Bound to the server the settings point at now (lib/store.ts).
+      await store.putKey(current.provider, typed, resolveBaseUrl(current));
     } catch {
       keyStatus.textContent = t('keySaveFailed');
       return false;
     }
-    keyStatus.textContent = t('keySaved');
+    // A `bad-key` error was about the key before this one.
+    fixes.keyChanged = true;
     await renderKeyState();
+    render(lastState);
+    keyStatus.textContent = t('keySaved');
     return true;
   }
 
   welcomeBtn.addEventListener('click', () => deps.openWelcome?.());
+  shortcutsOpenBtn.addEventListener('click', () => deps.openShortcuts?.());
   keySaveBtn.addEventListener('click', () => void saveTypedKey());
   keyInput.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') void saveTypedKey();
@@ -573,7 +1107,13 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
     keyStatus.textContent = t('keyTesting');
     keyTestBtn.disabled = true;
     try {
-      const outcome = await deps.testKey(current, await store.getKey(current.provider));
+      // The key only goes to the server it was saved for: a key saved for another one is not sent at all.
+      const target = resolveBaseUrl(current);
+      const state = await store.keyState(current.provider, target);
+      const outcome: KeyTestOutcome =
+        state.status === 'other-server'
+          ? 'other-server'
+          : await deps.testKey(current, await store.getKey(current.provider, target));
       keyStatus.textContent = t(keyTestMessageKey(outcome));
     } finally {
       keyTestBtn.disabled = false;
@@ -592,6 +1132,34 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
   });
 
   castInput.addEventListener('change', () => void store.putCastEnabled(castInput.checked));
+  const renderOcrBackend = async () => {
+    const [choice, failure] = await Promise.all([store.getOcrBackend(), store.getGpuFailure()]);
+    ocrBackendSel.value = choice;
+    ocrGpuBox.hidden = choice !== 'auto' || !failure;
+    if (failure)
+      ocrGpuStatus.textContent = t(
+        'settingsOcrGpuSkipped',
+        t(failure.during === 'start' ? 'settingsOcrGpuFailedStart' : 'settingsOcrGpuFailedScan'),
+        failure.version || '?',
+      );
+  };
+  ocrBackendSel.addEventListener('change', async () => {
+    await store.putOcrBackend(ocrBackendSel.value === 'wasm' ? 'wasm' : 'auto');
+    await renderOcrBackend();
+  });
+  // Picking automatic again: forget the failure, so the next scan tries WebGPU.
+  ocrGpuRetryBtn.addEventListener('click', async () => {
+    await store.putOcrBackend('auto');
+    await renderOcrBackend();
+  });
+
+  /** Whether a subtitle region is saved for the tab's site: a `no-region` error is not shown once one is. */
+  async function renderRegionState(): Promise<void> {
+    if (!tab?.url) return;
+    const region = await store.getRegion(tab.url).catch(() => undefined);
+    fixes.hasRegion = !!region;
+    render(lastState);
+  }
 
   // ---------- Caption style behaviour (C-11) ----------
 
@@ -623,6 +1191,15 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
     dubStatus.textContent = text.trim();
   }
 
+  /**
+   * Stores a dubbing change through the service worker and resolves with the options as stored. When the worker does
+   * not answer, with the options as they are (the field then shows what is really stored).
+   */
+  async function writeDub(change: DubWrite): Promise<DubOptions> {
+    const reply = await deps.writeDub({ to: 'bg', ...change }).catch(() => undefined);
+    return reply?.ok ? reply.dub : store.getDubOptions();
+  }
+
   function sendDub(patch: Partial<DubOptions>): void {
     if (!tab) return void (dubStatus.textContent = t('dubUnavailable'));
     // Nothing awaited first: the service worker injects the overlay with the activeTab grant.
@@ -635,7 +1212,7 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
   duckInput.addEventListener('change', async () => {
     const raw = Number(duckInput.value);
     const duck = Number.isFinite(raw) ? Math.min(1, Math.max(0, raw)) : undefined;
-    const kept = duck === undefined ? await store.getDubOptions() : await store.putDubOptions({ duck });
+    const kept = duck === undefined ? await store.getDubOptions() : await writeDub({ type: 'dub-options', duck });
     duckInput.value = String(kept.duck);
     // Applies at once where dubbing runs; stored only when it is off.
     if (kept.on && tab) sendDub({ duck: kept.duck });
@@ -661,9 +1238,17 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
     const fallback = defaultVoice(voices);
     const choice = dubOpts.voice;
     const pick = resolveVoice(voices, choice);
+    // Each voice says whether it runs on this device or sends the line read to its vendor (PRIVACY.md).
+    const withKind = (label: string, v: DubVoice) => {
+      const kind = voiceKind(v);
+      return kind ? `${label} · ${t(kind === 'local' ? 'settingsDubVoiceLocal' : 'settingsDubVoiceOnline')}` : label;
+    };
     dubVoiceSel.replaceChildren(
-      option(fallback ? t('settingsDubVoiceDefault', fallback.name) : t('settingsDubVoiceDefaultNone'), ''),
-      ...vi.map((v) => option(`${v.name} (${v.lang})`, v.name)),
+      option(
+        fallback ? t('settingsDubVoiceDefault', withKind(fallback.name, fallback)) : t('settingsDubVoiceDefaultNone'),
+        '',
+      ),
+      ...vi.map((v) => option(withKind(`${v.name} (${v.lang})`, v), v.name)),
     );
     // A choice this browser does not have stays listed and selected: choosing again is the user's call.
     if (choice && pick.missing) dubVoiceSel.add(option(t('settingsDubVoiceMissingOption', choice), choice));
@@ -678,7 +1263,7 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
 
   dubVoiceSel.addEventListener('change', async () => {
     // A new choice: the overlay may tell again if this one goes missing.
-    dubOpts = await store.putDubOptions({ voice: dubVoiceSel.value || undefined, voiceMissingTold: undefined });
+    dubOpts = await writeDub({ type: 'dub-options', voice: dubVoiceSel.value || null });
     renderVoices();
     // Stored above; an empty patch has the worker send the stored options to the tab where dubbing runs.
     if (dubOpts.on && tab) sendDub({});
@@ -698,7 +1283,7 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
     dubOpts =
       raw === '' || !Number.isFinite(Number(raw))
         ? await store.getDubOptions()
-        : await store.putDubRate(clampBaseRate(Number(raw)), name);
+        : await writeDub({ type: 'dub-rate', rate: clampBaseRate(Number(raw)), ...(name ? { voice: name } : {}) });
     renderDubRate();
     // Applies from the next line where dubbing runs; stored only when it is off. A per-voice speed is already stored,
     // so the worker just sends the stored options (an empty patch).
@@ -716,20 +1301,61 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
         const date = new Date(ep.scannedAt).toLocaleDateString();
         const count = String(ep.cues.length);
         const meta = ep.translation?.complete ? t('episodeMeta', date, count) : t('episodeMetaPartial', date, count);
-        const del = el('button', { class: 'delete', 'data-key': ep.key }, t('episodeDelete'));
-        del.addEventListener('click', async () => {
-          await store.deleteEpisode(ep.key);
-          await renderEpisodes();
-          if (ep.key === tabKey) {
-            await refreshSaved();
-            render(lastState);
+        const { name, address } = episodeName(ep);
+        const del = el(
+          'button',
+          { class: 'delete', 'data-key': ep.key, 'aria-label': t('episodeDeleteLabel', name) },
+          t('episodeDelete'),
+        );
+        // Asked inline first, like the draft discard: a delete cannot be undone.
+        const yes = el('button', { class: 'delete-confirm', 'data-key': ep.key }, t('episodeDeleteConfirm'));
+        const no = el('button', { class: 'delete-cancel' }, t('episodeDeleteCancel'));
+        const ask = el(
+          'div',
+          { class: 'delete-ask error', role: 'alert', hidden: '' },
+          el('p', {}, t('episodeDeleteAsk')),
+          el('div', { class: 'row' }, yes, no),
+        );
+        del.addEventListener('click', () => {
+          episodesStatus.textContent = '';
+          ask.hidden = false;
+          del.hidden = true;
+        });
+        no.addEventListener('click', () => {
+          ask.hidden = true;
+          del.hidden = false;
+          del.focus();
+        });
+        yes.addEventListener('click', async () => {
+          ask.hidden = true;
+          del.hidden = false;
+          episodesStatus.textContent = '';
+          // The service worker deletes, in the queue its batch saves go through, so the next batch cannot write the
+          // episode back. It refuses while a run scans or translates this episode: the user stops the run first.
+          const reply = await deps
+            .writeEpisode({ to: 'bg', type: 'episode-delete', key: ep.key })
+            .catch(() => undefined);
+          if (!reply?.ok) {
+            episodesStatus.textContent = t(reply?.reason === 'busy' ? 'episodeDeleteBusy' : 'episodeDeleteFailed');
+            return;
           }
+          await renderEpisodes();
+          // Always: an episode saved under its legacy key (lib/store.ts `legacyEpisodeKey`) is the tab's too.
+          await refreshSaved();
+          render(lastState);
         });
         return el(
           'li',
           {},
-          el('div', { class: 'ep' }, el('span', { class: 'ep-key', title: ep.url }, ep.key), el('small', {}, meta)),
+          el(
+            'div',
+            { class: 'ep' },
+            el('span', { class: 'ep-key', title: ep.url }, name),
+            ...(address ? [el('small', { class: 'ep-address' }, address)] : []),
+            el('small', {}, meta),
+          ),
           del,
+          ask,
         );
       }),
     );
@@ -744,13 +1370,18 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
     } else {
       autoshowList.replaceChildren(
         ...autoshowOrigins.map((origin) => {
-          const del = el('button', { class: 'delete', 'data-origin': origin }, t('autoshowRemove'));
+          const host = new URL(origin).host;
+          const del = el(
+            'button',
+            { class: 'delete', 'data-origin': origin, 'aria-label': t('autoshowRemoveLabel', host) },
+            t('autoshowRemove'),
+          );
           del.addEventListener('click', async () => {
             await deps.autoshow.revoke(origin).catch(() => {});
             if (origin === tabOrigin) autoshowStatus.textContent = '';
             await renderAutoshow();
           });
-          return el('li', {}, el('span', { class: 'ep-key', title: origin }, new URL(origin).host), del);
+          return el('li', {}, el('span', { class: 'ep-key', title: origin }, host), del);
         }),
       );
     }
@@ -855,10 +1486,14 @@ export async function mountPopup(root: HTMLElement, deps: PopupDeps): Promise<vo
     deps.shortcut('toggle-dub').catch(() => undefined),
     deps.captionStyle ? deps.shortcut('caption-style').catch(() => undefined) : undefined,
     renderKeyState(),
+    renderRegionState(),
+    renderShortcuts(),
     renderEpisodes(),
     renderAutoshow(),
     store.getBatchSize().then((n) => void (batchInput.value = n === undefined ? '' : String(n))),
     store.getCastEnabled().then((on) => void (castInput.checked = on)),
+    loadGlossary(),
+    renderOcrBackend(),
     store.getDubOptions().then((d) => {
       dubOpts = d;
       dubInput.checked = d.on;

@@ -44,7 +44,7 @@ M1 và M2 chỉ chạy trên Mac của tác giả. Lần thử duy nhất trên 
  
 ## C-02. Dòng chẩn đoán về luồng chụp và máy
 
-**Trạng thái (19/12/2026):** đã gộp vào `dev_m3`. Chờ tác giả kiểm trên Mac. Trường WebGPU/WASM ghi theo thứ OCR xin dùng (kèm danh sách `providers`), chưa chắc là thứ thật sự chạy.
+**Trạng thái (20/12/2026):** đã gộp vào `dev_m3`. Chờ tác giả kiểm trên Mac. Nhánh `fix/ocr-startup`: trường WebGPU/WASM nay ghi thứ thật sự chạy. Trước đó mọi máy đều chạy WASM mà dòng chẩn đoán không cho thấy: với tùy chọn mặc định, thư viện OCR xin `cpu` (tức WASM) chứ không tự dò WebGPU, và tệp mô hình `.ort` của thư viện không tạo được phiên WebGPU. Nay tool xin `webgpu,wasm` khi trình duyệt có GPU, dùng bản `.onnx` của cùng mô hình, đọc thử một dòng ngay sau khi khởi động, và khi không dùng được WebGPU thì ghi WASM kèm lý do (`no WebGPU adapter`, `WebGPU device not created`, `WebGPU session failed: ...`, `WebGPU failed its first run: ...`). Dòng chẩn đoán có thêm "OCR start: ...": mô hình lấy từ bản lưu trên máy hay tải về (bao nhiêu MB), mất bao lâu, và thời gian khởi động bộ đọc. Đã kiểm trong Chrome không giao diện trên Mac: có GPU thì chạy WebGPU, tắt GPU thì chạy WASM; chưa kiểm trên Windows. Nhánh `fix/ocr-backend-safety` (20/12/2026): (1) WebGPU lỗi hoặc mất thiết bị giữa lượt quét thì bộ đọc dựng lại trên WASM một lần, đọc lại đúng khung vừa lỗi rồi quét tiếp bằng WASM; dòng chẩn đoán ghi lúc đổi (giây video, giây thứ mấy của lượt quét), lý do, thời gian dựng lại và số lần OCR lỗi ("OCR failures N"). WASM cũng lỗi (hoặc lỗi 3 khung liền) thì lượt quét dừng với mã lỗi `ocr-init`, trả video và đóng luồng chụp như mọi lỗi khác. (2) Cài đặt nâng cao "Đọc chữ bằng": Tự động (WebGPU khi chạy được, mặc định) hoặc Chỉ CPU (WASM), có hiệu lực từ lượt quét sau, ghi trong dòng chẩn đoán ("OCR backend: ..."). Máy nào WebGPU đã lỗi (lúc khởi động hoặc giữa lượt quét) thì nhớ lại trong `chrome.storage.local` (`ocr.gpuFailure`, kèm lý do và phiên bản) và các lượt sau dùng WASM cho tới khi lên phiên bản mới hoặc người dùng bấm "Thử lại WebGPU". (3) Phép thử lúc khởi động nay đọc một ảnh sinh ra trên canvas có một dòng chữ Hán thông dụng và một dòng chữ Latin kèm số (máy không có phông chữ Hán thì bỏ dòng Hán, không coi là lỗi), và WebGPU phải đọc giống WASM đọc cùng ảnh đó. Phiên WASM để so tốn 74 đến 112 ms trên Mac của tác giả (Chrome không giao diện), có ghi trong dòng chẩn đoán ("WASM reference"). (4) "Quét lại": video được gắn dấu quét trước khi mở luồng chụp, nên khung đầu không còn chụp lớp phủ bản dịch; dấu được gỡ trên mọi đường thoát. Tất cả có unit test và e2e trên trang giả lập; chưa chạy được lượt quét thật bằng WebGPU (sandbox không chụp tab được), nên đường đổi giữa lượt quét mới chỉ được kiểm bằng unit test. **Chờ người kiểm:** quét lại một tập Douyin đã biết bằng WebGPU rồi so với lượt WASM trước khi tin WebGPU.
  
 **Người làm:** Agent.
  
@@ -83,6 +83,8 @@ Thử thêm ở tỉ lệ màn hình 100% trên cùng máy, để biết lỗi v
 ---
  
 ## C-03. Vùng cắt đúng khi luồng chụp có viền
+
+**Trạng thái (19/12/2026):** đã có mã và test trên nhánh `m3/c-03-04`, **chờ người kiểm** trên Windows ở 100% và 150%. Vùng phụ đề nay tính theo phần trăm khung nhìn; offscreen tính hình chữ nhật nội dung tab trong luồng (co cho vừa, canh giữa, viền dưới 2 điểm ảnh coi như không có) rồi mới cắt (`cropInStream` trong `lib/capture-region.ts`). Khi mở luồng, giới hạn kích thước xin theo đúng tỉ lệ khung nhìn trong 1080p (`streamLimit`); chưa biết Chrome có tôn trọng không. Cùng tỉ lệ thì vùng cắt y hệt trước. Dòng chẩn đoán có thêm "tab content ... stream px"; nhãn vùng cắt đổi thành "Crop (% of tab viewport)". Chưa có số liệu thật của Mac trong tài liệu, nên test cho trường hợp Mac dùng số giả cùng tỉ lệ. Video trong iframe vẫn lệch như trước (đã ghi trên dòng chẩn đoán).
  
 **Người làm:** Agent, có phần chờ người kiểm.
  
@@ -102,6 +104,8 @@ Thử thêm ở tỉ lệ màn hình 100% trên cùng máy, để biết lỗi v
 ---
  
 ## C-04. Máy chậm: tiến độ thật và không để OCR dồn
+
+**Trạng thái (19/12/2026):** đã có mã và test trên nhánh `m3/c-03-04`, **chờ người kiểm** trên Windows (kể cả lượt tắt WebGPU). Logic nằm trong `lib/scan-pace.ts`: cứ 0,5 giây, `lib/scan-driver.ts` hỏi offscreen độ dài hàng đợi, thời gian OCR gần đây và số khung mỗi giây video, rồi đặt trần tốc độ cho trang (`pageScanCap`); trang áp trần như khi vùng đệm mỏng (bước 0,5x, thấp nhất 1x). Hàng đợi dự tính trước 1 giây: từ 1,5 giây việc thì giữ ở tốc độ OCR theo kịp, quá 3 giây thì hạ còn một nửa, dưới 0,75 giây thì tăng lại. Thanh tiến độ tính theo thời gian: đã chạy chia cho đã chạy cộng phần tua còn lại và hàng đợi OCR; tua xong thì ghi "Đã tua xong, đang đọc nốt N khung". OCR chạy bằng WASM thì popup báo máy quét chậm trong lượt quét đầu tiên như vậy trên máy (cờ `slowMachineNoticed`). Ghi chú 20/12/2026: trước nhánh `fix/ocr-startup` OCR luôn chạy WASM (xem C-02), nên máy nào cũng nhận thông báo này; nay thông báo theo backend thật sự chạy. Dòng chẩn đoán có thêm "OCR pace: ..." và số nhịp trang bị hạ vì hàng đợi. Test mô phỏng: OCR chậm gấp 5 lần thì hàng đợi không vượt 3 giây quá 1 giây và lượt quét xong. Giới hạn: OCR chậm đến mức 1x vẫn nhanh hơn sức đọc (chậm gấp 10 lần trong mô phỏng) thì hàng đợi vẫn dài ra, chỉ ngắn hơn nhiều so với không hạ tốc.
  
 **Người làm:** Agent, có phần chờ người kiểm.
  
@@ -197,6 +201,8 @@ Bước khó nhất với người không rành kỹ thuật là lấy API key.
 ---
  
 ## C-09. Đóng gói và phát hành
+
+**Trạng thái (19/12/2026):** xong phần agent, chờ tác giả. Đã làm: `copy-ort.mjs` chỉ chép cặp `ort-wasm-simd-threaded.jsep.mjs` và `.jsep.wasm` (đo bằng Chrome không giao diện: chạy OCR thật ở cả đường WebGPU và WASM, ghi các tệp `ort/` được xin, và OCR vẫn đọc đúng khi xoá sáu biến thể kia), build không còn bản sao WASM thứ hai trong `assets/`. Gói giải nén 121,50 MB còn 30,31 MB; zip 29,52 MB còn 7,16 MB. `npm run zip`; workflow Release dựng zip khi đẩy tag `v*`, chạy test trên chính zip đã giải nén rồi gắn vào bản phát hành. `spike-tests/smoke.mjs` thành `tests/e2e/extension.spec.ts` (`npm run test:ext`, chạy trong CI). README: trạng thái, mục "Cài cho người không rành", lý do từng quyền. Không đổi quyền nào: các quyền gọi nhà cung cấp dịch là của bước dịch trong service worker, không chỉ của trang thử, nên bỏ trang thử cũng không bớt được quyền. Thêm `PRIVACY.md`, `LICENSE` (giữ mọi quyền) và `THIRD-PARTY-LICENSES.md` (đóng kèm trong gói). Chờ tác giả: chọn số phiên bản (vẫn là 0.4.0) và đẩy tag đầu tiên; cài thật từ zip trên một máy khác, cả Chrome và Edge (H-04); xem lại câu "thứ duy nhất rời khỏi máy" trên trang chào, vì giọng lồng tiếng trực tuyến và lượt tải mô hình cũng đi qua mạng (`PRIVACY.md` đã ghi đủ). Ghi chú 20/12/2026 (nhánh `fix/ocr-startup`): đường "WebGPU" trong lần đo trên thật ra đã lặng lẽ chạy WASM, vì mô hình `.ort` không tạo được phiên WebGPU. Đo lại với mô hình `.onnx` (`tests/e2e/extension.spec.ts`): cả đường WebGPU và WASM đều chạy và đọc đúng dòng thử với đúng hai tệp `ort/` này.
  
 **Người làm:** Agent.
  
@@ -272,4 +278,105 @@ Hiện bản dịch luôn nằm cạnh vùng phụ đề, chữ trắng trên n�
 | Điều họ không hiểu trên màn hình | Chữ nào, nút nào |
  
 **Xong khi:** người đó xem được một tập mà không phải hỏi tác giả câu nào. Mỗi chỗ kẹt thành một việc sửa, làm xong thì thử lại với một người khác.
+  
+---
  
+## Đợt cải thiện 20/12/2026 (nhánh `dev_m3_improve`)
+
+Tổng hợp từ `git log --first-parent --oneline dev_m3..dev_m3_improve`, các commit trong từng lần gộp và dòng "Trạng thái" của từng việc ở trên. Cột "Máy đã kiểm" chỉ ghi test đơn vị (unit), test Playwright trên trang giả lập (e2e) và test trên bản dựng của extension trong Chrome không giao diện (`npm run test:ext`). Không mục nào trong đợt này đã được kiểm trên trang thật.
+
+### Đã gộp
+
+| Gộp | Người dùng thấy gì | Máy đã kiểm |
+| --- | --- | --- |
+| `f9f574e` Xuất, nhập tệp phụ đề | Xuất SRT hoặc WebVTT (bản dịch, chữ gốc hoặc cả hai) từ popup, không thêm quyền. Nhập tệp .srt hoặc .vtt làm bản dịch của video đang mở | Unit (`subtitle-file`, `popup-subtitles`), e2e xuất tệp trong popup đã dựng |
+| `05c9b0b` C-03 vùng cắt khi luồng có viền, C-04 nhịp quét theo OCR | Vùng cắt tính theo hình chữ nhật nội dung tab trong luồng chụp. Tốc độ tua hạ khi OCR dồn việc, thanh tiến độ theo thời gian thật, có dòng "Đã tua xong, đang đọc nốt N khung" | Unit (`capture-region`, `scan-pace`, `job`, `scan-diag`), e2e quét trên trang giả lập; mô phỏng OCR chậm gấp 5 lần |
+| `d7ff70a` Lời gọi dịch bị treo | Lời gọi mô hình không trả gì sau 60 giây (hoặc 30 giây giữa hai mẩu) thì bỏ; mất mạng thì bỏ sớm hơn; lỗi 429 đầu tiên thử lại một lần. Popup nói vì sao đang chờ | Unit (`llm`, `translate`, `popup-view`) với máy chủ giả |
+| `a5ce859` C-09 đóng gói và phát hành | Gói nhỏ hơn (zip 7,16 MB), `npm run zip`, workflow Release theo tag `v*`, README có mục cài cho người không rành, thêm `PRIVACY.md`, `LICENSE` giữ mọi quyền, `THIRD-PARTY-LICENSES.md` | `npm run test:ext` trên bản dựng. Workflow Release chưa chạy lần nào |
+| `3f48513` Giữ bản dịch cũ khi Dịch lại | Bản dịch cũ vẫn dùng cho tới khi "Dịch lại" dịch xong; bấm bắt đầu ngay sau khi dừng thì chờ lượt cũ dọn xong | Unit (`job`) |
+| `079c04c`, `b6eb245`, `7f5b585` Lượt quét bị kẹt | Trang im lặng 30 giây (đóng tab, tải lại, đi trang khác, mất mạng) hoặc đồng hồ video không tiến 60 giây thì lượt quét dừng với mã `scan-stalled`, video được trả về như cũ trên mọi đường lỗi. Lượt mới lấy khoá theo địa chỉ tab lúc bấm | Unit (`scan-driver` với đồng hồ giả, `popup-view`) |
+| `d50e916` Key gắn với máy chủ | Key API chỉ được gửi tới máy chủ mà nó được nhập cho; key cũ được gắn lần đầu đọc tới. Lượt kết thúc thiếu câu thì popup nói còn bao nhiêu câu chưa dịch | Unit (`store`, `job`, `popup`, `popup-view`) |
+| `ed7cd74` Ẩn lớp phủ khi quét | Đang quét thì lớp phủ không vẽ và lồng tiếng im. Alt+Shift+T không bị bắt khi đang gõ trong ô nhập. Câu trùng thời gian sửa đúng câu | Unit (`overlay-scan`, `overlay-edit`, `dub-driver`), e2e (`overlay-scan`, `overlay`) |
+| `a882650` Khoá tập giữ query | Trang kiểu `/play?vid=1` và `/play?vid=2` không còn chung một tập; tham số nhiễu (`NOISE_PARAMS`) bị bỏ. Mọi lần ghi tập trong service worker đi qua một hàng đợi | Unit (`store`, `episode-race`) |
+| `3071030` Trang nhập phụ đề, bản dịch lại còn dở | Nhập phụ đề trên trang riêng (hộp chọn tệp không làm mất việc nhập). Popup nói rõ bản Dịch lại còn dở, có "Hiện bản dịch cũ" và "Bỏ bản dịch dở". Hỏi trước khi Quét lại tập nhập từ tệp. Tập dịch xong mà rỗng thì không mời hiện | Unit (`import-page`, `popup`, `popup-view`, `popup-subtitles`), e2e nhập tệp qua trang nhập trên bản dựng |
+| `1c6be32` Khởi động OCR | OCR khởi động trước khi chụp, có trạng thái và lỗi riêng trong popup. Mô hình tải một lần, ghim phiên bản, giữ trong Cache Storage. WebGPU chạy thật khi trình duyệt có GPU; dòng chẩn đoán ghi backend thật sự chạy | Unit (`ocr-model`, `ocr-backend`, `scan-driver`, `job`), `npm run test:ext` ở cả đường WebGPU và WASM trong Chrome không giao diện trên Mac, với ảnh chữ sinh ra |
+| `128233c` Kiểm key trước khi quét | Thiếu key, hoặc key của máy chủ khác, thì báo trước khi quét, video không bị đụng tới. Một bản cài đặt cho cả lượt. Bản dịch đã lưu hiện được trên trang chưa chọn vùng (vùng mặc định ở dải dưới khung hình) | Unit (`job`, `timing`) |
+| `53de99d` Câu chồng nhau, lớp phủ rời video bị ẩn | Câu chồng thời gian (tệp nhập) hiện xếp chồng, sửa được từng dòng, lồng tiếng đọc lần lượt. Lời sửa mang vị trí câu trong tập. Trang ẩn video cũ và hiện video mới thì lớp phủ chuyển sang video mới | Unit (`cue-edit`, `cue-lookup`, `dub`, `overlay-edit`, `overlay-follow`, `scan-mark`), e2e (`overlay`, `dub`) |
+| `3c19642` Bảng thuật ngữ | Mục "Bảng thuật ngữ" trong popup, theo trang hoặc dùng chung, gửi kèm mỗi lời gọi dịch các mục có trong câu; nút kiểm các câu đã dịch, không gọi API | Unit (`glossary`, `glossary-store`, `popup-glossary`, `translate`, `job`) với máy chủ giả cho cả ba kiểu API |
+| `ae202c1` WASM dự phòng cho WebGPU | WebGPU lỗi giữa lượt quét thì đọc tiếp bằng WASM và nhớ máy này cho các lượt sau. Cài đặt "Đọc chữ bằng": Tự động hoặc Chỉ CPU (WASM), nút "Thử lại WebGPU". Video được gắn dấu quét trước khi mở luồng chụp | Unit (`ocr-backend`, `scan-driver`, `scan-diag`, `store`, `popup`), e2e (`page-scan`), `npm run test:ext`. Đường đổi sang WASM giữa lượt quét chỉ có unit test: sandbox không chụp được tab |
+| `0bf5091` Bắt đầu quét an toàn sau khi OCR khởi động chậm | Mã luồng chụp xin sau khi OCR sẵn sàng; nếu Chrome từ chối vì xin quá muộn (hơn 3 giây sau khi bấm) thì lỗi mới `start-again` bảo bấm lại một lần, bộ đọc vẫn chạy nên lần hai nhanh. Sau lúc chờ OCR, trang được dò lại và vùng cắt tính theo khung mới; trang đã sang tập khác thì dừng trước khi đụng tới video. Popup thôi đứng ở "Đang tải mô hình 100%" khi bộ đọc đang khởi động | Unit (`scan-driver`, `scan-generation`, `job`, `popup-view`). Chrome có từ chối lời xin muộn hay không thì chưa ai biết: dòng chẩn đoán ghi lúc xin và có bị từ chối không |
+
+### Chờ người kiểm
+
+Theo thứ tự quan trọng. Mỗi mục kèm cách kiểm; chép dòng chẩn đoán của lượt quét hoặc lượt dịch vào ghi chú khi kiểm.
+
+1. **WebGPU chưa từng chạy trước đợt này.** Mọi số đo của M1 và M2 (tốc độ quét, thời gian OCR, số câu) là số đo trên WASM. Quét lại một tập Douyin đã biết bằng WebGPU (dòng chẩn đoán phải ghi WebGPU), so số câu, câu thiếu và câu sai với lượt WASM của M2. Làm trên Mac và trên Windows. Lệch nhiều thì để "Đọc chữ bằng: Chỉ CPU (WASM)" làm mặc định cho tới khi rõ.
+2. **Lượt quét đầu trên hồ sơ Chrome mới, mạng chậm.** Mã luồng chụp nay chỉ được xin sau khi tải xong mô hình OCR, có khi vài phút sau cú bấm; Chrome có chấp nhận lời xin muộn như vậy không thì chưa biết. Tạo hồ sơ mới, giới hạn mạng (DevTools, Slow 4G, hoặc giới hạn ở mức máy), bấm "Quét và dịch": popup phải hiện tiến độ tải mô hình, rồi "Đã tải xong mô hình, đang khởi động bộ đọc chữ...", rồi quét. Nếu ra lỗi `start-again` thì bấm lại một lần phải quét được. Chép dòng chẩn đoán (thời điểm xin mã luồng, có bị từ chối không) để quyết có cần đổi cách làm.
+3. **Đóng hoặc tải lại tab giữa lượt quét.** Trong lúc quét, đóng tab; lần khác, tải lại trang; lần khác, chuyển sang trang khác. Popup phải về lỗi `scan-stalled` hoặc sẵn sàng quét lại, không đứng ở "Đang quét" mãi; video (nếu còn) về đúng tốc độ, tiếng và vị trí.
+4. **Giới hạn im lặng 30 giây khi tab chạy nền.** Bắt đầu quét một tập dài, chuyển sang tab khác hoặc thu nhỏ cửa sổ vài phút. Lượt quét không được dừng vì `scan-stalled` khi trang vẫn chạy; nếu dừng, ghi dòng chẩn đoán.
+5. **C-03 trên Windows ở 100% và 150%.** Ở mỗi mức thu phóng của Windows, quét một đoạn 3 phút, bấm "Lưu ảnh vùng cắt" trong Chẩn đoán: ảnh phải nằm đúng phụ đề, số câu ngang với Mac trên cùng đoạn.
+6. **C-04 trên Windows, và khi tắt WebGPU.** Trên máy Windows, theo dõi thanh tiến độ cả lượt: không đứng yên quá 5 giây. Chạy thêm một lượt với WebGPU tắt (cờ trình duyệt hoặc "Chỉ CPU (WASM)"), ghi tốc độ quét thật vào SPEC.
+7. **Key gắn với máy chủ, cho người đang dùng openai-compatible.** Trên một hồ sơ có key OpenAI-compatible lưu từ trước đợt này (ví dụ Groq): mở popup, kiểm key, chạy một lượt dịch. Phải dịch được như trước; đổi sang nhà cung cấp khác rồi đổi lại thì địa chỉ máy chủ còn nguyên và key vẫn dùng được; xoá địa chỉ máy chủ thì key không được gửi tới api.openai.com (popup báo key của máy chủ khác).
+8. **Trang nhập phụ đề, và tệp nhập vào trang chưa chọn vùng.** Trên Chrome thật (macOS, Windows): bấm "Nhập phụ đề", chọn tệp ở trang mới, quay lại tab video, bấm "Hiện bản dịch". Trên một trang chưa từng chọn vùng phụ đề, xem câu hiện ở đâu (vùng mặc định là dải dưới khung hình) và có đúng video không.
+9. **Danh sách tham số nhiễu của khoá tập** (`NOISE_PARAMS` trong `lib/store.ts`). Đọc lại danh sách: tham số nào trên các trang hay xem thật ra là mã video thì phải bỏ khỏi danh sách (thêm nhầm là gộp hai video thành một tập). Thử một trang kiểu `?vid=` với hai video khác nhau: mỗi video một tập.
+10. **Bảng thuật ngữ có làm bản dịch nhất quán hơn không.** Một tập dài (nhiều lô) và hai tập liền nhau của cùng bộ phim, Dịch lại có và không có bảng khoảng mười tên hay gặp. Xem tên có giống nhau giữa các lô và giữa hai tập, có câu gượng vì bị ép tên không, và số câu thiếu trong dòng chẩn đoán dịch có khớp câu sai thật không.
+11. **Nhịp lồng tiếng khi câu chồng nhau.** Nhập một tệp .srt có câu chồng thời gian (hai người nói), bật lồng tiếng: câu sau chờ câu trước đọc xong, không cắt ngang, và không trễ dồn quá xa so với hình.
+12. **Cài từ zip trên máy khác, và workflow Release chưa chạy lần nào.** Đẩy một tag thử, xem workflow dựng zip, chạy test trên zip đã giải nén và gắn vào bản phát hành. Tải zip đó về một máy khác, cài bằng "Tải tiện ích đã giải nén" trên cả Chrome và Edge, quét và dịch một tập.
+13. **Quyết định chờ tác giả.**
+    - Câu "Thứ duy nhất rời khỏi máy..." trên trang chào không còn đúng hẳn: giọng lồng tiếng trực tuyến gửi câu đã dịch tới Microsoft (Edge) hoặc Google (Chrome), và mô hình OCR được tải từ Hugging Face. `PRIVACY.md` đã ghi đủ; chọn sửa câu trên trang chào hay giữ.
+    - Kho mã công khai nhưng `LICENSE` giữ mọi quyền và không cho ai quyền cài hay dùng. Chọn: thêm một câu cho phép cài và dùng cá nhân, đổi giấy phép, hay để kho riêng tư.
+    - Số phiên bản (vẫn là 0.4.0) và tag đầu tiên để chạy workflow Release.
+
+## Đợt cải thiện thứ hai, đêm 20 rạng 21/12/2026 (vẫn nhánh `dev_m3_improve`)
+
+Làm tiếp ngay sau đợt trên, cùng cách: mỗi việc một nhánh riêng, gộp bằng `git merge --no-ff`, chưa push. Bốn lượt rà chỉ đọc (dịch và lưu trữ, bảo mật, giao diện và lời văn, phần quét) và một lượt rà chỗ các nhánh đá nhau đã sinh ra phần lớn việc sửa. **Không có gì trong đợt này được chạy trên Douyin, YouTube, Windows hay với API thật.** "Đã kiểm" ở đây nghĩa là typecheck, lint, test đơn vị, test trên trang giả và test trên extension đã build với máy chủ LLM giả.
+
+### Đã gộp
+
+| Nhánh | Thay đổi |
+| --- | --- |
+| `fix/start-again-visible` | Lỗi giữa chừng (`start-again`, `scan-stalled`, `interrupted`...) hiện ở popup cả khi trang đã sang video khác (`JobStatus.movedTo`). |
+| `feat/iframe-video` | Lượt quét cắt đúng vùng khi video nằm trong iframe, kể cả lồng nhau và khác nguồn (`lib/frame-offset.ts`). |
+| `fix/srt-and-dub` | SRT/VTT thiếu dòng trống giữa hai câu không còn bị dồn thành một câu. Sau khi tua, lồng tiếng đọc câu vừa hiện; đổi tốc độ phát không đọc lại câu từ đầu. |
+| `fix/store-single-writer` | Service worker là nơi duy nhất ghi tập: nhập, xoá, bỏ bản dịch lại đang dở đi qua thông điệp (`lib/episode-write.ts`). Xoá khi đang quét hoặc dịch bị từ chối kèm lời nhắc bấm Dừng. |
+| `fix/security-bench-welcome` | Trang bench chỉ nhận https và coi lời xin quyền bị lỗi là bị từ chối; key cũ của bench bị xoá; lời gọi nhà cung cấp không theo chuyển hướng (`redirect: 'error'`); trang chào thử key trên đúng máy chủ key gắn với; giọng lồng tiếng ghi "trên máy" hoặc "trực tuyến". |
+| `fix/translate-stream` | Câu cuối bị cắt giữa chừng được gửi lại; sự kiện lỗi nằm trong luồng 200 thành lỗi máy chủ và được thử lại có chờ; giới hạn im lặng 30 giây chỉ tính từ khi có chữ đầu tiên; câu trả lời xuống dòng được nối lại. |
+| `feat/commands-shortcuts` | Phím tắt đi qua `chrome.commands`, đổi được ở `chrome://extensions/shortcuts`; popup có mục "Phím tắt". **Phím bật tắt bản dịch đổi từ Alt+Shift+T sang Alt+Shift+V.** |
+| `feat/timing-offset` | Lệch thời gian phụ đề theo từng video (`Episode.offsetMs`), chỉnh trong popup, lớp phủ và lồng tiếng đổi ngay, tệp xuất có tính độ lệch. |
+| `fix/sender-checks` | Bảng ai được gửi thông điệp nào (`lib/sender-policy.ts`): content script không chạy hay dừng được job, không đọc được ảnh chụp và chữ OCR từ offscreen; đồng hồ quét chỉ nhận từ đúng thẻ và khung đang quét. |
+| `test/coverage-gaps` + `fix/coverage-followup` | 141 test độc lập. Sửa theo đó: câu trả lời đảo thứ tự vẫn khớp đúng câu; thuật ngữ riêng của trang được ưu tiên khi bảng chung đầy; vùng cắt không tràn ra ngoài luồng; SRT/VTT xuất rồi nhập lại không đổi chữ; câu nhập có độ dài 0 hiện 500 ms. |
+| `fix/overlay-edit-and-welcome` | Câu đang sửa dở được lưu khi lớp phủ đóng vì bất kỳ lý do gì trừ Esc, và lưu về đúng video nó thuộc về. Trang chào nói đúng những gì rời máy. Bỏ hai chuỗi không dùng. |
+| `fix/storage-quota-access` | Đầy 10 MB thì xoá video cũ nhất để lấy chỗ (không xoá video đang chạy); không đủ thì lỗi `storage-full` và lượt quét vừa xong được giữ lại. Công cụ chọn vùng không còn mở storage; storage khoá cho ngữ cảnh tin cậy (`setAccessLevel`). |
+| `fix/popup-ux` | Popup soát lại lỗi cũ theo trạng thái hiện tại; lời lỗi nêu đúng nút đang hiện; hỏi lại trước khi xoá; gợi ý chi phí Dịch lại hiện thành chữ; tên cho trình đọc màn hình; thống nhất từ ngữ ("tiện ích", "video", "bản dịch lại đang dở"). |
+| `test/full-flow` | 13 hành trình trên extension đã build với máy chủ LLM giả: nhập, sửa, xuất; Dịch lại có và không lỗi; 429; câu bị cắt; lỗi giữa luồng; key của máy chủ A không tới máy chủ B. |
+| `fix/overlay-focus-trust` | Tab hoặc bấm ra ngoài ô sửa câu thì lưu như Enter; bảng kiểu chữ nhận tiêu điểm và có tên; sự kiện do trang tự phát bị bỏ qua. Shadow root vẫn mở (đóng thì test trên extension thật không đọc được lớp phủ). |
+| `fix/scan-lifecycle` | Trả tiếng và nhả luồng chụp ngay khi tua xong; từ chối video trực tiếp (`live-video`); đồng hồ nhảy lùi ở cùng địa chỉ thì trả video về chỗ cũ; ghi đoạn đã quét (`scanStart`, `scanEnd`, `duration`) và báo khi quét thiếu; hàng đợi OCR tối đa 3000 khung; WebGPU đọc rỗng liên tiếp thì tự kiểm lại và rơi về WASM. |
+| `fix/interaction-review` | Chỉ lý do cắt đã biết (`length`, `max_tokens`, bộ lọc, luồng đứt) mới khiến câu cuối bị gửi lại; lý do lạ như `eos_token` là kết thúc bình thường. Lượt quét giữ lại khi đầy bộ nhớ nằm trong `chrome.storage.session`, còn cho tới khi đóng trình duyệt. Đầy bộ nhớ lúc đang dịch có mã riêng `storage-full-translate`. |
+| `feat/episode-title` | Danh sách "Video đã lưu" hiện tên trang (`Episode.title`, lấy từ tên thẻ lúc bấm, không gửi đi đâu). Cài đặt lồng tiếng (`dub.v1`) và danh sách Tự hiện nay chỉ service worker ghi. |
+| `docs/consistency` | `docs/HANDOFF.md` và `README.md` khớp lại với mã: bảng thông điệp, danh sách mã lỗi, hợp đồng dữ liệu, chính sách người gửi, các bộ test. Quy tắc số 4 giữ nguyên, thêm một ghi chú bên dưới. |
+
+Ba chỗ các nhánh đá nhau đã bắt và sửa: chính sách người gửi từ chối lượt lưu câu sửa dở của video trước (cùng trang web thì nay được nhận); nó từ chối mọi lệnh của popup khi popup mở trong thẻ; và bản sửa "gửi lại câu cuối bị cắt" làm mất câu cuối với máy chủ báo kết thúc bằng tên lạ.
+
+### Nhánh không gộp
+
+- `feat/iframe-overlay`: lớp phủ được tiêm vào mọi khung và chỉ khung giữ video vẽ và lồng tiếng; công cụ chọn vùng thấy video trong iframe. Đã gộp, qua đủ test (kể cả 5 test trên extension đã build), rồi **hoàn lại** vì lượt rà cuối chỉ ra rủi ro cho mọi trang thường, chưa thử được trên trang thật: (1) Tự hiện có thể giao lớp phủ cho một khung phụ có video quảng cáo hay xem trước, khung trên cùng bị từ chối và không hỏi lại, các video sau trên thẻ đó không còn tự hiện; (2) các khung khác bị gỡ lớp phủ trước khi khung được chọn nhận xong, nếu lượt gửi đó hỏng thì không còn gì trên màn hình; (3) lượt hỏi các khung không có giới hạn thời gian và nằm trên mọi đường (hiện câu, phím tắt, lồng tiếng), một khung con tải chậm làm chậm tất cả; (4) khung con khác nguồn mà tiện ích có quyền (ví dụ `*.hf.co`) sửa được tập, kiểu chữ và vùng của trang trên cùng; (5) ở khung con, khi trang trên cùng sang video khác mà iframe giữ nguyên, câu của video cũ vẫn hiện. Cả năm điểm đã được sửa trên chính nhánh đó sau khi hoàn (bốn commit, `ea18527` tới `d4e3398`; 1401 test đơn vị và 5 hành trình iframe qua, bộ e2e đầy đủ chưa chạy lại), nhưng nhánh tách từ nền cũ hơn: 12 hành trình popup đỏ trên nhánh đó là lỗi đã sửa ở `dev_m3_improve`. Để gộp lại: hoàn commit revert `e31b274` trước, gộp nhánh, chạy đủ bộ test, rồi thử trên Douyin và YouTube.
+- `exp/caption-builder`: ba thay đổi cách dựng câu (chữ hiện dần và karaoke, một khung đọc hỏng làm đứt câu, hai câu gần giống liền kề). Trên 7 lượt quét thật trong `fixtures/` không đổi dòng nào; trên dữ liệu giả lập bớt dòng thừa nhưng mất 1 dòng ở 3 lượt. Cần so với mốc M2 trên video thật rồi mới quyết. Thay đổi thứ ba chính người viết cũng khuyên không nhận.
+
+### Biết mà chưa sửa
+
+- **Mốc thời gian của câu có thể trễ theo tốc độ quét.** Khung hình được vẽ ra sớm hơn thời điểm nó được gắn giờ một khoảng bằng độ trễ chụp; ước tính từ mã (chưa đo) khoảng 0,6 đến 1,2 giây ở 8x, và đổi theo tốc độ trong cùng một lượt nên `cueLeadSeconds` cố định không bù được. Sửa đúng cần `requestVideoFrameCallback` ở cả hai đầu và phải đo trên video thật.
+- Iframe khác nguồn trên trang thật: không quét và không hiện bản dịch được, vì cú bấm chỉ cấp quyền cho nguồn của khung trên cùng. Cần một bước xin quyền trong popup; chưa làm.
+- Sửa câu trong 0,5 giây ngay sau khi trang đổi video (trước nhịp kiểm của lớp phủ) vẫn có thể bị từ chối lặng lẽ.
+
+### Chờ người kiểm (thêm vào danh sách của đợt trước)
+
+1. **YouTube chuyển video không tải lại trang.** Việc tìm bản dịch cho lớp phủ nay dựa vào địa chỉ trang do Chrome khai cho người gửi, không lấy từ nội dung thông điệp. Mở một video đã dịch, bấm sang video đã dịch khác: lớp phủ phải hiện bản dịch của video mới. Đây là rủi ro lớn nhất của đợt.
+2. **Storage đã khoá.** Chọn vùng, mở lại công cụ chọn vùng (vùng cũ phải hiện), tự hiện bản dịch trên trang đã cấp quyền, đổi và lưu kiểu chữ. Trong DevTools, ở ngữ cảnh content script của tiện ích, `chrome.storage.local` phải không đọc được.
+3. **Gõ tiếng Việt trong ô sửa câu** bằng Telex và VNI: gõ dở một từ rồi bấm Tab, bấm ra ngoài, bấm vào video. Xem chữ có được lưu đủ không, video có tự chạy rồi dừng lại không.
+4. **Alt+Shift+V** (Option+Shift+V trên Mac) bật tắt bản dịch, cả khi toàn màn hình; đổi phím ở `chrome://extensions/shortcuts`; bản cài cũ có nhận hai lệnh mới sau khi cập nhật không.
+5. **Sau khi tua xong**, thẻ có tiếng lại và dấu đang chụp tắt ngay, không đợi OCR đọc hết.
+6. **Video có quảng cáo giữa chừng, và một buổi phát trực tiếp.** Lượt quét phải dừng và trả video về chỗ cũ; phát trực tiếp phải báo lỗi `live-video` trước khi đụng tới video.
+7. **Lệch thời gian phụ đề** trên video thật: câu dịch chuyển ngay khi bấm, lồng tiếng theo kịp, tệp xuất khớp trong một trình phát khác. Hàng nút có vừa bề ngang popup không.
+8. **Sau khi tua trong tệp có câu chồng nhau**, lồng tiếng nay đọc câu vừa hiện chứ không phải câu sớm nhất còn trên màn hình. Hành vi cũ có test khẳng định riêng; xác nhận đổi như vậy là đúng ý.
+9. **Một lượt dịch thật với mỗi nhà cung cấp** (Gemini, Anthropic, một máy chủ openai-compatible): chạy hết, không gửi lại câu cuối vô cớ, không mất câu cuối.
+10. **Quyết định chờ tác giả:** lời văn mới của trang chào; key cũ của trang bench bị xoá; khi model trả hai dòng cùng số thì dòng lặp đúng kiểu danh sách thay dòng cũ, còn lại coi là phần nối; ngưỡng báo "quét thiếu" (bắt đầu sau 5 giây, hoặc kết thúc sớm hơn 5% độ dài).

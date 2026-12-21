@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url';
 import type { OverlayCuesMsg, OverlayStyleMsg, OverlayStyleReply } from '../../lib/overlay-protocol';
 import { createStore, DEFAULT_CAPTION_STYLE, MemoryStorage } from '../../lib/store';
 import type { CaptionStyle, Cue, RegionFrac } from '../../lib/types';
-import { startServer, type MockServer } from './helpers';
+import { openShadowRoots, startServer, type MockServer } from './helpers';
 
 /**
  * Caption style mode (C-11) on the overlay content script as shipped (the built `content-scripts/overlay.js`, see
@@ -63,6 +63,7 @@ async function open(page: Page, server: MockServer): Promise<void> {
       return reply;
     };
   });
+  await openShadowRoots(page);
   await page.addScriptTag({ path: SCRIPT });
 }
 
@@ -138,19 +139,17 @@ async function drag(page: Page, from: { x: number; y: number }, by: { x: number;
   await page.mouse.up();
 }
 
-/** Set a panel control (`data-k`) the way the user would: `input` while moving, `change` at the end. */
-function setControl(page: Page, k: string, value: string | boolean): Promise<void> {
-  return page.evaluate(
-    ([k, value]) => {
-      const host = document.querySelector('[data-hardsub-overlay]') as HTMLElement;
-      const el = host.shadowRoot!.querySelector(`[data-k="${k}"]`) as HTMLInputElement | HTMLSelectElement;
-      if (typeof value === 'boolean') (el as HTMLInputElement).checked = value;
-      else el.value = value;
-      el.dispatchEvent(new Event('input', { bubbles: true }));
-      el.dispatchEvent(new Event('change', { bubbles: true }));
-    },
-    [k, value] as const,
-  );
+/**
+ * Set a panel slider (`data-k`) the way a keyboard user would: Home, then arrow steps up to `value`. The overlay acts
+ * only on events the user made, so the value cannot be set from a script.
+ */
+async function setSlider(page: Page, k: string, value: number): Promise<void> {
+  const slider = page.locator(`[data-hardsub-overlay] [data-k="${k}"]`);
+  const [min, step] = await slider.evaluate((el: HTMLInputElement) => [Number(el.min), Number(el.step)]);
+  await slider.focus();
+  await page.keyboard.press('Home');
+  for (let i = Math.round((value - min) / step); i > 0; i--) await page.keyboard.press('ArrowRight');
+  expect(Math.abs(Number(await slider.inputValue()) - value)).toBeLessThan(1e-9);
 }
 
 function panelShown(page: Page, selector: string): Promise<boolean> {
@@ -259,33 +258,40 @@ test.describe('caption style (C-11)', () => {
     let sent = await sentStyles(page);
     expect(Math.abs(sent.at(-1)!.maxWidth - 0.5)).toBeLessThan(0.01);
 
-    // Panel: font size and colour apply at once and are sent.
-    await setControl(page, 'fontSize', '0.08');
+    // Panel: the font size applies at once and is sent.
+    await setSlider(page, 'fontSize', 0.08);
     const bigger = await mustMeasure(page);
     expect(Math.abs(bigger.font - 0.08)).toBeLessThan(0.001);
-    await setControl(page, 'color', '#ffee00');
+    sent = await sentStyles(page);
+    expect(sent.at(-1)).toMatchObject({ fontSize: 0.08, maxWidth: sent.at(-1)!.maxWidth });
+
+    // A page script changing a control (here the colour) changes and sends nothing: only the user's events count.
+    const before = sent.length;
+    await page.evaluate(() => {
+      const host = document.querySelector('[data-hardsub-overlay]') as HTMLElement;
+      const el = host.shadowRoot!.querySelector('[data-k="color"]') as HTMLInputElement;
+      el.value = '#ffee00';
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+    });
     expect(
       await page.evaluate(() => {
         const host = document.querySelector('[data-hardsub-overlay]') as HTMLElement;
         return getComputedStyle(host.shadowRoot!.querySelector('.box')!).color;
       }),
-    ).toBe('rgb(255, 238, 0)');
-    sent = await sentStyles(page);
-    expect(sent.at(-1)).toMatchObject({ fontSize: 0.08, color: '#ffee00', maxWidth: sent.at(-1)!.maxWidth });
+    ).toBe('rgb(255, 255, 255)');
+    expect(await sentStyles(page)).toHaveLength(before);
 
     // No box and no outline: warned once.
-    await setControl(page, 'backgroundOpacity', '0');
+    await setSlider(page, 'backgroundOpacity', 0);
     expect(await panelShown(page, '.warn')).toBe(true);
-    await setControl(page, 'outline', '0.05');
+    await setSlider(page, 'outline', 0.05);
     expect(await panelShown(page, '.warn')).toBe(false);
-    await setControl(page, 'outline', '0');
+    await setSlider(page, 'outline', 0);
     expect(await panelShown(page, '.warn')).toBe(false);
 
     // Reset: null to the service worker, and the default look and place.
-    await page.evaluate(() => {
-      const host = document.querySelector('[data-hardsub-overlay]') as HTMLElement;
-      (host.shadowRoot!.querySelector('.panel button.reset') as HTMLButtonElement).click();
-    });
+    await page.locator('[data-hardsub-overlay] .panel button.reset').click();
     expect((await sentStyles(page)).at(-1)).toBeNull();
     expect(await styleMode(page, { ...DEFAULT_CAPTION_STYLE }, false)).toEqual({ ok: true, on: false });
     const reset = await mustMeasure(page);
@@ -313,6 +319,41 @@ test.describe('caption style (C-11)', () => {
     expect(await panelShown(page, '.panel')).toBe(false);
     await page.keyboard.press('e');
     expect((await mustMeasure(page)).editing).toBe(true);
+  });
+
+  test('the panel takes the focus, Esc gives it back, and every control has a name', async ({ page }) => {
+    await open(page, server);
+    await seekPaused(page, 2.6);
+    expect(await deliver(page, cuesMsg())).toEqual({ ok: true });
+    await page.evaluate(() => document.body.insertAdjacentHTML('beforeend', '<button id=before>x</button>'));
+    await page.locator('#before').focus();
+    expect(await styleMode(page, { ...DEFAULT_CAPTION_STYLE })).toEqual({ ok: true, on: true });
+    const focus = () =>
+      page.evaluate(() => {
+        const host = document.querySelector('[data-hardsub-overlay]') as HTMLElement;
+        const inner = host.shadowRoot!.activeElement as HTMLElement | null;
+        return inner ? `overlay:${inner.dataset.k ?? inner.tagName}` : `page:${document.activeElement?.id}`;
+      });
+    expect(await focus()).toBe('overlay:fontSize');
+    // Controls sharing a row name themselves (the row's label names its first control); the panel is a named dialog.
+    const names = await page.evaluate(() => {
+      const host = document.querySelector('[data-hardsub-overlay]') as HTMLElement;
+      const panel = host.shadowRoot!.querySelector('.panel')!;
+      const of = (k: string) => panel.querySelector(`[data-k="${k}"]`)!.getAttribute('aria-label');
+      return {
+        dialog: [panel.getAttribute('role'), panel.getAttribute('aria-label')],
+        outline: [of('outlineColor'), of('outline')],
+        background: [of('background'), of('backgroundOpacity')],
+      };
+    });
+    expect(names).toEqual({
+      dialog: ['dialog', 'captionPanelTitle'],
+      outline: ['captionOutlineColor', 'captionOutlineWidth'],
+      background: ['captionBackgroundColor', 'captionBackgroundOpacity'],
+    });
+    await page.keyboard.press('Escape');
+    expect(await panelShown(page, '.panel')).toBe(false);
+    expect(await focus()).toBe('page:before');
   });
 
   test('works without a translation on the page, and says when there is no video', async ({ page }) => {

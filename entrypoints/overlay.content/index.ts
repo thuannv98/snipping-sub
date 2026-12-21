@@ -3,7 +3,7 @@ import { defineContentScript } from 'wxt/utils/define-content-script';
 import type { CueEdit, SaveEditResult } from '../../lib/cue-edit';
 import { createDubDriver, type DubSynth, type DubUtterance } from '../../lib/dub-driver';
 import { t } from '../../lib/i18n';
-import { createOverlayController } from '../../lib/overlay';
+import { createOverlayController, type EditScope } from '../../lib/overlay';
 import { createEpisodeFollower } from '../../lib/overlay-follow';
 import { formatVideoCensus, videoCensus } from '../../lib/video-target';
 import {
@@ -12,6 +12,7 @@ import {
   isOverlayDubMsg,
   isOverlayMsg,
   isOverlayStyleMsg,
+  isOverlayToggleMsg,
   type DubDiagMsg,
   type DubVoiceToldMsg,
   type DubStatus,
@@ -54,7 +55,9 @@ const WAIT_MEDIA_EVENTS = ['loadedmetadata', 'loadeddata', 'playing', 'resize'] 
  *
  * The user can edit the line on screen (B-06: `E` or a click). The edit goes to the service worker, which saves it
  * into the episode (`overlay-edit`); content scripts do not write the store themselves, so every episode write stays
- * in one place.
+ * in one place. The page URL and episode are taken when the edit field opens (`editScope`): an edit left open when
+ * the overlay goes away (another video, a scan, the page hidden by `pagehide`) is saved, and goes to the episode its
+ * line came from, not to the one the page has moved to. Only Esc throws it away.
  *
  * Fullscreen (B-08, lib/overlay-host.ts): when the site's player goes fullscreen, the overlay moves inside it (only the
  * fullscreen element is rendered then) and back out on exit. Nothing to wire here: the overlay does it itself.
@@ -63,9 +66,17 @@ const WAIT_MEDIA_EVENTS = ['loadedmetadata', 'loadeddata', 'playing', 'resize'] 
  * by `overlay-dub` (popup toggle or the `toggle-dub` shortcut, through the service worker); `overlay-cues` carries the
  * stored choice too, so auto-show and a video change keep it. It reads whether the translation is shown or hidden.
  *
+ * Shortcuts (lib/commands.ts): Chrome owns the keys (manifest `commands`) and the service worker sends `overlay-toggle`
+ * here; this script listens to no toggle key, so a key the user rebinds never toggles twice. `E` (edit) stays a page
+ * key: it acts on the line under the user's eyes.
+ *
  * Caption style (C-11, lib/caption-layout.ts): `overlay-cues` carries the site's style. `overlay-style` (popup button or
  * the `caption-style` shortcut, through the service worker) turns the style mode on or off; what the user changes there
  * goes back to the service worker (`caption-style-put`), which stores it for the site.
+ *
+ * Scans (lib/page-scan.ts marks the scanned video with `data-hardsub-scan`): while a video carries the mark, as in a
+ * "Quét lại" of an episode already shown, the overlay draws nothing (the tab capture would record it inside the OCR
+ * crop) and the dubbing reads nothing. Both come back when the mark goes (scan ended or stopped).
  */
 export default defineContentScript({
   registration: 'runtime',
@@ -74,17 +85,23 @@ export default defineContentScript({
     if (g.__hardsubOverlay) return;
     g.__hardsubOverlay = true;
 
-    // Runs only after a user action, so `follower` (declared below) exists by then.
-    const onEdit = async (edit: CueEdit): Promise<boolean> => {
-      const msg: OverlayEditMsg = { to: 'bg', type: 'overlay-edit', url: location.href, edit };
+    // Both run only after a user action, so `follower` (declared below) exists by then.
+    const editScope = (): EditScope => {
+      const scope: EditScope = { url: location.href };
       const key = follower.episodeKey;
-      if (key) msg.episodeKey = key;
+      if (key) scope.episodeKey = key;
+      return scope;
+    };
+    const onEdit = async (edit: CueEdit, scope: EditScope = editScope()): Promise<boolean> => {
+      const msg: OverlayEditMsg = { to: 'bg', type: 'overlay-edit', url: scope.url, edit };
+      if (scope.episodeKey) msg.episodeKey = scope.episodeKey;
       const reply = (await browser.runtime.sendMessage(msg)) as SaveEditResult | undefined;
       if (!reply?.ok) {
         console.warn('overlay: the edited line was not saved', reply);
         return false;
       }
-      follower.edited(edit);
+      // Into the cues kept for a redraw only while they are still that episode's.
+      if (follower.episodeKey === scope.episodeKey) follower.edited(edit);
       return true;
     };
     // Caption style (C-11): changes go to the service worker, which stores them for this site.
@@ -96,9 +113,13 @@ export default defineContentScript({
     };
     const controller = createOverlayController(document, {
       onEdit,
+      editScope,
       editHint: t('overlayEditHint'),
       onStyle,
       styleText: (key) => t(key),
+      // A scan started or ended (the overlay already hid or showed itself): stop or resume the voice now, not at the
+      // next animation frame. `dub` is declared below; this runs only once an overlay exists.
+      onScanning: () => dub.sync(),
     });
 
     const synth = (globalThis as { speechSynthesis?: SpeechSynthesis }).speechSynthesis;
@@ -108,7 +129,10 @@ export default defineContentScript({
       createUtterance: (text) => new SpeechSynthesisUtterance(text) as unknown as DubUtterance,
       source() {
         const o = controller.overlay;
-        if (!o || !o.video.isConnected) return null;
+        // While the page is scanned (a rescan with the translation up), nothing is read: the video runs at 8x and is
+        // muted by the scan. With no source the driver stops the voice and gives back the volume it ducked; it
+        // never touches `muted`, so the scan's mute stays. When the scan ends the source comes back by itself.
+        if (!o || !o.video.isConnected || o.scanning) return null;
         return { video: o.video, cues: o.cues, lead: o.cueLeadSeconds, editing: o.editing, key: follower.episodeKey };
       },
       requestFrame: (cb) => requestAnimationFrame(cb),
@@ -173,6 +197,7 @@ export default defineContentScript({
       },
       handle,
       overlayLost: () => !!controller.overlay && !controller.overlay.video.isConnected,
+      overlayHidden: () => controller.videoReplaced(),
       now: () => Date.now(),
       visible: () => document.visibilityState === 'visible',
       census: () => formatVideoCensus(videoCensus(document)),
@@ -196,6 +221,11 @@ export default defineContentScript({
         dub.sync();
         return;
       }
+      if (isOverlayToggleMsg(msg)) {
+        // The `toggle-overlay` shortcut, through the service worker. The page listens to no toggle key itself.
+        sendResponse(controller.toggle());
+        return;
+      }
       if (isOverlayDubMsg(msg)) {
         void setDub(msg.dub).then(sendResponse);
         return true;
@@ -209,9 +239,14 @@ export default defineContentScript({
     // ctx.setInterval stops by itself when the extension is reloaded.
     ctx.setInterval(() => void follower.tick(), FOLLOW_MS);
     void follower.start();
+    // The tab is closing or navigating away: a line still being typed is saved, as Enter would. The message leaves
+    // before the page goes; the reply may never come, which only matters for the redraw this page will not do.
+    const onPageHide = () => void controller.overlay?.commitEdit();
+    window.addEventListener('pagehide', onPageHide);
     // The extension was reloaded or updated: this copy can no longer talk to it, so clean up fully.
     ctx.onInvalidated(() => {
       browser.runtime.onMessage.removeListener(onMessage);
+      window.removeEventListener('pagehide', onPageHide);
       follower.removed();
       dub.destroy();
       controller.dispose();

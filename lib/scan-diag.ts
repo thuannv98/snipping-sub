@@ -19,6 +19,8 @@ export type OcrBackend = 'webgpu' | 'wasm';
 export interface CaptureStats {
   /** Capture stream frame size (video.videoWidth x videoHeight) at the latest crop. */
   stream?: Size;
+  /** Where the tab content sits in the stream, in stream pixels (C-03): the whole stream unless it is letterboxed. */
+  content?: Rect;
   /** The crop actually read from the stream, in stream pixels. */
   cropPx?: Rect;
   /** Size of the image fed to OCR (the crop after downscaling). */
@@ -28,11 +30,56 @@ export interface CaptureStats {
   ocrP90?: number;
   /** Frames OCR has read so far. */
   ocrFrames: number;
+  /** The backend the OCR really ran on (lib/ocr-backend.ts), not merely the one requested. */
   backend?: OcrBackend;
   /** Execution providers onnxruntime was given, after the OCR library's own fallback (e.g. `webgpu,wasm`). */
   providers?: string;
+  /** Why WebGPU was not used although it was requested (e.g. `WebGPU device not created`). */
+  gpuNote?: string;
   /** Longest the OCR queue got during the scan, in frames. */
   maxQueue: number;
+  /** Frames dropped because the OCR queue was at its cap (`MAX_OCR_QUEUE` in lib/scan-pace.ts). */
+  queueDropped?: number;
+  /** OCR calls that threw during the scan (lib/ocr-backend.ts `readFrameWithFallback`). */
+  ocrFailures?: number;
+  /** WebGPU failed or was lost mid-scan and the engine moved to WASM. */
+  backendSwitch?: BackendSwitch;
+}
+
+/** The OCR engine moved from WebGPU to WASM in the middle of a scan: when, why, and how the rebuild went. */
+export interface BackendSwitch {
+  /** Video second of the frame being read when it happened. */
+  videoSecond: number;
+  /** Wall seconds since the scan started. */
+  scanSecond: number;
+  /** Developer English, e.g. `WebGPU failed on a frame: ...` or `WebGPU device lost: ...`. */
+  reason: string;
+  /** Wall ms the WASM rebuild took, once it succeeded. */
+  rebuildMs?: number;
+  /** Why the rebuild failed, if it did (the scan then ended with an OCR error). */
+  failed?: string;
+}
+
+/** Where the OCR model came from (lib/ocr-model.ts): the local copy, the network, or some of each. */
+export type ModelSource = 'local' | 'network' | 'mixed';
+
+/** How the OCR engine started: model files, then the onnxruntime sessions. From the offscreen document. */
+export interface OcrStartInfo {
+  modelSource?: ModelSource;
+  /** Bytes downloaded for the model this time. */
+  modelBytes?: number;
+  /** Wall ms to get the model bytes (local copy or network). */
+  modelMs?: number;
+  /** Wall ms to create the sessions and run the first inference (the self-check included). */
+  engineMs?: number;
+  /** Start-up self-check of a WebGPU engine (lib/ocr-backend.ts `judgeSelfCheck`): what it compared and the result. */
+  check?: string;
+  /** Wall ms the self-check's WASM reference took (a second engine, built and read once). */
+  checkMs?: number;
+  /** A downloaded file could not be kept locally: the next start downloads it again. */
+  notStored?: boolean;
+  /** Why the start failed, developer English. */
+  failed?: string;
 }
 
 /** OS and browser, already turned into short labels by `describeAgent`. */
@@ -49,6 +96,10 @@ export interface ScanDiagInput {
   /** The page's devicePixelRatio (screen scaling times page zoom). */
   dpr?: number;
   agent?: AgentInfo;
+  /** How the OCR engine started for this scan. */
+  ocrStart?: OcrStartInfo;
+  /** What OCR was asked to run on and why (lib/ocr-backend.ts `describePlan`), e.g. `setting automatic (...)`. */
+  ocrPlan?: string;
 }
 
 const UNKNOWN = '?';
@@ -83,7 +134,41 @@ function ratio(v: number | undefined): string {
 function backendLabel(c: CaptureStats | undefined): string {
   if (!c?.backend) return 'backend ?';
   const name = c.backend === 'webgpu' ? 'WebGPU' : 'WASM';
-  return c.providers ? `${name} (providers ${c.providers})` : name;
+  const notes = [c.providers && `providers ${c.providers}`, c.gpuNote].filter(Boolean);
+  return notes.length ? `${name} (${notes.join('; ')})` : name;
+}
+
+/** `, switched from WebGPU to WASM mid-scan at video second 81.2 (12.5 s into the scan, rebuilt in 900 ms): why`. */
+function switchLabel(s: BackendSwitch | undefined): string {
+  if (!s) return '';
+  const second = (v: number) => (isNum(v) ? (Math.round(v * 10) / 10).toFixed(1) : UNKNOWN);
+  const rebuild = s.failed
+    ? `, WASM rebuild failed: ${s.failed}`
+    : isNum(s.rebuildMs)
+      ? `, rebuilt in ${ms(s.rebuildMs)}`
+      : '';
+  return `, switched from WebGPU to WASM mid-scan at video second ${second(s.videoSecond)} (${second(s.scanSecond)} s into the scan${rebuild}) after: ${s.reason}`;
+}
+
+function mb(bytes: number): string {
+  return `${(bytes / 1e6).toFixed(1)} MB`;
+}
+
+/** `OCR start: model from the local copy in 40 ms, engine ready in 900 ms.` Unknown parts show as `?`. */
+function ocrStartLabel(s: OcrStartInfo | undefined): string {
+  const took = isNum(s?.modelMs) ? ` in ${ms(s.modelMs)}` : '';
+  const kept = s?.notStored ? ', not kept locally' : '';
+  const model =
+    s?.modelSource === 'local'
+      ? `model from the local copy${took}`
+      : s?.modelSource === 'network'
+        ? `model downloaded (${isNum(s.modelBytes) ? mb(s.modelBytes) : UNKNOWN})${took}${kept}`
+        : s?.modelSource === 'mixed'
+          ? `model partly downloaded (${isNum(s.modelBytes) ? mb(s.modelBytes) : UNKNOWN})${took}${kept}`
+          : 'model ?';
+  const engine = isNum(s?.engineMs) ? `engine ready in ${ms(s.engineMs)}` : 'engine ?';
+  const check = s?.check ? `, self-check ${s.check}${isNum(s.checkMs) ? `, WASM reference ${ms(s.checkMs)}` : ''}` : '';
+  return `OCR start: ${model}, ${engine}${check}${s?.failed ? `, failed: ${s.failed}` : ''}.`;
 }
 
 /**
@@ -91,14 +176,16 @@ function backendLabel(c: CaptureStats | undefined): string {
  * it can be appended to the rest of the line. Missing values show as `?`, never as 0, so "not measured" cannot be
  * mistaken for a real reading.
  *
- * Example: ` Capture: stream 1920x1080, viewport 1272x554 CSS px at DPR 1.5, crop 1536x216 at (192, 777) stream px,
- * OCR input 1280x180. OCR: 120 ms per frame (p50), 300 ms (p90) over 412 frames, WebGPU, longest queue 14 frames.
- * Machine: Windows 11, Edge 131.0.2903.70.`
+ * Example: ` Capture: stream 1920x1080, tab content 1920x836 at (0, 122) stream px, viewport 1272x554 CSS px at
+ * DPR 1.5, crop 1536x167 at (192, 724) stream px, OCR input 1280x139. OCR: 120 ms per frame (p50), 300 ms (p90) over
+ * 412 frames, WebGPU (providers webgpu,wasm), OCR failures 0, longest queue 14 frames. OCR start: model from the local copy in 40 ms,
+ * engine ready in 900 ms. OCR backend: setting automatic (WebGPU when it works). Machine: Windows 11, Edge 131.0.2903.70.`
  */
 export function formatScanDiag(input: ScanDiagInput): string {
   const c = input.capture;
   const capture =
-    `Capture: stream ${size(c?.stream)}, viewport ${size(input.viewport)} CSS px at DPR ${ratio(input.dpr)}, ` +
+    `Capture: stream ${size(c?.stream)}, tab content ${rect(c?.content)} stream px, ` +
+    `viewport ${size(input.viewport)} CSS px at DPR ${ratio(input.dpr)}, ` +
     `crop ${rect(c?.cropPx)} stream px, OCR input ${size(c?.ocrInput)}.`;
   const frames = isNum(c?.ocrFrames) ? c.ocrFrames : 0;
   const times =
@@ -106,11 +193,13 @@ export function formatScanDiag(input: ScanDiagInput): string {
       ? `${ms(c?.ocrP50)} per frame (p50), ${ms(c?.ocrP90)} (p90) over ${frames} frame${frames === 1 ? '' : 's'}`
       : 'no frame read';
   const queue = isNum(c?.maxQueue)
-    ? `longest queue ${c.maxQueue} frame${c.maxQueue === 1 ? '' : 's'}`
+    ? `longest queue ${c.maxQueue} frame${c.maxQueue === 1 ? '' : 's'}${isNum(c.queueDropped) && c.queueDropped > 0 ? `, ${c.queueDropped} dropped at the cap` : ''}`
     : 'longest queue ?';
-  const ocr = `OCR: ${times}, ${backendLabel(c)}, ${queue}.`;
+  const failures = `OCR failures ${isNum(c?.ocrFailures) ? c.ocrFailures : UNKNOWN}`;
+  const ocr = `OCR: ${times}, ${backendLabel(c)}${switchLabel(c?.backendSwitch)}, ${failures}, ${queue}.`;
   const machine = `Machine: ${input.agent?.os || UNKNOWN}, ${input.agent?.browser || UNKNOWN}.`;
-  return ` ${capture} ${ocr} ${machine}`;
+  const plan = `OCR backend: ${input.ocrPlan || UNKNOWN}.`;
+  return ` ${capture} ${ocr} ${ocrStartLabel(input.ocrStart)} ${plan} ${machine}`;
 }
 
 /** The parts of `navigator.userAgentData` (and its high-entropy values) that `describeAgent` reads. */

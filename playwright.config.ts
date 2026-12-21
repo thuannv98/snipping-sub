@@ -2,7 +2,7 @@ import { defineConfig } from '@playwright/test';
 
 /**
  * E2E tests: inject the page functions from `lib/page-scan.ts` and the built overlay content script into mock pages
- * served by the tests themselves. No extension is loaded and no network is needed. Run with `npm run test:e2e`.
+ * served by the tests themselves. The `extension*.spec.ts` files load the built extension (run `npm run build` first); the rest load none. No network is needed. Run with `npm run test:e2e`.
  */
 export default defineConfig({
   testDir: './tests/e2e',

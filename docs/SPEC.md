@@ -130,6 +130,7 @@ Mọi dữ liệu nằm trên máy người dùng. Thứ duy nhất rời khỏi
 | Vùng phụ đề | Trang web | Douyin và YouTube mỗi nơi một vùng |
 | Câu thoại đã quét kèm mốc thời gian | Địa chỉ video | Giữ lại để dịch lại mà không phải quét lại |
 | Bản dịch | Địa chỉ video, mô hình | Mở lại video là dùng ngay |
+| Bảng thuật ngữ | Trang web, cộng một bảng chung | Người dùng tự nhập; mục nào có chữ gốc trong lô thì gửi kèm lô đó tới nhà cung cấp dịch |
 | Cài đặt | Máy này | Nhà cung cấp, mô hình, tốc độ quét (mặc định 8x), ngôn ngữ nguồn và đích |
 
 Giữ tối đa 50 video, xoá cái quét lâu nhất. Con số tạm, tác giả chưa chốt.

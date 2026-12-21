@@ -15,7 +15,10 @@ export interface OverlayCuesMsg {
   cues: Cue[];
   /** Subtitle region as fractions of the video box; also used to find the video under it. */
   region: RegionFrac;
-  /** Show each cue this many seconds earlier than its scanned time (`Settings.cueLeadSeconds`). */
+  /**
+   * Show each cue this many seconds earlier than its stored time: `Settings.cueLeadSeconds` minus the episode's timing
+   * offset (`leadWithOffset` in lib/timing-offset.ts), so it may be negative.
+   */
   cueLeadSeconds: number;
   /**
    * The episode these cues belong to (`episodeKey` in lib/store.ts). When the page moves to another video without a
@@ -180,12 +183,29 @@ export function isOverlayStyleMsg(m: unknown): m is OverlayStyleMsg {
   );
 }
 
+/**
+ * Show or hide the translation on the page (the `toggle-overlay` shortcut, lib/commands.ts). Reply:
+ * `OverlayToggleReply`. Only toggles an overlay that has cues; without one the reply says so and the service worker
+ * shows the saved translation instead.
+ */
+export interface OverlayToggleMsg {
+  type: 'overlay-toggle';
+}
+
+export function isOverlayToggleMsg(m: unknown): m is OverlayToggleMsg {
+  return (m as { type?: unknown } | null)?.type === 'overlay-toggle';
+}
+
+/** `visible`: the new state. `no-overlay`: nothing translated is drawn in this tab. */
+export type OverlayToggleReply = { ok: true; visible: boolean } | { ok: false; reason: 'no-overlay' };
+
 /** Whether the style mode is on now, or why it could not start. */
 export type OverlayStyleReply = { ok: true; on: boolean } | { ok: false; reason: 'no-video' };
 
 /**
  * Content script -> service worker: the user changed the caption style on the page (C-11). The worker stores it for
- * the origin of `url`; null goes back to the default. Reply: the stored `CaptionStyle`.
+ * the origin of the sender's page (from `sender`, not `url`, which it ignores); null goes back to the default. Reply:
+ * the stored `CaptionStyle`.
  */
 export interface CaptionStylePutMsg {
   to: 'bg';
@@ -223,6 +243,55 @@ export function isCaptionStyleModeMsg(m: unknown): m is CaptionStyleModeMsg {
 /** `on`/`off`: the mode is now on or off. `no-video`: no video on the page. `unavailable`: the tab could not be reached. */
 export interface CaptionStyleModeReply {
   result: 'on' | 'off' | 'no-video' | 'unavailable';
+}
+
+/**
+ * Popup -> service worker ("Hiện bản dịch cũ", next to an unfinished retranslation draft): show the saved translation
+ * of the video in tab `tabId`. The worker injects the overlay script there (the popup's activeTab grant) and sends it
+ * the episode's live cues, never the draft, the way a finished run does. No API call, no run. Reply:
+ * `OverlayShowSavedReply`.
+ */
+export interface OverlayShowSavedMsg {
+  to: 'bg';
+  type: 'overlay-show-saved';
+  tabId: number;
+}
+
+export function isOverlayShowSavedMsg(m: unknown): m is OverlayShowSavedMsg {
+  const o = m as { to?: unknown; type?: unknown; tabId?: unknown } | null;
+  return o?.to === 'bg' && o.type === 'overlay-show-saved' && typeof o.tabId === 'number';
+}
+
+/**
+ * `shown`: drawn on a video. `no-video`: sent, but no video qualified yet (the overlay keeps the cues and waits for
+ * one). `no-episode`: nothing translated is saved for the tab's video. `unavailable`: the tab could not be reached.
+ */
+export interface OverlayShowSavedReply {
+  result: 'shown' | 'no-video' | 'no-episode' | 'unavailable';
+}
+
+/** What `showSavedOverlay` needs from the service worker. */
+export interface ShowSavedDeps {
+  /** The tab's URL, or undefined when it cannot be read. */
+  tabUrl(tabId: number): Promise<string | undefined>;
+  /** The saved translation for the video at `url` as an overlay message (live cues only), or null. */
+  lookup(url: string): Promise<OverlayCuesMsg | null>;
+  /** Injects the overlay and sends it `msg`: the job's own ready step. Throws when the tab refused. */
+  show(tabId: number, msg: OverlayCuesMsg): Promise<{ pending?: boolean }>;
+}
+
+/** Handles `overlay-show-saved`: the lookup the overlay uses, then the send the job uses. Never throws. */
+export async function showSavedOverlay(tabId: number, deps: ShowSavedDeps): Promise<OverlayShowSavedReply> {
+  const url = await deps.tabUrl(tabId).catch(() => undefined);
+  if (!url) return { result: 'unavailable' };
+  const msg = await deps.lookup(url).catch(() => null);
+  if (!msg) return { result: 'no-episode' };
+  try {
+    const outcome = await deps.show(tabId, msg);
+    return { result: outcome.pending ? 'no-video' : 'shown' };
+  } catch {
+    return { result: 'unavailable' };
+  }
 }
 
 /** Remove the overlay: no element or page listener is left. A later `overlay-cues` creates it again. */
@@ -268,7 +337,7 @@ export const OVERLAY_DIAG_KEY = 'overlayDiag';
 /**
  * Content script -> service worker, when the page URL now names another episode than the one shown (a site that
  * changes video without a reload). Reply: the `OverlayCuesMsg` for that episode, or null when nothing translated is
- * saved for it.
+ * saved for it. The worker looks up the sender's page as the browser reports it, not `url` (kept for older callers).
  */
 export interface OverlayLookupMsg {
   to: 'bg';
@@ -284,6 +353,8 @@ export function isOverlayLookupMsg(m: unknown): m is OverlayLookupMsg {
 /**
  * Content script -> service worker, when the user edited a line on the overlay (B-06). The worker saves it into the
  * episode (`episodeKey`, or the one `url` names) with `edited: true`. Reply: `SaveEditResult` from lib/cue-edit.ts.
+ * `edit.index` (the cue's place in the episode's list) is optional: a message without it is still valid and the cue
+ * is then found by its start, end and source, as before.
  */
 export interface OverlayEditMsg {
   to: 'bg';
@@ -305,7 +376,8 @@ export function isOverlayEditMsg(m: unknown): m is OverlayEditMsg {
     Number.isFinite(e.start) &&
     Number.isFinite(e.end) &&
     typeof e.source === 'string' &&
-    typeof e.text === 'string'
+    typeof e.text === 'string' &&
+    (e.index === undefined || (Number.isInteger(e.index) && e.index >= 0))
   );
 }
 

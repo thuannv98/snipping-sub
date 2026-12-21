@@ -1,5 +1,6 @@
-// Shared data contract (M1, extended in M2 with Cue.edited and Episode.cast, in M3 with CaptionStyle). Declarations match "Hợp đồng dữ liệu dùng chung" in docs/HANDOFF.md exactly;
-// only the comments are translated. Change it in a separate PR and notify the open tasks.
+// Shared data contract (M1, extended in M2 with Cue.edited and Episode.cast, in M3 with CaptionStyle,
+// Episode.retranslation and Episode.offsetMs). Declarations match "Hợp đồng dữ liệu dùng chung" in
+// docs/HANDOFF.md exactly; only the comments are translated. Change it in a separate PR and notify the open tasks.
 
 /** One subtitle line. Times are in seconds on the video's own clock (currentTime). */
 export interface Cue {
@@ -71,6 +72,11 @@ export interface Episode {
   key: string; // derived from the video URL, see A-03
   url: string;
   site: string; // origin, e.g. https://www.douyin.com
+  /**
+   * The page's title when the episode was scanned or imported (lib/episode-title.ts), shown in the popup's saved list.
+   * Absent: the list shows the address. Stays on this machine: never sent to a provider, exported or logged.
+   */
+  title?: string;
   scannedAt: number; // ms
   videoSeconds: number; // span of video scanned
   scanRate: number; // measured real rate
@@ -78,6 +84,27 @@ export interface Episode {
   cues: Cue[];
   translation?: { provider: string; model: string; at: number; complete: boolean };
   cast?: Cast; // character table used by the last translation (B-05)
+  /**
+   * A retranslation still in progress or cut short (lib/job.ts). `cues`, `translation` and `cast` above stay the live
+   * translation the overlay shows until this one finishes; then it replaces them and is removed.
+   */
+  retranslation?: { cues: Cue[]; translation?: Episode['translation']; cast?: Cast };
+  /**
+   * Timing offset in milliseconds, set by the user in the popup (lib/timing-offset.ts). Positive: every cue shows that
+   * much later on the video clock; negative: earlier. Absent means 0. `cues` keep their own times: the offset is
+   * applied when looking up the cue for the video time (overlay, dubbing) and when exporting a file. A rescan or an
+   * import replaces the episode and with it the offset.
+   */
+  offsetMs?: number;
+  /**
+   * Video seconds the scan covered, from the first to the last clock report, and the video's length then (absent when
+   * unknown). Absent on episodes scanned before these were recorded and on imported subtitle files. A scan starts
+   * where the video is, and can end early (the clock jumped back, the page moved on): the popup says so once
+   * (`isPartialScan` in lib/job.ts).
+   */
+  scanStart?: number;
+  scanEnd?: number;
+  duration?: number;
 }
 
 export type JobPhase = 'idle' | 'scanning' | 'translating' | 'ready' | 'error';
