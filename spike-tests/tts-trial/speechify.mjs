@@ -14,6 +14,7 @@
 //
 // Only the subtitle text is sent to Speechify. The key is read from the environment and never printed or written.
 // Files already in out/speechify/ are kept, so a second run only spends characters on what is missing.
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -139,7 +140,10 @@ const timingsFile = join(OUT, 'timings.json');
 const timings = existsSync(timingsFile) ? JSON.parse(readFileSync(timingsFile, 'utf8')) : {};
 let chars = 0;
 let calls = 0;
-const fileName = (line, voice) => `${line.custom ? 'custom-' : ''}${String(line.n).padStart(2, '0')}-${voice}.mp3`;
+// A --lines file is named by a hash of the text, so another file's line 1 never reuses this one's audio.
+const textId = (text) => createHash('sha256').update(text).digest('hex').slice(0, 10);
+const fileName = (line, voice) =>
+  line.custom ? `custom-${textId(line.text)}-${voice}.mp3` : `${String(line.n).padStart(2, '0')}-${voice}.mp3`;
 
 if (!OFFLINE) {
   for (const line of LINES) {
