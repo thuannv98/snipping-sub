@@ -8,9 +8,10 @@ import { startServer, type MockServer } from './helpers';
 
 /**
  * The region picker content script as shipped: the built `content-scripts/region.js` (see global-setup.ts) is added
- * to a mock page with a stub `chrome` (runtime messaging, storage.local, and i18n backed by the real
- * `_locales/vi/messages.json`), and messages are delivered to its `onMessage` listener the way
- * `chrome.tabs.sendMessage` would.
+ * to a mock page with a stub `chrome` (runtime messaging and i18n backed by the real `_locales/vi/messages.json`), and
+ * messages are delivered to its `onMessage` listener the way `chrome.tabs.sendMessage` would. The stub has no
+ * `storage`: the script must read and write the region through the service worker (`region-get`, `region-put`), which
+ * `sendMessage` plays here over `window.store`, keyed by the page's origin as the worker keys it by the sender's page.
  */
 const SCRIPT = fileURLToPath(new URL('../../.output/chrome-mv3/content-scripts/region.js', import.meta.url));
 const MESSAGES = JSON.parse(
@@ -81,21 +82,17 @@ async function open(page: Page, server: MockServer, stored: Record<string, unkno
             addListener: (fn: any) => listeners.push(fn),
             removeListener: (fn: any) => listeners.splice(listeners.indexOf(fn), 1),
           },
-          sendMessage: (m: unknown) => {
+          sendMessage: (m: any) => {
+            const item = `region:${location.origin}`;
+            if (m?.to === 'bg' && m.type === 'region-get') {
+              return Promise.resolve({ region: item in w.store ? structuredClone(w.store[item]) : null });
+            }
+            if (m?.to === 'bg' && m.type === 'region-put') {
+              w.store[item] = structuredClone(m.region);
+              return Promise.resolve({ ok: true });
+            }
             w.sent.push(m);
             return Promise.resolve();
-          },
-        },
-        storage: {
-          local: {
-            get: async (keys: string | string[] | null) => {
-              const ks = keys === null ? Object.keys(w.store) : Array.isArray(keys) ? keys : [keys];
-              return Object.fromEntries(ks.filter((k) => k in w.store).map((k) => [k, structuredClone(w.store[k])]));
-            },
-            set: async (items: Record<string, unknown>) => void Object.assign(w.store, structuredClone(items)),
-            remove: async (keys: string | string[]) => {
-              for (const k of Array.isArray(keys) ? keys : [keys]) delete w.store[k];
-            },
           },
         },
         i18n: { getMessage: (key: string) => messages[key]?.message ?? '' },

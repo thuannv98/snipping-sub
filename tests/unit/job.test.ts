@@ -1,12 +1,17 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   createJob,
+  DEFAULT_REGION,
   JobError,
   mergeTranslations,
+  hasPageMoved,
   isFullyTranslated,
+  isPartialScan,
   planStart,
+  STOP_WAIT_MS,
   type Job,
   type JobDeps,
+  type OverlayOutcome,
   type ScanHooks,
   type ScanOutcome,
   type ScanRequest,
@@ -69,7 +74,9 @@ interface Harness {
   /** Replaceable behaviours. */
   scan: { impl: ScanImpl };
   translate: { impl: TranslateImpl };
-  overlay: { impl: (tabId: number, msg: OverlayCuesMsg) => Promise<void> };
+  overlay: { impl: (tabId: number, msg: OverlayCuesMsg) => Promise<OverlayOutcome | void> };
+  /** The tab's current episode key (`JobDeps.pageKey`); absent by default, like a tab whose URL cannot be read. */
+  page: { key?: (tabId: number) => Promise<string | undefined> };
   /** Builds a new job on the same storage, like a restarted service worker. */
   restart(): Job;
 }
@@ -101,6 +108,7 @@ function harness(): Harness {
     scan: { impl: okScan },
     translate: { impl: okTranslate },
     overlay: { impl: async () => {} },
+    page: {},
   } as unknown as Harness;
   const deps = (): JobDeps => ({
     store,
@@ -122,6 +130,7 @@ function harness(): Harness {
       h.overlays.push({ tabId, msg });
       return h.overlay.impl(tabId, msg);
     },
+    pageKey: (tabId) => (h.page.key ? h.page.key(tabId) : Promise.resolve(undefined)),
     now: () => 1_000,
   });
   h.job = createJob(deps());
@@ -205,7 +214,7 @@ describe('full run: idle -> scanning -> translating -> ready', () => {
     await h.job.settled();
 
     expect(h.phases()).toEqual(['scanning', 'translating', 'ready']);
-    expect(h.scans).toEqual([{ tabId: TAB, region: REGION, rate: 4 }]);
+    expect(h.scans).toEqual([{ tabId: TAB, url: URL_A, region: REGION, rate: 4 }]);
     expect(h.translations[0]!.apiKey).toBe(KEY);
     const final = { phase: 'ready', tabId: TAB, episodeKey: KEY_A, progress: 1 };
     expect(await h.job.get()).toEqual(final);
@@ -255,6 +264,42 @@ describe('full run: idle -> scanning -> translating -> ready', () => {
     expect(scanning.length).toBeGreaterThan(50);
     expect(scanning.length).toBeLessThan(110);
     expect(scanning[scanning.length - 1]).toBe(1);
+  });
+
+  it('carries the OCR detail of the scan into the state, even within a 1% step (C-04)', async () => {
+    h.scan.impl = async (req, hooks) => {
+      hooks.onProgress(0.5, { slowMachine: true });
+      hooks.onProgress(0.9, { slowMachine: true, ocrLeft: 8 });
+      hooks.onProgress(0.901, { slowMachine: true, ocrLeft: 3 });
+      hooks.onProgress(0.902, { slowMachine: true, ocrLeft: 3 });
+      return okScan(req, hooks);
+    };
+    await h.job.start({ tabId: TAB, url: URL_A });
+    await h.job.settled();
+    const scanning = h.states.filter((s) => s.phase === 'scanning') as JobStatus[];
+    expect(scanning.map((s) => s.ocrLeft)).toEqual([undefined, undefined, 8, 3, undefined, undefined]);
+    expect(scanning.slice(1, 4).every((s) => s.slowMachine)).toBe(true);
+    // The translating state starts clean.
+    const tr = h.states.find((s) => s.phase === 'translating') as JobStatus;
+    expect(tr.ocrLeft).toBeUndefined();
+    expect(tr.slowMachine).toBeUndefined();
+  });
+
+  it('carries the OCR model download into the state, and drops it once the scan reports without it', async () => {
+    h.scan.impl = async (req, hooks) => {
+      hooks.onProgress(0, { modelDownload: 0 });
+      hooks.onProgress(0, { modelDownload: 0.42 });
+      hooks.onProgress(0, { modelDownload: 0.42 });
+      hooks.onProgress(0.02);
+      return okScan(req, hooks);
+    };
+    await h.job.start({ tabId: TAB, url: URL_A });
+    await h.job.settled();
+    const scanning = h.states.filter((s) => s.phase === 'scanning') as JobStatus[];
+    const seen = scanning.map((s) => s.modelDownload);
+    // The repeated 0.42 at the same progress is not broadcast again.
+    expect(seen.slice(0, 4)).toEqual([undefined, 0, 0.42, undefined]);
+    expect(seen.slice(4).every((d) => d === undefined)).toBe(true);
   });
 
   it('stores only source and timing from the scan, never a stray text', async () => {
@@ -354,6 +399,228 @@ describe('redoing saved work', () => {
     await h.job.start({ tabId: TAB, url: URL_A, mode: 'rescan' });
     await h.job.stop();
     expect(await h.store.getEpisode(KEY_A)).toEqual(saved);
+  });
+});
+
+describe('retranslate keeps the live translation until the new one is complete', () => {
+  const OLD = { provider: 'gemini', model: 'old', at: 1, complete: true };
+  const old = (over: Partial<Episode> = {}) =>
+    episode({ cues: SCANNED.map((c, i) => ({ ...c, text: `O${i + 1}` })), translation: OLD, ...over });
+  const texts = (cues: readonly Cue[] | undefined) => cues?.map((c) => c.text);
+
+  /** Answers the first line in a first batch, then fails with a 429 on the second. */
+  const failAfterFirstBatch: TranslateImpl = async (cues, _s, o) => {
+    const out = cues.map((c, k) => (k === 0 && c.text === undefined ? { ...c, text: 'N1' } : { ...c }));
+    o.onProgress?.(1, 2, out);
+    return { cues: out, errors: [], diag: '', calls: 2, failure: { code: 'quota', message: '429' } };
+  };
+
+  it('a failed retranslate leaves the old translation live and keeps the new lines in a draft', async () => {
+    await h.store.putEpisode(old());
+    h.translate.impl = failAfterFirstBatch;
+    await h.job.start({ tabId: TAB, url: URL_A, mode: 'retranslate' });
+    await h.job.settled();
+
+    expect(h.translations[0]!.cues).toEqual(SCANNED);
+    const ep = (await h.store.getEpisode(KEY_A))!;
+    expect(texts(ep.cues)).toEqual(['O1', 'O2', 'O3']);
+    expect(ep.translation).toEqual(OLD);
+    expect(texts(ep.retranslation?.cues)).toEqual(['N1', undefined, undefined]);
+    expect(ep.retranslation?.translation).toMatchObject({ complete: false });
+    expect(h.overlays).toEqual([]);
+    expect(await h.job.get()).toMatchObject({ phase: 'error', error: { code: 'quota' }, untranslated: 2 });
+    // The popup offers "Dịch tiếp", and that continues the draft.
+    expect(isFullyTranslated(ep)).toBe(false);
+    expect(planStart(ep)).toBe('translating');
+  });
+
+  it('"Dịch tiếp" after a failed retranslate sends only the draft lines left, then swaps the draft in', async () => {
+    await h.store.putEpisode(old());
+    h.translate.impl = failAfterFirstBatch;
+    await h.job.start({ tabId: TAB, url: URL_A, mode: 'retranslate' });
+    await h.job.settled();
+
+    h.translate.impl = okTranslate;
+    expect(await h.job.start({ tabId: TAB, url: URL_A })).toMatchObject({ phase: 'translating', mode: 'retranslate' });
+    await h.job.settled();
+    expect(texts(h.translations[1]!.cues)).toEqual(['N1', undefined, undefined]);
+    expect(h.translations[1]!.keep).toBe(true);
+    const ep = (await h.store.getEpisode(KEY_A))!;
+    // okTranslate answers every line it is sent; the runner keeps N1 since it already had text.
+    expect(ep.cues.map((c) => c.text)).toEqual(['V1', 'V2', 'V3']);
+    expect(ep.retranslation).toBeUndefined();
+    expect(ep.translation).toMatchObject({ model: expect.any(String), at: 1_000, complete: true });
+    expect(isFullyTranslated(ep)).toBe(true);
+    expect(h.overlays.at(-1)!.msg.cues).toEqual(ep.cues);
+    expect(await h.job.get()).toMatchObject({ phase: 'ready' });
+  });
+
+  it('a successful retranslate replaces the old translation and leaves no draft', async () => {
+    await h.store.putEpisode(old());
+    const midRun: Array<Episode | undefined> = [];
+    h.translate.impl = async (cues, _s, o) => {
+      const out = translated(cues);
+      o.onProgress?.(1, 2, out.slice(0, 2).concat(cues.slice(2).map((c) => ({ ...c }))));
+      await new Promise((r) => setTimeout(r, 0));
+      midRun.push(await h.store.getEpisode(KEY_A));
+      o.onProgress?.(2, 2, out);
+      return { cues: out, errors: [], diag: '', calls: 2 };
+    };
+    await h.job.start({ tabId: TAB, url: URL_A, mode: 'retranslate' });
+    await h.job.settled();
+
+    // Mid-run the store (and so the overlay's lookups) still has the old lines.
+    expect(texts(midRun[0]!.cues)).toEqual(['O1', 'O2', 'O3']);
+    expect(texts(midRun[0]!.retranslation?.cues)).toEqual(['V1', 'V2', undefined]);
+    const ep = (await h.store.getEpisode(KEY_A))!;
+    expect(texts(ep.cues)).toEqual(['V1', 'V2', 'V3']);
+    expect(ep.translation).toMatchObject({ complete: true, at: 1_000 });
+    expect(ep).not.toHaveProperty('retranslation');
+    expect(h.overlays.at(-1)!.msg.cues.map((c) => c.text)).toEqual(['V1', 'V2', 'V3']);
+  });
+
+  it('a stopped retranslate keeps the old translation and the batches already done', async () => {
+    await h.store.putEpisode(old());
+    const entered = deferred();
+    h.translate.impl = (cues, _s, o) => {
+      o.onProgress?.(
+        1,
+        3,
+        cues.map((c, i) => (i === 0 ? { ...c, text: 'N1' } : { ...c })),
+      );
+      entered.resolve();
+      return untilAborted(o.signal!, () => {});
+    };
+    await h.job.start({ tabId: TAB, url: URL_A, mode: 'retranslate' });
+    await entered.promise;
+    await h.job.stop();
+    await h.job.settled();
+    const ep = (await h.store.getEpisode(KEY_A))!;
+    expect(texts(ep.cues)).toEqual(['O1', 'O2', 'O3']);
+    expect(texts(ep.retranslation?.cues)).toEqual(['N1', undefined, undefined]);
+  });
+
+  it('a stop before the first batch changes nothing', async () => {
+    const saved = old();
+    await h.store.putEpisode(saved);
+    h.translate.impl = (_c, _s, o) => untilAborted(o.signal!, () => {});
+    await h.job.start({ tabId: TAB, url: URL_A, mode: 'retranslate' });
+    await h.job.stop();
+    await h.job.settled();
+    expect(await h.store.getEpisode(KEY_A)).toEqual(saved);
+  });
+
+  it('starting retranslate again throws an unfinished draft away and sends every line', async () => {
+    await h.store.putEpisode(
+      old({ retranslation: { cues: SCANNED.map((c, i) => (i === 0 ? { ...c, text: 'N1' } : { ...c })) } }),
+    );
+    await h.job.start({ tabId: TAB, url: URL_A, mode: 'retranslate' });
+    await h.job.settled();
+    expect(h.translations[0]!.cues).toEqual(SCANNED);
+    const ep = (await h.store.getEpisode(KEY_A))!;
+    expect(texts(ep.cues)).toEqual(['V1', 'V2', 'V3']);
+    expect(ep).not.toHaveProperty('retranslation');
+  });
+
+  it('a line the model leaves blank keeps its old text when the draft is swapped in', async () => {
+    await h.store.putEpisode(old());
+    h.translate.impl = async (cues) => ({
+      cues: cues.map((c, k) => (k === 1 ? { ...c } : { ...c, text: `V${k + 1}` })),
+      errors: [{ index: 1, reason: 'missing' }],
+      diag: '',
+      calls: 1,
+    });
+    await h.job.start({ tabId: TAB, url: URL_A, mode: 'retranslate' });
+    await h.job.settled();
+    const ep = (await h.store.getEpisode(KEY_A))!;
+    expect(texts(ep.cues)).toEqual(['V1', 'O2', 'V3']);
+    expect(ep.translation?.complete).toBe(true);
+    expect(ep).not.toHaveProperty('retranslation');
+    expect(await h.job.get()).toMatchObject({ phase: 'ready' });
+  });
+
+  it('a line edited on the overlay during the retranslate survives the swap', async () => {
+    await h.store.putEpisode(old());
+    const gate = deferred();
+    h.translate.impl = async (cues, _s, o) => {
+      const out = translated(cues);
+      o.onProgress?.(1, 2, out.slice(0, 1).concat(cues.slice(1).map((c) => ({ ...c }))));
+      await gate.promise;
+      o.onProgress?.(2, 2, out);
+      return { cues: out, errors: [], diag: '', calls: 2 };
+    };
+    await h.job.start({ tabId: TAB, url: URL_A, mode: 'retranslate' });
+    await new Promise((r) => setTimeout(r, 0));
+    // What the service worker's edit saver does: the edit lands on the live cues.
+    const stored = (await h.store.getEpisode(KEY_A))!;
+    const EDIT: Cue = { ...SCANNED[1]!, text: 'Sửa tay', edited: true };
+    await h.store.putEpisode({ ...stored, cues: stored.cues.map((c, i) => (i === 1 ? EDIT : c)) });
+    gate.resolve();
+    await h.job.settled();
+    const ep = (await h.store.getEpisode(KEY_A))!;
+    expect(texts(ep.cues)).toEqual(['V1', 'Sửa tay', 'V3']);
+    expect(ep.cues[1]!.edited).toBe(true);
+  });
+
+  it('the persisted state of a retranslate remembers the mode', async () => {
+    await h.store.putEpisode(old());
+    const gate = deferred();
+    h.translate.impl = async (cues, s, o) => {
+      await gate.promise;
+      return okTranslate(cues, s, o);
+    };
+    await h.job.start({ tabId: TAB, url: URL_A, mode: 'retranslate' });
+    expect(await persisted(h)).toMatchObject({ phase: 'translating', mode: 'retranslate' });
+    gate.resolve();
+    await h.job.settled();
+    expect(await persisted(h)).not.toHaveProperty('mode');
+  });
+
+  it('resume during a retranslate, before the first batch saved: retranslates again, not ready', async () => {
+    await h.store.putEpisode(old());
+    await h.session.set({
+      job: { phase: 'translating', tabId: TAB, episodeKey: KEY_A, progress: 0, mode: 'retranslate' },
+    });
+    const job = h.restart();
+    await job.resume();
+    await job.settled();
+    expect(h.translations).toHaveLength(1);
+    expect(h.translations[0]!.cues).toEqual(SCANNED);
+    expect(texts((await h.store.getEpisode(KEY_A))!.cues)).toEqual(['V1', 'V2', 'V3']);
+    expect(await job.get()).toMatchObject({ phase: 'ready' });
+  });
+
+  it('resume during a retranslate with a draft saved: continues the draft', async () => {
+    await h.store.putEpisode(
+      old({ retranslation: { cues: SCANNED.map((c, i) => (i === 0 ? { ...c, text: 'N1' } : { ...c })) } }),
+    );
+    await h.session.set({
+      job: { phase: 'translating', tabId: TAB, episodeKey: KEY_A, progress: 0.3, mode: 'retranslate' },
+    });
+    const job = h.restart();
+    await job.resume();
+    await job.settled();
+    expect(texts(h.translations[0]!.cues)).toEqual(['N1', undefined, undefined]);
+    const ep = (await h.store.getEpisode(KEY_A))!;
+    expect(texts(ep.cues)).toEqual(['V1', 'V2', 'V3']);
+    expect(ep).not.toHaveProperty('retranslation');
+  });
+
+  it('a first translation and its "Dịch tiếp" still work in place, with no draft', async () => {
+    h.translate.impl = failAfterFirstBatch;
+    await h.job.start({ tabId: TAB, url: URL_A });
+    await h.job.settled();
+    let ep = (await h.store.getEpisode(KEY_A))!;
+    expect(texts(ep.cues)).toEqual(['N1', undefined, undefined]);
+    expect(ep).not.toHaveProperty('retranslation');
+    expect(h.states.some((s) => (s as JobStatus).mode)).toBe(false);
+
+    h.translate.impl = okTranslate;
+    await h.job.start({ tabId: TAB, url: URL_A });
+    await h.job.settled();
+    ep = (await h.store.getEpisode(KEY_A))!;
+    expect(texts(ep.cues)).toEqual(['V1', 'V2', 'V3']);
+    expect(ep).not.toHaveProperty('retranslation');
   });
 });
 
@@ -618,6 +885,26 @@ describe('errors at each step', () => {
     expect(await h.job.start({ tabId: TAB, url: URL_A })).toMatchObject({ phase: 'ready' });
   });
 
+  it('ready: an overlay still waiting for its video is ready, flagged pending (the translation is saved)', async () => {
+    h.overlay.impl = async () => ({ pending: true });
+    await h.job.start({ tabId: TAB, url: URL_A });
+    await h.job.settled();
+    expect(h.phases()).toEqual(['scanning', 'translating', 'ready']);
+    expect(await h.job.get()).toEqual({
+      phase: 'ready',
+      tabId: TAB,
+      episodeKey: KEY_A,
+      progress: 1,
+      overlayPending: true,
+    });
+    expect((await h.store.getEpisode(KEY_A))?.translation?.complete).toBe(true);
+    // Shown at once next time: no flag.
+    h.overlay.impl = async () => ({});
+    await h.job.start({ tabId: TAB, url: URL_A });
+    await h.job.settled();
+    expect(await h.job.get()).toEqual({ phase: 'ready', tabId: TAB, episodeKey: KEY_A, progress: 1 });
+  });
+
   it('ready shortcut: overlay failure is an error too', async () => {
     await h.store.putEpisode(
       episode({ cues: translated(SCANNED), translation: { provider: 'gemini', model: 'm', at: 1, complete: true } }),
@@ -697,6 +984,69 @@ describe('stop', () => {
     await h.job.settled();
     expect(await h.job.get()).toMatchObject({ phase: 'idle' });
     expect(h.translations).toEqual([]);
+  });
+
+  /** A first scan whose cleanup after a stop waits on `restore`; later scans succeed. */
+  function slowCleanupScan(order: string[], restore: Promise<void>, entered: () => void): ScanImpl {
+    let n = 0;
+    return (req, hooks) => {
+      if (++n > 1) {
+        order.push('new scan');
+        return okScan(req, hooks);
+      }
+      entered();
+      return new Promise((_, reject) => {
+        hooks.signal.addEventListener('abort', () => {
+          void restore.then(() => {
+            order.push('old video restored');
+            reject(hooks.signal.reason);
+          });
+        });
+      });
+    };
+  }
+
+  it('a start right after stop waits for the stopped scan to put the video back', async () => {
+    const order: string[] = [];
+    const restore = deferred();
+    const entered = deferred();
+    h.scan.impl = slowCleanupScan(order, restore.promise, entered.resolve);
+    await h.job.start({ tabId: TAB, url: URL_A, mode: 'rescan' });
+    await entered.promise;
+    const stopped = h.job.stop();
+    await new Promise((r) => setTimeout(r, 0));
+    // The popup already shows idle, so the user can click again before the cleanup is over.
+    expect(await h.job.get()).toMatchObject({ phase: 'idle' });
+    const started = h.job.start({ tabId: TAB, url: URL_A, mode: 'rescan' });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(order).toEqual([]);
+    restore.resolve();
+    expect(await started).toMatchObject({ phase: 'scanning' });
+    await stopped;
+    await h.job.settled();
+    expect(order).toEqual(['old video restored', 'new scan']);
+    expect(await h.job.get()).toMatchObject({ phase: 'ready' });
+  });
+
+  it('a stopped run whose cleanup hangs does not keep a new start waiting forever', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const order: string[] = [];
+      const entered = deferred();
+      h.scan.impl = slowCleanupScan(order, new Promise(() => {}), entered.resolve);
+      await h.job.start({ tabId: TAB, url: URL_A });
+      await entered.promise;
+      void h.job.stop();
+      let result: JobStatus | undefined;
+      void h.job.start({ tabId: TAB, url: URL_A }).then((s) => (result = s));
+      await vi.advanceTimersByTimeAsync(STOP_WAIT_MS - 1);
+      expect(result).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(result).toMatchObject({ phase: 'scanning' });
+      expect(order).toEqual(['new scan']);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('from ready and from error: back to idle', async () => {
@@ -856,5 +1206,510 @@ describe('character table (B-05)', () => {
     const ep = (await h.store.getEpisode(KEY_A))!;
     expect(ep.cast).toBeUndefined();
     expect(ep.translation).toMatchObject({ complete: true });
+  });
+});
+
+describe('the page moves to another video during the run (C-10)', () => {
+  const KEY_B = 'douyin:7300000000000000002';
+  const movedScan: ScanImpl = async (req, hooks) => ({ ...(await okScan(req, hooks)), pageMoved: true });
+
+  it('hasPageMoved: the tab key wins when known, else the scan report', () => {
+    expect(hasPageMoved(KEY_A, KEY_A, true)).toBe(false);
+    expect(hasPageMoved(KEY_A, KEY_B, false)).toBe(true);
+    expect(hasPageMoved(KEY_A, undefined, true)).toBe(true);
+    expect(hasPageMoved(KEY_A, undefined, false)).toBe(false);
+  });
+
+  it('the scan reports a move: saved under the scanned key, ready, and flagged', async () => {
+    h.scan.impl = movedScan;
+    await h.job.start({ tabId: TAB, url: URL_A });
+    await h.job.settled();
+    expect(h.phases()).toEqual(['scanning', 'translating', 'ready']);
+    const final = { phase: 'ready', tabId: TAB, episodeKey: KEY_A, progress: 1, pageMoved: true };
+    expect(await h.job.get()).toEqual(final);
+    expect(await persisted(h)).toEqual(final);
+    expect((await h.store.getEpisode(KEY_A))?.cues.map((c) => c.text)).toEqual(['V1', 'V2', 'V3']);
+    expect(await h.store.getEpisode(KEY_B)).toBeUndefined();
+  });
+
+  it('the tab shows another video at the end: ready and flagged, even if the overlay fails', async () => {
+    h.page.key = async () => KEY_B;
+    h.overlay.impl = async () => {
+      throw new JobError('overlay', 'no reply');
+    };
+    await h.job.start({ tabId: TAB, url: URL_A });
+    await h.job.settled();
+    expect(await h.job.get()).toEqual({ phase: 'ready', tabId: TAB, episodeKey: KEY_A, progress: 1, pageMoved: true });
+    // Still handed to the overlay, which shows the cues if the user goes back to the scanned video.
+    expect(h.overlays).toHaveLength(1);
+    expect(h.overlays[0]!.msg.episodeKey).toBe(KEY_A);
+  });
+
+  it('back on the scanned video by the end: plain ready, and an overlay failure is still an error', async () => {
+    h.scan.impl = movedScan;
+    h.page.key = async () => KEY_A;
+    await h.job.start({ tabId: TAB, url: URL_A });
+    await h.job.settled();
+    expect(await h.job.get()).toEqual({ phase: 'ready', tabId: TAB, episodeKey: KEY_A, progress: 1 });
+
+    h.overlay.impl = async () => {
+      throw new JobError('overlay', 'no-video');
+    };
+    await h.job.start({ tabId: TAB, url: URL_A });
+    await h.job.settled();
+    expect(await h.job.get()).toMatchObject({ phase: 'error', error: { code: 'overlay' } });
+  });
+
+  it('start-again because the page moved: the error carries the key the page moved to', async () => {
+    h.scan.impl = async () => {
+      throw new JobError('start-again', 'The page moved to another video while OCR started', undefined, KEY_B);
+    };
+    await h.job.start({ tabId: TAB, url: URL_A });
+    await h.job.settled();
+    const st = await h.job.get();
+    expect(st).toMatchObject({ phase: 'error', tabId: TAB, episodeKey: KEY_A, movedTo: KEY_B });
+    expect(st.error?.code).toBe('start-again');
+    expect(await persisted(h)).toEqual(st);
+  });
+
+  it.each(['start-again', 'scan-stalled', 'capture', 'overlay'] as const)(
+    '%s while the tab shows another video: the error carries the tab key',
+    async (code) => {
+      h.page.key = async () => KEY_B;
+      h.scan.impl = async () => {
+        throw new JobError(code, `failed: ${code}`);
+      };
+      await h.job.start({ tabId: TAB, url: URL_A });
+      await h.job.settled();
+      expect(await h.job.get()).toMatchObject({ phase: 'error', episodeKey: KEY_A, movedTo: KEY_B, error: { code } });
+    },
+  );
+
+  it('an error on the scanned video, or with an unreadable tab key, carries no moved key', async () => {
+    h.scan.impl = async () => {
+      throw new JobError('scan-stalled', 'stalled');
+    };
+    h.page.key = async () => KEY_A;
+    await h.job.start({ tabId: TAB, url: URL_A });
+    await h.job.settled();
+    expect(await h.job.get()).not.toHaveProperty('movedTo');
+    h.page.key = async () => {
+      throw new Error('No tab with id');
+    };
+    await h.job.start({ tabId: TAB, url: URL_A });
+    await h.job.settled();
+    expect(await h.job.get()).not.toHaveProperty('movedTo');
+  });
+
+  it('a stop while the tab key is read still ends idle', async () => {
+    const gate = deferred<string | undefined>();
+    h.page.key = () => gate.promise;
+    h.scan.impl = async () => {
+      throw new JobError('scan-stalled', 'stalled');
+    };
+    await h.job.start({ tabId: TAB, url: URL_A });
+    await vi.waitFor(() => expect(h.phases()).toEqual(['scanning']));
+    await new Promise((r) => setTimeout(r, 0));
+    // The stop waits for the run to wind down, which waits for the tab key.
+    const stopped = h.job.stop();
+    await vi.waitFor(() => expect(h.phases()).toEqual(['scanning', 'idle']));
+    gate.resolve(KEY_B);
+    await stopped;
+    await h.job.settled();
+    expect(h.phases()).toEqual(['scanning', 'idle']);
+    expect(await h.job.get()).toMatchObject({ phase: 'idle' });
+  });
+
+  it('interrupted by a worker restart after the tab moved: the error carries the tab key', async () => {
+    h.page.key = async () => KEY_B;
+    await h.session.set({ job: { phase: 'scanning', tabId: TAB, episodeKey: KEY_A, progress: 0.4 } });
+    const job = h.restart();
+    await job.resume();
+    expect(await job.get()).toMatchObject({ phase: 'error', error: { code: 'interrupted' }, movedTo: KEY_B });
+  });
+
+  it('an unreadable tab key does not flag a run whose scan saw no move', async () => {
+    h.page.key = async () => {
+      throw new Error('No tab with id');
+    };
+    await h.job.start({ tabId: TAB, url: URL_A });
+    await h.job.settled();
+    expect(await h.job.get()).toEqual({ phase: 'ready', tabId: TAB, episodeKey: KEY_A, progress: 1 });
+  });
+});
+
+describe('API key bound to its server (rule 1)', () => {
+  it('fails no-key before scanning when the base URL now points at another server', async () => {
+    await h.store.putSettings({
+      provider: 'openai-compatible',
+      model: 'llama',
+      baseUrl: 'https://api.groq.com/openai/v1',
+    });
+    await h.store.putKey('openai-compatible', 'gsk-groq');
+    await h.store.putSettings({ baseUrl: undefined }); // would fall back to api.openai.com
+    const st = await h.job.start({ tabId: TAB, url: URL_A });
+    await h.job.settled();
+    expect(st).toMatchObject({ phase: 'error', error: { code: 'no-key' } });
+    expect(h.scans).toEqual([]);
+    expect(h.translations).toEqual([]);
+  });
+
+  it('hands the run the key for the server it was saved for', async () => {
+    await h.store.putSettings({
+      provider: 'openai-compatible',
+      model: 'llama',
+      baseUrl: 'https://api.groq.com/openai/v1',
+    });
+    await h.store.putKey('openai-compatible', 'gsk-groq');
+    await h.job.start({ tabId: TAB, url: URL_A });
+    await h.job.settled();
+    expect(h.translations[0]!.apiKey).toBe('gsk-groq');
+  });
+});
+
+describe('key check before the run starts', () => {
+  const GROQ = 'https://api.groq.com/openai/v1';
+  const DONE = { provider: 'gemini', model: 'm', at: 1, complete: true };
+
+  it('no key: fails no-key at once, the video is never scanned', async () => {
+    await h.store.putKey('gemini', '');
+    const st = await h.job.start({ tabId: TAB, url: URL_A });
+    await h.job.settled();
+    expect(st).toMatchObject({ phase: 'error', tabId: TAB, episodeKey: KEY_A, error: { code: 'no-key' } });
+    expect(h.phases()).toEqual(['error']);
+    expect(h.scans).toEqual([]);
+    expect(h.cleanups).toEqual([]);
+    expect(h.translations).toEqual([]);
+    expect(await h.store.getEpisode(KEY_A)).toBeUndefined();
+  });
+
+  it('the error never carries the key', async () => {
+    await h.store.putSettings({ provider: 'openai-compatible', model: 'llama', baseUrl: GROQ });
+    await h.store.putKey('openai-compatible', 'gsk-SECRET-groq');
+    await h.store.putSettings({ baseUrl: 'https://openrouter.ai/api/v1' });
+    await h.job.start({ tabId: TAB, url: URL_A });
+    await h.job.settled();
+    expect(JSON.stringify(h.states)).not.toContain('SECRET');
+    expect(JSON.stringify(await persisted(h))).not.toContain('SECRET');
+  });
+
+  it.each(['rescan', 'retranslate'] as const)('mode %s without a key: nothing scanned or written', async (mode) => {
+    const draft = { cues: SCANNED.map((c) => ({ ...c })) };
+    const saved = episode({ cues: translated(SCANNED), translation: DONE, retranslation: draft });
+    await h.store.putEpisode(saved);
+    await h.store.putKey('gemini', '');
+    expect(await h.job.start({ tabId: TAB, url: URL_A, mode })).toMatchObject({ error: { code: 'no-key' } });
+    await h.job.settled();
+    expect(h.scans).toEqual([]);
+    expect(await h.store.getEpisode(KEY_A)).toEqual(saved);
+  });
+
+  it('scanned cues without a key: fails no-key without calling the provider', async () => {
+    await h.store.putEpisode(episode());
+    await h.store.putKey('gemini', '');
+    expect(await h.job.start({ tabId: TAB, url: URL_A })).toMatchObject({ error: { code: 'no-key' } });
+    expect(h.translations).toEqual([]);
+  });
+
+  it('a complete translation is shown without a key', async () => {
+    await h.store.putEpisode(episode({ cues: translated(SCANNED), translation: DONE }));
+    await h.store.putKey('gemini', '');
+    expect(await h.job.start({ tabId: TAB, url: URL_A })).toMatchObject({ phase: 'ready' });
+    await h.job.settled();
+    expect(h.overlays).toHaveLength(1);
+  });
+
+  it('a control scan needs no key', async () => {
+    await h.store.putKey('gemini', '');
+    const job = createJob({
+      store: h.store,
+      session: { load: async () => undefined, save: async () => {} },
+      broadcast: () => {},
+      scan: async (req, hooks) => {
+        h.scans.push(req);
+        return okScan(req, hooks);
+      },
+      cleanupScan: async () => {},
+      translate: okTranslate,
+      showOverlay: async () => {},
+      saveControlScan: async () => {},
+    });
+    expect(await job.start({ tabId: TAB, url: URL_A, mode: 'control' })).toMatchObject({ phase: 'scanning' });
+    await job.settled();
+    expect(h.scans).toHaveLength(1);
+  });
+});
+
+describe('one settings snapshot for the key and the call', () => {
+  const GROQ = 'https://api.groq.com/openai/v1';
+  const OPENROUTER = 'https://openrouter.ai/api/v1';
+  let sent: Array<{ baseUrl: string | undefined; apiKey: string | undefined }>;
+
+  beforeEach(async () => {
+    await h.store.putSettings({ provider: 'openai-compatible', model: 'llama', baseUrl: GROQ });
+    await h.store.putKey('openai-compatible', 'gsk-groq');
+    sent = [];
+    h.translate.impl = (cues, s, o) => {
+      sent.push({ baseUrl: s.baseUrl, apiKey: o.apiKey });
+      return okTranslate(cues, s, o);
+    };
+  });
+
+  /** Runs a scan during which `during` changes the stored settings. */
+  async function runChanging(during: () => Promise<void>): Promise<void> {
+    h.scan.impl = async (req, hooks) => {
+      await during();
+      return okScan(req, hooks);
+    };
+    await h.job.start({ tabId: TAB, url: URL_A });
+    await h.job.settled();
+  }
+
+  it('a key saved for another server mid-run is never sent to the run’s server', async () => {
+    await runChanging(async () => {
+      await h.store.putSettings({ baseUrl: OPENROUTER });
+      await h.store.putKey('openai-compatible', 'sk-or-other');
+    });
+    // The run's snapshot still points at Groq; the OpenRouter key must not go there.
+    expect(sent).toEqual([{ baseUrl: GROQ, apiKey: undefined }]);
+  });
+
+  it('settings moved to another server mid-run: the run still gets the key of its own server', async () => {
+    await runChanging(() => h.store.putSettings({ baseUrl: OPENROUTER }).then(() => {}));
+    expect(sent).toEqual([{ baseUrl: GROQ, apiKey: 'gsk-groq' }]);
+    expect(await h.job.get()).toMatchObject({ phase: 'ready' });
+  });
+});
+
+describe('no subtitle region on the site', () => {
+  const URL_Y = 'https://www.youtube.com/watch?v=imp';
+  const KEY_Y = 'youtube:imp';
+  const imported = (over: Partial<Episode> = {}): Episode =>
+    episode({
+      key: KEY_Y,
+      url: URL_Y,
+      site: 'https://www.youtube.com',
+      cues: [
+        { start: 1, end: 2, source: '', text: 'Xin chào' },
+        { start: 3, end: 4, source: '', text: 'Tạm biệt' },
+      ],
+      translation: { provider: 'import', model: 'srt', at: 1, complete: true },
+      ...over,
+    });
+
+  it('an imported episode is shown at the default placement, without a scan or a key', async () => {
+    await h.store.putEpisode(imported());
+    await h.store.putKey('gemini', '');
+    expect(await h.job.start({ tabId: TAB, url: URL_Y })).toMatchObject({ phase: 'ready', episodeKey: KEY_Y });
+    await h.job.settled();
+    expect(h.scans).toEqual([]);
+    expect(h.translations).toEqual([]);
+    expect(h.overlays).toHaveLength(1);
+    expect(h.overlays[0]!.msg.region).toEqual(DEFAULT_REGION);
+    expect(h.overlays[0]!.msg.cues.map((c) => c.text)).toEqual(['Xin chào', 'Tạm biệt']);
+  });
+
+  it('a saved translation still uses the region the site has', async () => {
+    await h.store.putEpisode(imported({ key: KEY_A, url: URL_A }));
+    await h.job.start({ tabId: TAB, url: URL_A });
+    await h.job.settled();
+    expect(h.overlays[0]!.msg.region).toEqual(REGION);
+  });
+
+  it('scanned cues are translated and shown without a region', async () => {
+    await h.store.putEpisode(episode({ key: KEY_Y, url: URL_Y, site: 'https://www.youtube.com' }));
+    await h.job.start({ tabId: TAB, url: URL_Y });
+    await h.job.settled();
+    expect(h.phases()).toEqual(['translating', 'ready']);
+    expect(h.overlays[0]!.msg.region).toEqual(DEFAULT_REGION);
+  });
+
+  it.each(['rescan', 'control'] as const)('mode %s still needs a region', async (mode) => {
+    await h.store.putEpisode(imported());
+    const st = await h.job.start({ tabId: TAB, url: URL_Y, mode });
+    expect(st).toMatchObject({ phase: 'error', error: { code: 'no-region' } });
+    expect(h.scans).toEqual([]);
+  });
+});
+
+describe('resume after a worker restart mid-translation', () => {
+  const GROQ = 'https://api.groq.com/openai/v1';
+  const OPENROUTER = 'https://openrouter.ai/api/v1';
+  let sent: Array<{ baseUrl: string | undefined; apiKey: string | undefined }>;
+
+  beforeEach(() => {
+    sent = [];
+    h.translate.impl = (cues, s, o) => {
+      sent.push({ baseUrl: s.baseUrl, apiKey: o.apiKey });
+      return okTranslate(cues, s, o);
+    };
+  });
+
+  it('restores the tab, the episode key and the mode, and reads one new settings snapshot', async () => {
+    await h.store.putSettings({ provider: 'openai-compatible', model: 'llama', baseUrl: GROQ });
+    await h.store.putKey('openai-compatible', 'gsk-groq');
+    const live = { provider: 'openai-compatible', model: 'llama', at: 1, complete: true };
+    await h.store.putEpisode(
+      episode({
+        cues: translated(SCANNED),
+        translation: live,
+        retranslation: { cues: SCANNED.map((c) => ({ ...c })) },
+      }),
+    );
+    await h.session.set({
+      job: { phase: 'translating', tabId: TAB, episodeKey: KEY_A, progress: 0.5, mode: 'retranslate' } as JobStatus,
+    });
+    // While the worker was down the user pointed the settings at another server and saved a key for it.
+    await h.store.putSettings({ baseUrl: OPENROUTER });
+    await h.store.putKey('openai-compatible', 'sk-or');
+    const job = h.restart();
+    await job.resume();
+    expect(h.states[0]).toMatchObject({ phase: 'translating', tabId: TAB, episodeKey: KEY_A, mode: 'retranslate' });
+    await job.settled();
+    expect(h.scans).toEqual([]);
+    // Key and call from the same snapshot: the OpenRouter key goes to OpenRouter, never to Groq.
+    expect(sent).toEqual([{ baseUrl: OPENROUTER, apiKey: 'sk-or' }]);
+    expect(await job.get()).toMatchObject({ phase: 'ready', tabId: TAB, episodeKey: KEY_A });
+  });
+
+  it('a key now bound to another server: no-key at once, nothing sent', async () => {
+    await h.store.putEpisode(episode());
+    await h.session.set({ job: { phase: 'translating', tabId: TAB, episodeKey: KEY_A, progress: 0.5 } });
+    await h.store.putSettings({ provider: 'openai-compatible', model: 'llama', baseUrl: GROQ });
+    await h.store.putKey('openai-compatible', 'gsk-groq');
+    await h.store.putSettings({ baseUrl: OPENROUTER });
+    const job = h.restart();
+    await job.resume();
+    await job.settled();
+    expect(await job.get()).toMatchObject({ phase: 'error', tabId: TAB, episodeKey: KEY_A, error: { code: 'no-key' } });
+    expect(sent).toEqual([]);
+  });
+
+  it('keeps the key it was saving under, even when the stored URL now gives another key', async () => {
+    // Saved under KEY_A, with a URL whose key differs (as after a change to the key rules).
+    await h.store.putEpisode(episode({ url: 'https://www.douyin.com/video/7300000000000000002' }));
+    await h.session.set({ job: { phase: 'translating', tabId: TAB, episodeKey: KEY_A, progress: 0.5 } });
+    const job = h.restart();
+    await job.resume();
+    await job.settled();
+    expect(h.scans).toEqual([]);
+    expect(await job.get()).toMatchObject({ phase: 'ready', episodeKey: KEY_A });
+    expect((await h.store.getEpisode(KEY_A))?.translation?.complete).toBe(true);
+  });
+
+  it('never scans, even when the episode lost its lines', async () => {
+    await h.store.putEpisode(episode({ cues: [] }));
+    await h.session.set({ job: { phase: 'translating', tabId: TAB, episodeKey: KEY_A, progress: 0.5 } });
+    const job = h.restart();
+    await job.resume();
+    await job.settled();
+    expect(h.scans).toEqual([]);
+    expect(await job.get()).toMatchObject({ phase: 'error', error: { code: 'interrupted' } });
+  });
+});
+
+describe('glossary', () => {
+  const OLD = { provider: 'gemini', model: 'old', at: 1, complete: true };
+  /** The glossary each translate call got. */
+  let glossaries: Array<TranslateOptions['glossary']>;
+  beforeEach(async () => {
+    glossaries = [];
+    const inner = h.translate.impl;
+    h.translate.impl = (cues, s, o) => {
+      glossaries.push(o.glossary);
+      return inner(cues, s, o);
+    };
+    await h.store.putGlossary(null, [
+      { source: '你好', target: 'Chào chung' },
+      { source: '再见', target: 'Tạm biệt' },
+    ]);
+    await h.store.putGlossary(URL_A, [{ source: '你好', target: 'Xin chào' }]);
+  });
+
+  const MERGED = [
+    { source: '你好', target: 'Xin chào' },
+    { source: '再见', target: 'Tạm biệt' },
+  ];
+
+  it.each([
+    ['a first translation', 'auto' as const, () => episode()],
+    [
+      '"Dịch tiếp"',
+      'auto' as const,
+      () =>
+        episode({
+          cues: [{ ...SCANNED[0]!, text: 'x' }, SCANNED[1]!, SCANNED[2]!],
+          translation: { ...OLD, complete: false },
+        }),
+    ],
+    [
+      '"Dịch lại" (draft)',
+      'retranslate' as const,
+      () => episode({ cues: SCANNED.map((c, i) => ({ ...c, text: `O${i + 1}` })), translation: OLD }),
+    ],
+    [
+      'the draft left by a stopped "Dịch lại"',
+      'auto' as const,
+      () =>
+        episode({
+          cues: SCANNED.map((c, i) => ({ ...c, text: `O${i + 1}` })),
+          translation: OLD,
+          retranslation: { cues: [{ ...SCANNED[0]!, text: 'N1' }, SCANNED[1]!, SCANNED[2]!] },
+        }),
+    ],
+  ])('%s gets the site glossary over the shared one', async (_name, mode, ep) => {
+    await h.store.putEpisode(ep());
+    await h.job.start({ tabId: TAB, url: URL_A, mode });
+    await h.job.settled();
+    expect(glossaries).toEqual([MERGED]);
+  });
+
+  it('goes without one when none is saved, or when it cannot be read', async () => {
+    await h.store.putGlossary(null, []);
+    await h.store.putGlossary(URL_A, []);
+    await h.store.putEpisode(episode());
+    await h.job.start({ tabId: TAB, url: URL_A });
+    await h.job.settled();
+    expect(glossaries).toEqual([undefined]);
+
+    vi.spyOn(h.store, 'getGlossaryFor').mockRejectedValue(new Error('storage'));
+    await h.store.putEpisode(episode());
+    await h.job.start({ tabId: TAB, url: URL_A, mode: 'retranslate' });
+    await h.job.settled();
+    expect(glossaries).toEqual([undefined, undefined]);
+    expect(await h.job.get()).toMatchObject({ phase: 'ready' });
+  });
+});
+
+describe('a scan that covered clearly less than the whole video', () => {
+  it('isPartialScan: started after 5 s, or ended more than about 5% before the end; unknown length is never partial', () => {
+    expect(isPartialScan(0.1, 599.8, 600)).toBe(false);
+    expect(isPartialScan(4.9, 599.8, 600)).toBe(false);
+    expect(isPartialScan(12, 599.8, 600)).toBe(true);
+    expect(isPartialScan(0.1, 560, 600)).toBe(true);
+    expect(isPartialScan(0.1, 575, 600)).toBe(false);
+    // A short video: a couple of seconds short of the end is still the whole video.
+    expect(isPartialScan(0.1, 28.5, 30)).toBe(false);
+    expect(isPartialScan(0.1, 20, 30)).toBe(true);
+    expect(isPartialScan(undefined, undefined, undefined)).toBe(false);
+    expect(isPartialScan(12, 590, undefined)).toBe(true);
+    expect(isPartialScan(0.1, 590, undefined)).toBe(false);
+  });
+
+  it('records the span and the duration on the episode, and flags the ready state', async () => {
+    h.scan.impl = async (req, hooks) => ({ ...(await okScan(req, hooks)), videoSpan: [42, 599.8], duration: 600 });
+    await h.job.start({ tabId: TAB, url: URL_A });
+    await h.job.settled();
+    expect(await h.store.getEpisode(KEY_A)).toMatchObject({ scanStart: 42, scanEnd: 599.8, duration: 600 });
+    const final = { phase: 'ready', tabId: TAB, episodeKey: KEY_A, progress: 1, partialScan: true };
+    expect(await h.job.get()).toEqual(final);
+  });
+
+  it('a whole scan is a plain ready', async () => {
+    h.scan.impl = async (req, hooks) => ({ ...(await okScan(req, hooks)), videoSpan: [0.1, 599.8], duration: 600 });
+    await h.job.start({ tabId: TAB, url: URL_A });
+    await h.job.settled();
+    expect(await h.store.getEpisode(KEY_A)).toMatchObject({ scanStart: 0.1, scanEnd: 599.8, duration: 600 });
+    expect(await h.job.get()).toEqual({ phase: 'ready', tabId: TAB, episodeKey: KEY_A, progress: 1 });
   });
 });

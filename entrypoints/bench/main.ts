@@ -1,5 +1,6 @@
 import { browser } from 'wxt/browser';
 import { SAMPLE_LINES } from '../../lib/dataset';
+import { parseGlossary, selectGlossary, withGlossary } from '../../lib/glossary';
 import { t } from '../../lib/i18n';
 import {
   BATCH_SYSTEM,
@@ -16,6 +17,7 @@ import {
   type Preset,
 } from '../../lib/llm';
 import { createStore } from '../../lib/store';
+import { secureOriginOf } from '../../lib/base-url';
 import { fromLlmProvider } from '../../lib/translate';
 
 // API keys live in lib/store.ts only, shared with the popup. The key field starts empty and is emptied after a save,
@@ -76,19 +78,34 @@ function loadPreset(): void {
   $('note').textContent = p.note ?? '';
 }
 
+/** The bench's base URL field, if it parses and uses https: a key is only read or saved for that server (rule 1). */
+function benchBaseUrl(): string | undefined {
+  const raw = inp('baseUrl').value.trim();
+  return secureOriginOf(raw) ? raw : undefined;
+}
+
 async function renderKeyPlaceholder(): Promise<void> {
-  const has = (await store.getKey(fromLlmProvider(currentPreset().provider))) !== undefined;
-  inp('apiKey').placeholder = t(has ? 'keyPlaceholderSaved' : 'keyPlaceholderEmpty');
+  const baseUrl = benchBaseUrl();
+  const state = baseUrl ? await store.keyState(fromLlmProvider(currentPreset().provider), baseUrl) : undefined;
+  inp('apiKey').placeholder = t(
+    state?.status === 'ok'
+      ? 'keyPlaceholderSaved'
+      : state?.status === 'other-server'
+        ? 'keyPlaceholderOtherServer'
+        : 'keyPlaceholderEmpty',
+  );
 }
 
 async function persist(): Promise<void> {
   const p = currentPreset();
   const typed = inp('apiKey').value.trim();
   inp('apiKey').value = '';
-  if (typed) {
-    await store.putKey(fromLlmProvider(p.provider), typed);
+  const keyBaseUrl = benchBaseUrl();
+  if (typed && keyBaseUrl) {
+    // Bound to the server in the base URL field: the key is never read back for another one.
+    await store.putKey(fromLlmProvider(p.provider), typed, keyBaseUrl);
     await renderKeyPlaceholder();
-  }
+  } else if (typed) statusEl.textContent = 'Địa chỉ máy chủ không hợp lệ nên chưa lưu key.';
   saved = {
     presetId: p.id,
     system: $<HTMLTextAreaElement>('system').value,
@@ -185,9 +202,14 @@ async function run(): Promise<void> {
   await persist();
   const p = currentPreset();
   const model = inp('model').value.trim();
-  const apiKey = (await store.getKey(fromLlmProvider(p.provider))) ?? '';
   const baseUrl = inp('baseUrl').value.trim();
+  const baseOrigin = secureOriginOf(baseUrl);
+  if (!baseOrigin) return void (statusEl.textContent = 'Địa chỉ máy chủ không hợp lệ (cần https).');
+  // Only a key saved for this very server (rule 1).
+  const keyState = await store.keyState(fromLlmProvider(p.provider), baseUrl);
+  const apiKey = (await store.getKey(fromLlmProvider(p.provider), baseUrl)) ?? '';
   if (!model) return void (statusEl.textContent = 'Thiếu mã model.');
+  if (keyState.status === 'other-server') return void (statusEl.textContent = t('keyOtherServer'));
   if (!apiKey) return void (statusEl.textContent = 'Thiếu API key.');
   let extra: Record<string, unknown> | undefined;
   try {
@@ -197,8 +219,9 @@ async function run(): Promise<void> {
   }
 
   // A base URL outside the three built-in providers needs its own host permission.
-  const origin = new URL(baseUrl).origin + '/*';
-  const granted = await browser.permissions.request({ origins: [origin] }).catch(() => true);
+  // A request that throws was not granted: never send the key on a guess.
+  const origin = baseOrigin + '/*';
+  const granted = await browser.permissions.request({ origins: [origin] }).catch(() => false);
   if (!granted) return void (statusEl.textContent = `Chưa được cấp quyền truy cập ${origin}.`);
 
   const lines = $<HTMLTextAreaElement>('lines')
@@ -207,6 +230,10 @@ async function run(): Promise<void> {
     .filter(Boolean);
   const system = $<HTMLTextAreaElement>('system').value;
   const glossary = $<HTMLTextAreaElement>('glossary').value;
+  // Batch mode sends a glossary the way the extension does (lib/glossary.ts) when every line of it parses; otherwise,
+  // and in line mode, the text goes as it is under NAME GLOSSARY, as before.
+  const parsedGlossary = parseGlossary(glossary);
+  const glossaryEntries = parsedGlossary.ok ? parsedGlossary.entries : [];
   const contextN = Number(inp('contextN').value) || 0;
   const delayMs = Number(inp('delayMs').value) || 0;
 
@@ -236,7 +263,12 @@ async function run(): Promise<void> {
     for (let start = 0; start < lines.length && !abort.signal.aborted && !halted; start += batchSize) {
       const chunk = lines.slice(start, start + batchSize);
       statusEl.textContent = `Lô ${Math.floor(start / batchSize) + 1}/${Math.ceil(lines.length / batchSize)} (${chunk.length} dòng). Model đang dịch, có thể mất vài chục giây.`;
-      const user = buildBatchMessage(glossary, context.slice(-5), chunk, start + 1);
+      const user = glossaryEntries.length
+        ? withGlossary(
+            selectGlossary(glossaryEntries, chunk),
+            buildBatchMessage('', context.slice(-5), chunk, start + 1),
+          )
+        : buildBatchMessage(glossary, context.slice(-5), chunk, start + 1);
       let map = new Map<number, string>();
       let err = '';
       let res: Awaited<ReturnType<typeof callLlm>> | null = null;
@@ -386,24 +418,23 @@ $('copy').addEventListener('click', async () => {
 });
 presetSel.addEventListener('change', loadPreset);
 
-/** Older builds kept keys in `bench.keys`. Move any to the store (unless it already has one), then drop them. */
-async function migrateLegacyKeys(stored: Saved & { keys?: unknown }): Promise<void> {
-  if (!('keys' in stored)) return;
-  const keys = stored.keys && typeof stored.keys === 'object' ? (stored.keys as Record<string, unknown>) : {};
-  for (const [provider, key] of Object.entries(keys)) {
-    if (provider !== 'gemini' && provider !== 'anthropic' && provider !== 'openai') continue;
-    if (typeof key !== 'string' || !key.trim()) continue;
-    const target = fromLlmProvider(provider);
-    if ((await store.getKey(target)) === undefined) await store.putKey(target, key);
-  }
+/**
+ * Older builds kept keys in `bench.keys`, one per provider. The server each was used with is unknown (one OpenAI key
+ * may have served several presets, each with its own base URL override), so binding it to any server is a guess that
+ * could send it to the wrong origin (rule 1). Drop them; the user types the key again. Returns true if any was dropped.
+ */
+async function dropLegacyKeys(stored: Saved & { keys?: unknown }): Promise<boolean> {
+  if (!('keys' in stored)) return false;
+  const keys = stored.keys && typeof stored.keys === 'object' ? Object.values(stored.keys as object) : [];
   delete stored.keys;
   await browser.storage.local.set({ bench: stored });
+  return keys.some((k) => typeof k === 'string' && k.trim() !== '');
 }
 
 async function init(): Promise<void> {
   for (const p of PRESETS) presetSel.add(new Option(p.label, p.id));
   const stored = ((await browser.storage.local.get('bench')).bench as (Saved & { keys?: unknown }) | undefined) ?? {};
-  await migrateLegacyKeys(stored);
+  const dropped = await dropLegacyKeys(stored);
   saved = stored;
   if (saved.presetId && PRESETS.some((p) => p.id === saved.presetId)) presetSel.value = saved.presetId;
   $<HTMLTextAreaElement>('system').value = saved.system || DEFAULT_SYSTEM;
@@ -413,6 +444,7 @@ async function init(): Promise<void> {
   $<HTMLSelectElement>('mode').value = saved.mode ?? 'line';
   inp('batchSize').value = String(saved.batchSize ?? 100);
   loadPreset();
+  if (dropped) statusEl.textContent = 'Key cũ của trang thử đã bị xoá vì không rõ máy chủ đi kèm. Hãy nhập lại key.';
 }
 
 void init();

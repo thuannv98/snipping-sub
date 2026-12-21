@@ -64,6 +64,12 @@ export interface Autoshow {
    * with nothing awaited before it: the permission prompt needs the user gesture, and the request is its first step.
    */
   grant(origin: string): Promise<boolean>;
+  /**
+   * The service worker's half of a grant made in the popup (`createAutoshowClient`): the popup asked for the permission
+   * in its click, and this registers the overlay and adds `origin` to the list, in this module's queue. Resolves false
+   * when the permission is not held (refused, or taken back since), and changes nothing then.
+   */
+  add(origin: string): Promise<boolean>;
   /** Unregisters the overlay for `origin`, forgets it and gives its host permission back. Safe to call twice. */
   revoke(origin: string): Promise<void>;
   /** `chrome.permissions.onRemoved`: drops auto-show for every origin whose permission is gone. */
@@ -181,6 +187,16 @@ export function createAutoshow(deps: AutoshowDeps): Autoshow {
       });
     },
 
+    add(origin) {
+      if (autoshowOrigin(origin) !== origin) return Promise.resolve(false);
+      return serial(async () => {
+        if (!(await permissions.contains({ origins: [originPattern(origin)] }).catch(() => false))) return false;
+        await ensureRegistered(origin);
+        await writeList([...(await readList()), origin]);
+        return true;
+      });
+    },
+
     revoke(origin) {
       return serial(async () => {
         await forget(origin);
@@ -214,6 +230,68 @@ export function createAutoshow(deps: AutoshowDeps): Autoshow {
         // Also rewrites a stored list that held junk.
         await writeList(keep);
       });
+    },
+  };
+}
+
+/**
+ * Auto-show as the popup uses it. The service worker is the only writer of the list (lib/popup-write.ts): it reconciles
+ * at startup and follows removed permissions in its own queue, so a popup writing the list itself could interleave with
+ * it and lose a site. The popup asks for the permission (it needs the click) and sends the rest to the worker.
+ */
+export interface AutoshowClientDeps {
+  permissions: Pick<PermissionsApi, 'request'>;
+  /** Read only. */
+  storage: Pick<StorageArea, 'get'>;
+  /** Sends an auto-show write to the service worker; undefined when it did not answer. */
+  send(msg: AutoshowWriteMsg): Promise<AutoshowWriteReply | undefined>;
+}
+
+/** Auto-show writes the popup asks the service worker for. Policy rows: lib/sender-policy.ts. */
+export type AutoshowWriteMsg = { to: 'bg'; type: 'autoshow-grant' | 'autoshow-revoke'; origin: string };
+
+/** `on`: whether auto-show is on for the origin once the write is applied. */
+export type AutoshowWriteReply = { ok: true; on: boolean } | { ok: false };
+
+export function isAutoshowWriteMsg(m: unknown): m is AutoshowWriteMsg {
+  const o = m as { to?: unknown; type?: unknown } | null;
+  return o?.to === 'bg' && (o.type === 'autoshow-grant' || o.type === 'autoshow-revoke');
+}
+
+/** Applies a popup's auto-show write in the worker's `autoshow` queue. Never throws. */
+export async function applyAutoshowWrite(
+  autoshow: Pick<Autoshow, 'add' | 'revoke'>,
+  msg: AutoshowWriteMsg,
+): Promise<AutoshowWriteReply> {
+  if (typeof msg.origin !== 'string' || autoshowOrigin(msg.origin) !== msg.origin) return { ok: false };
+  try {
+    if (msg.type === 'autoshow-grant') return { ok: true, on: await autoshow.add(msg.origin) };
+    await autoshow.revoke(msg.origin);
+    return { ok: true, on: false };
+  } catch {
+    return { ok: false };
+  }
+}
+
+export function createAutoshowClient(deps: AutoshowClientDeps): Pick<Autoshow, 'list' | 'grant' | 'revoke'> {
+  return {
+    async list() {
+      const v = (await deps.storage.get(AUTOSHOW_ITEM))[AUTOSHOW_ITEM];
+      return Array.isArray(v) ? v.filter((o): o is string => typeof o === 'string' && !!autoshowOrigin(o)).sort() : [];
+    },
+
+    async grant(origin) {
+      if (autoshowOrigin(origin) !== origin) return false;
+      // First, with nothing awaited before it: the permission prompt must open inside the click.
+      if (!(await deps.permissions.request({ origins: [originPattern(origin)] }).catch(() => false))) return false;
+      const reply = await deps.send({ to: 'bg', type: 'autoshow-grant', origin });
+      if (!reply?.ok) throw new Error('Auto-show could not be turned on');
+      return reply.on;
+    },
+
+    async revoke(origin) {
+      const reply = await deps.send({ to: 'bg', type: 'autoshow-revoke', origin });
+      if (!reply?.ok) throw new Error('Auto-show could not be turned off');
     },
   };
 }

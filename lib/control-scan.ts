@@ -40,6 +40,8 @@ export interface ControlScan {
   snapMs: number;
   /** Frames sent to OCR. */
   frames?: number;
+  /** Logos learned during the control scan, stripped out of its lines when comparing (C-05). */
+  logos?: string[];
   cues: Cue[];
 }
 
@@ -113,7 +115,7 @@ const timed = (cues: readonly Cue[]): TimedLine[] => cues.map((c) => ({ start: c
 /** Compares the episode's scanned lines with the control scan of the same video, over the control scan's span. */
 export function controlReport(control: ControlScan, episode: Episode): ControlReport {
   const window: [number, number] = [control.videoStart, control.videoEnd];
-  const r = compareTimed(timed(control.cues), timed(episode.cues), { window });
+  const r = compareTimed(timed(control.cues), timed(episode.cues), { window, logos: control.logos });
   const line = (x: TimedLine): MissedLine => ({ start: x.start, text: x.text });
   const starts = episode.cues.map((c) => c.start);
   const ends = episode.cues.map((c) => c.end);

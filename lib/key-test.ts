@@ -2,19 +2,17 @@
 //
 // The key goes only into that request. It is never returned, logged or put in an error, and the outcome is a code.
 
-import { callLlm, PRESETS } from './llm';
+import { callLlm } from './llm';
 import type { MessageKey } from './i18n';
+import { resolveBaseUrl } from './store';
 import { classifyLlmError, toLlmProvider, type TranslateErrorCode } from './translate';
 import type { Settings } from './types';
 
-export type KeyTestOutcome = 'ok' | TranslateErrorCode;
+/** `other-server`: the saved key was entered for another server than the one the settings point at (rule 1). */
+export type KeyTestOutcome = 'ok' | TranslateErrorCode | 'other-server';
 
 /** The base URL `translateCues` would use for `settings`, so the test hits the same server as a real run. */
-export function resolveBaseUrl(settings: Settings): string {
-  const provider = toLlmProvider(settings.provider);
-  const preset = PRESETS.find((p) => p.provider === provider && p.model === settings.model);
-  return settings.baseUrl || preset?.baseUrl || PRESETS.find((p) => p.provider === provider)!.baseUrl;
-}
+export { resolveBaseUrl };
 
 /** The error code for a failed key test: the same mapping a translation run uses (`classifyLlmError`). */
 export function classifyKeyTestError(e: unknown): TranslateErrorCode {
@@ -44,6 +42,7 @@ export async function testKey(settings: Settings, apiKey: string | undefined): P
 const OUTCOME_MESSAGES: Record<KeyTestOutcome, MessageKey> = {
   ok: 'keyTestOk',
   'no-key': 'keyTestNoKey',
+  'other-server': 'keyOtherServer',
   'bad-key': 'keyTestBadKey',
   quota: 'keyTestQuota',
   network: 'keyTestNetwork',

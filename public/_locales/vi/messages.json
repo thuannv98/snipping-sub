@@ -32,7 +32,7 @@
     "description": "Writing the region to storage failed."
   },
   "regionSaved": {
-    "message": "Đã lưu vùng phụ đề cho trang này.",
+    "message": "Đã lưu vùng phụ đề cho trang này. Mở lại tiện ích và bấm Quét và dịch.",
     "description": "Shown next to the region outline after the user accepts."
   },
   "popupTitle": {
@@ -64,11 +64,11 @@
     "description": "Popup button: scan the video again from the current position, then translate."
   },
   "actionRescanHint": {
-    "message": "Quét lại từ chỗ đang xem đến hết video, rồi dịch. Bản cũ chỉ bị thay khi quét xong.",
+    "message": "Quét lại: quét từ chỗ đang xem đến hết video rồi dịch (tốn lượt gọi API). Bản cũ chỉ bị thay khi quét xong.",
     "description": "Tooltip of the rescan button."
   },
   "actionRetranslateHint": {
-    "message": "Giữ các câu đã quét, dịch lại toàn bộ. Câu bạn đã sửa tay được giữ nguyên.",
+    "message": "Dịch lại: giữ các câu đã quét, gửi cả video đi dịch lại (tốn lượt gọi API cho mọi câu). Câu bạn đã sửa tay được giữ nguyên.",
     "description": "Tooltip of the retranslate button."
   },
   "phaseScanning": {
@@ -79,20 +79,68 @@
     "message": "Đang dịch: $1%",
     "description": "Progress text while translating. $1 is a percentage."
   },
+  "phaseOtherTabScanning": {
+    "message": "Đang quét một video ở thẻ khác. Bấm Dừng sẽ dừng lượt đó.",
+    "description": "A scan runs on another tab than the one the popup opened on."
+  },
+  "phaseOtherTabTranslating": {
+    "message": "Đang dịch một video ở thẻ khác. Bấm Dừng sẽ dừng lượt đó.",
+    "description": "A translation runs on another tab than the one the popup opened on."
+  },
+  "phaseScanningOcr": {
+    "message": "Đã tua xong, đang đọc nốt $1 khung: $2%",
+    "description": "Progress text once the video has finished fast-forwarding and OCR reads the frames still queued (C-04). $1 is the number of frames left, $2 a percentage."
+  },
+  "phaseStartingOcr": {
+    "message": "Đã tải xong mô hình, đang khởi động bộ đọc chữ...",
+    "description": "Progress text once the OCR model has downloaded, while the OCR engine starts up before the first scan."
+  },
+  "phaseLoadingModel": {
+    "message": "Đang tải mô hình đọc chữ (khoảng 6 MB, chỉ tải một lần): $1%",
+    "description": "Progress text while the OCR model downloads before the first scan, or after its local copy was lost. $1 is the percentage downloaded."
+  },
+  "noticePartialScan": {
+    "message": "Lượt quét không đi hết video (bắt đầu giữa chừng hoặc dừng sớm), nên có thể thiếu phụ đề ở đầu hoặc cuối. Muốn đủ thì tua về đầu video rồi bấm Quét lại.",
+    "description": "Shown on the ready state when the scan covered clearly less than the whole video."
+  },
+  "noticeSlowMachine": {
+    "message": "Máy này đọc chữ chậm nên lượt quét sẽ lâu hơn. Cứ để nó chạy, tiện ích tự chỉnh tốc độ tua. Muốn nhanh hơn ở lượt sau thì bật \"Đọc chữ bằng AI qua mạng\" trong Cài đặt (ảnh vùng phụ đề sẽ được gửi cho nhà cung cấp AI).",
+    "description": "Shown once per machine, during a scan where OCR runs on WASM or the scan stays at 2x or slower (C-04). Suggests cloud OCR."
+  },
   "phaseWaitingServer": {
     "message": "Máy chủ dịch đang bận, thử lại sau $1 giây (đã dịch $2%)",
     "description": "While translating, the provider answered 5xx or the network failed and the run waits before retrying. $1 is the seconds left, $2 the percentage done."
+  },
+  "phaseWaitingNetwork": {
+    "message": "Mất kết nối tới nhà cung cấp, thử lại sau $1 giây (đã dịch $2%)",
+    "description": "While translating, the provider could not be reached (offline, or the host blocked) and the run waits before retrying. $1 is the seconds left, $2 the percentage done."
+  },
+  "phaseWaitingQuota": {
+    "message": "Đã chạm giới hạn số lần gọi, thử lại sau $1 giây (đã dịch $2%)",
+    "description": "While translating, the provider answered 429 (rate limit) and the run waits once before retrying. $1 is the seconds left, $2 the percentage done."
   },
   "phaseReady": {
     "message": "Bản dịch đã sẵn sàng. Bấm phát để xem, nếu không thấy thì bấm Hiện bản dịch.",
     "description": "Shown when the job is ready on this tab."
   },
+  "phaseReadyOverlayPending": {
+    "message": "Đã dịch xong. Video trên trang chưa sẵn sàng nên bản dịch sẽ tự hiện khi video hiện ra; nếu không thấy thì bấm Hiện bản dịch.",
+    "description": "Shown when the job is ready but the overlay found no video on the page yet and waits for it."
+  },
+  "phaseReadyPageMoved": {
+    "message": "Bản dịch của video vừa quét đã sẵn sàng và đã được lưu, nhưng trang đã tự chuyển sang video khác. Mở lại video vừa quét (nút quay lại của trình duyệt) để xem bản dịch.",
+    "description": "Shown when the job finished but the tab had moved on to another video (YouTube autoplay). The translation is saved under the scanned video."
+  },
   "busyHint": {
     "message": "Có thể đóng cửa sổ này, việc vẫn chạy tiếp.",
     "description": "Shown while scanning or translating."
   },
+  "progressLabel": {
+    "message": "Tiến độ",
+    "description": "Accessible name of the progress bar."
+  },
   "noTab": {
-    "message": "Mở một trang video rồi bấm lại biểu tượng extension.",
+    "message": "Mở một trang video rồi bấm lại biểu tượng tiện ích.",
     "description": "The active tab has no usable page."
   },
   "errorBadUrl": {
@@ -111,25 +159,65 @@
     "message": "Vùng phụ đề nằm ngoài phần đang hiện của trang. Cuộn cho video hiện đủ rồi thử lại.",
     "description": "Job error region-off-screen."
   },
+  "errorLiveVideo": {
+    "message": "Video này không có độ dài cố định (có thể là phát trực tiếp), nên không quét được. Hãy mở một video có độ dài rõ ràng.",
+    "description": "Job error live-video."
+  },
   "errorCapture": {
     "message": "Không chụp được hình của tab. Tải lại trang video rồi thử lại.",
     "description": "Job error capture."
   },
+  "errorOcrModel": {
+    "message": "Không tải được mô hình đọc chữ (khoảng 6 MB, chỉ cần tải một lần). Kiểm tra mạng rồi thử lại; mạng ở công ty hay trường học có thể chặn huggingface.co.",
+    "description": "Job error ocr-model: the OCR model could not be downloaded from Hugging Face."
+  },
+  "errorOcrInit": {
+    "message": "Không khởi động được bộ đọc chữ. Đóng hẳn trình duyệt, mở lại rồi thử lại; nếu vẫn lỗi, mở mục Chẩn đoán, bấm Chép rồi gửi cho người hỗ trợ.",
+    "description": "Job error ocr-init: the OCR model is there but the OCR engine (onnxruntime) could not start."
+  },
+  "errorStartAgain": {
+    "message": "Bộ đọc chữ đã sẵn sàng nhưng chưa kịp bắt đầu quét. Video chưa bị đụng tới. Bấm lại nút ở trên để quét.",
+    "description": "Job error start-again: the OCR engine took long to start (first-run model download), then the tab capture was refused or the page moved to another video. Nothing was touched; the engine is ready, so pressing again starts at once."
+  },
   "errorScan": {
-    "message": "Quét không thành công. Xem mục Chẩn đoán để biết lý do, rồi thử lại.",
+    "message": "Quét không thành công. Hãy thử lại; nếu vẫn lỗi, mở mục Chẩn đoán, bấm Chép rồi gửi cho người hỗ trợ.",
     "description": "Job error scan."
   },
+  "errorScanStalled": {
+    "message": "Lượt quét đã dừng vì video không chạy tiếp: tab bị đóng hoặc tải lại, trang chuyển đi nơi khác, hoặc mạng bị ngắt. Các câu đọc dở đã bỏ. Mở lại video rồi quét lại.",
+    "description": "Job error scan-stalled: the page stopped reporting its video clock mid-scan, or the clock stopped moving. The partial scan is discarded."
+  },
   "errorNoCues": {
-    "message": "Quét xong nhưng không đọc được câu phụ đề nào. Kiểm tra lại vùng phụ đề rồi quét lại.",
+    "message": "Quét xong nhưng không đọc được câu phụ đề nào. Kiểm tra lại vùng phụ đề.",
     "description": "Job error no-cues."
   },
   "errorInterrupted": {
-    "message": "Lượt quét bị ngắt giữa chừng, video đã về chỗ cũ. Bấm Quét và dịch để làm lại.",
+    "message": "Lượt quét bị ngắt giữa chừng, video đã về chỗ cũ.",
     "description": "Job error interrupted."
   },
   "errorOverlay": {
-    "message": "Đã dịch xong nhưng không hiện được bản dịch trên trang. Tải lại trang rồi bấm Quét và dịch.",
+    "message": "Đã dịch xong nhưng không hiện được bản dịch trên trang. Tải lại trang rồi bấm Hiện bản dịch.",
     "description": "Job error overlay."
+  },
+  "errorStorageFull": {
+    "message": "Bộ nhớ của tiện ích đã đầy, kể cả sau khi tự xoá các video cũ nhất, nên kết quả quét vừa xong chưa lưu được. Kết quả đó vẫn được giữ tạm tới khi đóng trình duyệt. Mở mục Video đã lưu và xoá bớt vài video cũ.",
+    "description": "Job error storage-full: chrome.storage.local is full even after evicting older episodes, when saving a finished scan. The scan is kept in chrome.storage.session until the browser closes. The button to press comes from a hintKept* message."
+  },
+  "errorStorageFullTranslate": {
+    "message": "Bộ nhớ của tiện ích đã đầy nên lượt dịch đã dừng. Các câu đã dịch vẫn được giữ. Mở mục Video đã lưu và xoá bớt vài video cũ.",
+    "description": "Job error storage-full-translate: storage.local filled up while saving translated lines. The scan and the lines already translated are saved; only the failing batch is lost. The button to press comes from the retry hint (usually Dịch tiếp)."
+  },
+  "hintKeptScanAndTranslate": {
+    "message": "Sau đó bấm Quét và dịch để lưu kết quả quét đang giữ, không phải quét lại.",
+    "description": "After storage-full when nothing is saved for the video: the main button reads Quét và dịch and saves the kept scan."
+  },
+  "hintKeptContinue": {
+    "message": "Sau đó bấm Dịch tiếp để lưu kết quả quét đang giữ rồi dịch.",
+    "description": "After storage-full on a rescan, when the older saved scan is partly translated: the main button reads Dịch tiếp and saves the kept scan."
+  },
+  "hintKeptShow": {
+    "message": "Sau đó bấm Hiện bản dịch để lưu kết quả quét đang giữ rồi dịch.",
+    "description": "After storage-full on a rescan, when the older saved scan is translated: the main button reads Hiện bản dịch and saves the kept scan."
   },
   "errorNoKey": {
     "message": "Chưa có API key. Mở Cài đặt để nhập.",
@@ -140,11 +228,11 @@
     "description": "Job error bad-key."
   },
   "errorQuota": {
-    "message": "Đã hết hạn mức gọi của nhà cung cấp. Đợi một lúc rồi bấm Dịch tiếp.",
+    "message": "Đã hết hạn mức gọi của nhà cung cấp. Đợi một lúc rồi thử lại.",
     "description": "Job error quota. Scanned cues are kept."
   },
   "errorNetwork": {
-    "message": "Mất kết nối tới nhà cung cấp. Kiểm tra mạng rồi bấm Dịch tiếp.",
+    "message": "Mất kết nối tới nhà cung cấp. Kiểm tra mạng rồi thử lại.",
     "description": "Job error network. Scanned cues are kept."
   },
   "errorProvider": {
@@ -152,8 +240,24 @@
     "description": "Job error provider."
   },
   "errorServer": {
-    "message": "Máy chủ dịch đang quá tải, đã thử lại nhiều lần vẫn chưa được. Đợi một lúc rồi bấm Dịch tiếp.",
+    "message": "Máy chủ dịch đang quá tải, đã thử lại nhiều lần vẫn chưa được. Đợi một lúc rồi thử lại.",
     "description": "Job error server: the provider kept answering 5xx after every retry and the final round. Scanned cues and translated lines are kept."
+  },
+  "hintContinue": {
+    "message": "Bấm Dịch tiếp để dịch nốt.",
+    "description": "After a translation error, when the main button reads Dịch tiếp."
+  },
+  "hintRetranslate": {
+    "message": "Bấm Dịch lại để dịch lại.",
+    "description": "After a translation error, when the translation saved is complete and the main button only shows it: the redo row's Dịch lại tries again."
+  },
+  "hintRescan": {
+    "message": "Bấm Quét lại để làm lại.",
+    "description": "After a scan error (or a translation error on an imported file), when something is saved: the redo row's Quét lại tries again."
+  },
+  "hintScanAndTranslate": {
+    "message": "Bấm Quét và dịch để làm lại.",
+    "description": "After an error when nothing is saved for the video: the main button reads Quét và dịch."
   },
   "errorLinesLeft": {
     "message": "Còn $1 câu chưa dịch. Dịch tiếp chỉ gửi những câu này.",
@@ -174,6 +278,10 @@
   "settingsTitle": {
     "message": "Cài đặt",
     "description": "Settings section heading."
+  },
+  "settingsSavedNote": {
+    "message": "Thay đổi được lưu ngay và áp dụng từ lượt quét hoặc dịch sau.",
+    "description": "One line at the top of the settings: changes save themselves."
   },
   "settingsProvider": {
     "message": "Nhà cung cấp",
@@ -256,7 +364,7 @@
     "description": "Writing the key to storage failed."
   },
   "keyTesting": {
-    "message": "Đang kiểm tra key",
+    "message": "Đang kiểm tra key...",
     "description": "Shown while the test call runs."
   },
   "keyTestOk": {
@@ -303,6 +411,46 @@
     "message": "Thêm một lần gọi để mô hình đoán ai là ai, giúp xưng hô đúng vai. Dịch tiếp dùng lại bảng cũ, Dịch lại lập bảng mới.",
     "description": "Hint under the character table checkbox."
   },
+  "settingsOcrBackend": {
+    "message": "Đọc chữ bằng (nâng cao)",
+    "description": "Label of the advanced select choosing what the OCR runs on: automatic (WebGPU when it works) or CPU only (WASM)."
+  },
+  "settingsOcrBackendAuto": {
+    "message": "Tự động (WebGPU khi chạy được)",
+    "description": "Option of the OCR backend select: try the GPU through WebGPU, fall back to the CPU (WASM) when it fails."
+  },
+  "settingsOcrBackendWasm": {
+    "message": "Chỉ dùng CPU (chậm hơn, ổn định hơn)",
+    "description": "Option of the OCR backend select: never use the GPU; the path every earlier acceptance run used."
+  },
+  "settingsOcrBackendHint": {
+    "message": "Áp dụng từ lượt quét sau. Chỉ CPU chậm hơn nhưng là cách đã kiểm kỹ trên phụ đề thật; chọn nó nếu quét bằng WebGPU bị thiếu hoặc sai câu.",
+    "description": "Hint under the OCR backend select."
+  },
+  "settingsCloudOcr": {
+    "message": "Đọc chữ bằng AI qua mạng (thử nghiệm)",
+    "description": "Checkbox: read the subtitles with the translation model instead of the local OCR engine (experiment)."
+  },
+  "settingsCloudOcrHint": {
+    "message": "Dành cho máy quét chậm. Thay vì đọc chữ trên máy, tiện ích gửi ảnh vùng phụ đề cho nhà cung cấp AI và model đã chọn ở trên. Nhanh hơn trên máy yếu, nhưng một tập tốn khoảng 30 lần số lượt gọi API so với chỉ dịch, nên khóa miễn phí sẽ hết lượt nhanh hơn. Lô nào bị từ chối thì đọc lại trên máy. Áp dụng từ lượt quét sau.",
+    "description": "Hint under the cloud OCR checkbox."
+  },
+  "settingsOcrGpuSkipped": {
+    "message": "WebGPU đã lỗi trên máy này ($1, phiên bản $2), nên các lượt quét sau dùng CPU cho tới khi có phiên bản mới.",
+    "description": "Shown under the OCR backend select when WebGPU failed on this machine and is skipped. $1 is when it failed (settingsOcrGpuFailedStart or settingsOcrGpuFailedScan), $2 the extension version."
+  },
+  "settingsOcrGpuFailedStart": {
+    "message": "lúc khởi động",
+    "description": "Fills $1 of settingsOcrGpuSkipped: WebGPU failed its start-up check."
+  },
+  "settingsOcrGpuFailedScan": {
+    "message": "giữa lượt quét",
+    "description": "Fills $1 of settingsOcrGpuSkipped: WebGPU failed in the middle of a scan."
+  },
+  "settingsOcrGpuRetry": {
+    "message": "Thử lại WebGPU",
+    "description": "Button under the OCR backend select: forget that WebGPU failed and try it on the next scan."
+  },
   "settingsScanRate": {
     "message": "Tốc độ quét",
     "description": "Label of the scan rate choice."
@@ -336,11 +484,11 @@
     "description": "A pick is already in progress on the page."
   },
   "episodesTitle": {
-    "message": "Tập đã lưu",
+    "message": "Video đã lưu",
     "description": "Saved episodes list heading."
   },
   "episodesEmpty": {
-    "message": "Chưa có tập nào.",
+    "message": "Chưa có video nào.",
     "description": "No saved episodes."
   },
   "episodeMeta": {
@@ -354,6 +502,30 @@
   "episodeDelete": {
     "message": "Xoá",
     "description": "Button that deletes a saved episode."
+  },
+  "episodeDeleteLabel": {
+    "message": "Xoá $1",
+    "description": "Accessible name of the delete button of one saved video. $1: the video's address."
+  },
+  "episodeDeleteAsk": {
+    "message": "Xoá bản dịch đã lưu của video này? Không lấy lại được.",
+    "description": "Inline confirmation before a saved video is deleted."
+  },
+  "episodeDeleteConfirm": {
+    "message": "Xoá",
+    "description": "Button that confirms deleting a saved video."
+  },
+  "episodeDeleteCancel": {
+    "message": "Giữ lại",
+    "description": "Button that cancels deleting a saved video."
+  },
+  "episodeDeleteBusy": {
+    "message": "Video này đang được quét hoặc dịch. Bấm Dừng rồi xoá.",
+    "description": "A saved episode cannot be deleted while a run scans or translates it; nothing was deleted."
+  },
+  "episodeDeleteFailed": {
+    "message": "Không xoá được video này. Thử lại sau.",
+    "description": "Deleting a saved episode failed."
   },
   "diagTitle": {
     "message": "Chẩn đoán",
@@ -375,12 +547,24 @@
     "message": "Mở trang thử dịch",
     "description": "Opens the translation bench page (developer tool)."
   },
+  "diagSaveCrop": {
+    "message": "Lưu ảnh vùng cắt",
+    "description": "Button that saves, to a local file, the image OCR read last in the latest scan (what the tool is reading)."
+  },
+  "diagCropSaved": {
+    "message": "Đã lưu ảnh vùng cắt ($1) vào thư mục tải xuống.",
+    "description": "The crop image was saved. $1 image size in pixels, e.g. 1280x180."
+  },
+  "diagCropNone": {
+    "message": "Chưa có ảnh vùng cắt. Hãy quét một lượt trước.",
+    "description": "No crop image to save: no scan has read a frame since the browser started."
+  },
   "controlTitle": {
     "message": "Quét đối chứng",
     "description": "Diagnostics subsection heading: the control scan (1x, fixed snaps) used to count missed lines."
   },
   "controlHint": {
-    "message": "Quét ở 1x, chụp vùng phụ đề mỗi 100 ms, từ chỗ đang xem. Kết quả lưu riêng, không thay tập đã lưu và không gửi đi dịch.",
+    "message": "Quét ở 1x, chụp vùng phụ đề mỗi 100 ms, từ chỗ đang xem. Kết quả lưu riêng, không thay bản đã lưu của video và không gửi đi dịch.",
     "description": "Explains the control scan."
   },
   "controlSeconds": {
@@ -435,12 +619,60 @@
     "message": "Chọn vùng phụ đề trên trang đang mở",
     "description": "Keyboard shortcut description in chrome://extensions/shortcuts."
   },
+  "commandToggleOverlay": {
+    "message": "Hiện hoặc ẩn bản dịch trên trang đang mở",
+    "description": "Keyboard shortcut description in chrome://extensions/shortcuts: show or hide the translation overlay."
+  },
+  "commandOpenPopup": {
+    "message": "Mở cửa sổ của tiện ích",
+    "description": "Keyboard shortcut description in chrome://extensions/shortcuts: open the popup."
+  },
+  "shortcutsTitle": {
+    "message": "Phím tắt",
+    "description": "Popup settings: heading of the keyboard shortcut list."
+  },
+  "shortcutNameToggleOverlay": {
+    "message": "Hiện hoặc ẩn bản dịch",
+    "description": "Popup shortcut list: the overlay toggle command."
+  },
+  "shortcutNameToggleDub": {
+    "message": "Bật hoặc tắt lồng tiếng",
+    "description": "Popup shortcut list: the dubbing toggle command."
+  },
+  "shortcutNamePickRegion": {
+    "message": "Chọn vùng phụ đề",
+    "description": "Popup shortcut list: the region picker command."
+  },
+  "shortcutNameCaptionStyle": {
+    "message": "Chỉnh kiểu chữ",
+    "description": "Popup shortcut list: the caption style command."
+  },
+  "shortcutNameOpenPopup": {
+    "message": "Mở cửa sổ này",
+    "description": "Popup shortcut list: the command that opens the popup."
+  },
+  "shortcutUnset": {
+    "message": "chưa gán",
+    "description": "Popup shortcut list: the command has no key."
+  },
+  "shortcutUnsetHint": {
+    "message": "Phím chưa gán có thể do trùng với phím của tiện ích khác. Gán phím khác ở trang phím tắt của Chrome.",
+    "description": "Popup: shown when a command that had a suggested key has none (cleared by the user or taken by another extension)."
+  },
+  "shortcutsHint": {
+    "message": "Đổi phím ở chrome://extensions/shortcuts.",
+    "description": "Popup: where the user changes the keys."
+  },
+  "shortcutsOpen": {
+    "message": "Đổi phím tắt",
+    "description": "Popup button: opens chrome://extensions/shortcuts in a new tab."
+  },
   "autoshowOffer": {
     "message": "Tự hiện bản dịch trên trang này",
     "description": "Popup button: ask for access to this site so the saved translation shows by itself after a page reload."
   },
   "autoshowOfferHint": {
-    "message": "Cho phép extension chạy trên $1 để bản dịch đã lưu tự hiện khi tải lại trang. Chỉ xin quyền cho trang này.",
+    "message": "Cho phép tiện ích chạy trên $1 để bản dịch đã lưu tự hiện khi tải lại trang. Chỉ xin quyền cho trang này.",
     "description": "Tooltip of the auto-show button. $1 is the site's host."
   },
   "autoshowOn": {
@@ -467,12 +699,16 @@
     "message": "Gỡ",
     "description": "Button that turns auto-show off for a site and gives its access back."
   },
+  "autoshowRemoveLabel": {
+    "message": "Gỡ $1",
+    "description": "Accessible name of the remove button of one auto-show site. $1: the site's host."
+  },
   "overlayEditHint": {
     "message": "Enter: lưu · Esc: huỷ",
     "description": "Help under the field where the user edits a translated line on the video overlay."
   },
   "rescanEditedWarning": {
-    "message": "Tập này có $1 câu bạn đã sửa tay. Quét lại sẽ thay cả tập và mất các câu đã sửa.",
+    "message": "Video này có $1 câu bạn đã sửa tay. Quét lại sẽ thay cả bản dịch và mất các câu đã sửa.",
     "description": "Popup: asked before Rescan when the episode has lines the user edited. $1 = number of edited lines."
   },
   "rescanConfirm": {
@@ -482,6 +718,94 @@
   "rescanCancel": {
     "message": "Huỷ",
     "description": "Popup: button that cancels the rescan."
+  },
+  "subtitlesTitle": {
+    "message": "Tệp phụ đề",
+    "description": "Popup: collapsible section to export or import a subtitle file (SRT, WebVTT)."
+  },
+  "subtitleFormat": {
+    "message": "Định dạng",
+    "description": "Popup: label of the subtitle file format picker."
+  },
+  "subtitleFormatSrt": {
+    "message": "SRT (.srt)",
+    "description": "Popup: subtitle file format option."
+  },
+  "subtitleFormatVtt": {
+    "message": "WebVTT (.vtt)",
+    "description": "Popup: subtitle file format option."
+  },
+  "subtitleContent": {
+    "message": "Nội dung",
+    "description": "Popup: label of the picker for what the exported file holds."
+  },
+  "subtitleContentTranslation": {
+    "message": "Bản dịch",
+    "description": "Popup: export option, the translation only."
+  },
+  "subtitleContentSource": {
+    "message": "Chữ gốc",
+    "description": "Popup: export option, the original text read from the video only."
+  },
+  "subtitleContentBoth": {
+    "message": "Bản dịch và chữ gốc",
+    "description": "Popup: export option, the translation line above the original line."
+  },
+  "subtitleExport": {
+    "message": "Xuất phụ đề",
+    "description": "Popup: button that downloads the episode's subtitles as a file."
+  },
+  "subtitleExportNone": {
+    "message": "Video này chưa có câu nào để xuất.",
+    "description": "Popup: nothing saved for the video in the active tab, so there is nothing to export."
+  },
+  "subtitleExported": {
+    "message": "Đã lưu tệp $1 ($2 câu).",
+    "description": "Popup: after exporting. $1 file name, $2 number of lines written."
+  },
+  "subtitleExportEmpty": {
+    "message": "Không có câu nào có nội dung này. Hãy chọn nội dung khác.",
+    "description": "Popup: the chosen content (e.g. translation) is missing on every line."
+  },
+  "subtitleImport": {
+    "message": "Nhập phụ đề",
+    "description": "Popup: button that opens a file picker for an .srt or .vtt file."
+  },
+  "subtitleImportHint": {
+    "message": "Chọn tệp .srt hoặc .vtt của video đang mở. Câu trong tệp được lưu làm bản dịch của video này, hiện trên video mà không cần quét.",
+    "description": "Popup: explains what importing a subtitle file does."
+  },
+  "subtitleImportTooBig": {
+    "message": "Tệp quá lớn (tối đa 5 MB).",
+    "description": "Popup: the picked file is over the import size limit."
+  },
+  "subtitleImportEmpty": {
+    "message": "Không đọc được câu nào trong tệp này. Chỉ nhận tệp SRT và WebVTT.",
+    "description": "Popup: the picked file has no readable subtitle lines."
+  },
+  "importStorageFull": {
+    "message": "Bộ nhớ của tiện ích đã đầy, kể cả sau khi tự xoá các video cũ nhất. Xoá bớt vài video cũ trong mục Video đã lưu rồi nhập lại tệp.",
+    "description": "Import page: chrome.storage.local is full even after evicting older episodes; nothing was saved."
+  },
+  "subtitleImportFailed": {
+    "message": "Không đọc hoặc không lưu được tệp.",
+    "description": "Popup: reading the file or saving the episode failed."
+  },
+  "subtitleImportReplaceEdited": {
+    "message": "Video này đã có $1 câu, trong đó $2 câu bạn đã sửa tay. Nhập tệp sẽ thay tất cả bằng $3 câu trong tệp, các câu đã sửa sẽ mất.",
+    "description": "Popup: asked before an import replaces a saved episode with hand-edited lines. $1 saved lines, $2 edited lines, $3 lines in the file."
+  },
+  "subtitleImportReplaceSaved": {
+    "message": "Video này đã có $1 câu đã lưu. Nhập tệp sẽ thay tất cả bằng $2 câu trong tệp.",
+    "description": "Popup: asked before an import replaces a saved episode. $1 saved lines, $2 lines in the file."
+  },
+  "subtitleImportConfirm": {
+    "message": "Thay bằng tệp",
+    "description": "Popup: button that confirms replacing the saved episode with the imported file."
+  },
+  "subtitleImportCancel": {
+    "message": "Giữ bản cũ",
+    "description": "Popup: button that cancels the import and keeps the saved episode."
   },
   "commandToggleDub": {
     "message": "Bật hoặc tắt lồng tiếng trên trang đang mở",
@@ -524,7 +848,7 @@
     "description": "Short message on the video overlay: dubbing turned off."
   },
   "dubNoticeNoVoice": {
-    "message": "Lồng tiếng: máy chưa có giọng đọc tiếng Việt. Mở popup của extension để xem cách cài.",
+    "message": "Lồng tiếng: máy chưa có giọng đọc tiếng Việt. Bấm biểu tượng tiện ích để xem cách cài.",
     "description": "Message on the video overlay: no Vietnamese voice installed."
   },
   "dubNoticeNoSynth": {
@@ -544,11 +868,663 @@
     "description": "Settings hint for the dubbing volume factor."
   },
   "settingsDubRate": {
-    "message": "Tốc độ đọc (0,8 đến 2)",
-    "description": "Settings label: base reading speed for dubbing, a multiple of the voice's normal speed."
+    "message": "Tốc độ đọc của giọng này (0,8 đến 2)",
+    "description": "Settings label: base reading speed for dubbing, a multiple of the voice's normal speed. Stored per voice (C-06)."
   },
   "settingsDubRateHint": {
-    "message": "Mặc định 1,65: nhanh hơn giọng thường khá nhiều, hợp để theo kịp lời thoại. Câu dài được đọc nhanh thêm để kịp câu sau.",
+    "message": "Mặc định 1,65 (chọn cho giọng Linh): nhanh hơn giọng thường khá nhiều, hợp để theo kịp lời thoại. Mỗi giọng nhớ tốc độ riêng. Câu dài được đọc nhanh thêm để kịp câu sau.",
     "description": "Settings hint for the dubbing base speed."
+  },
+  "welcomeTitle": {
+    "message": "Chào bạn! Bắt đầu trong ba bước",
+    "description": "Welcome page (C-08): page title and heading."
+  },
+  "welcomeIntro": {
+    "message": "Tiện ích này đọc phụ đề in sẵn trên video rồi dịch sang tiếng Việt. Để dịch, tiện ích cần một API key của Google Gemini. Key này miễn phí, lấy trong vài phút là xong.",
+    "description": "Welcome page: intro under the heading."
+  },
+  "welcomeStep1Title": {
+    "message": "Bước 1. Lấy key miễn phí ở Google AI Studio",
+    "description": "Welcome page: step 1 heading."
+  },
+  "welcomeStep1Link": {
+    "message": "Mở trang API key của Google AI Studio",
+    "description": "Welcome page: link to the AI Studio API key page (opens a new tab)."
+  },
+  "welcomeStep1a": {
+    "message": "Bấm nút ở trên. Trang của Google mở ra trong một thẻ mới.",
+    "description": "Welcome page step 1, click 1."
+  },
+  "welcomeStep1b": {
+    "message": "Đăng nhập bằng tài khoản Google của bạn. Tài khoản Gmail là được.",
+    "description": "Welcome page step 1, click 2."
+  },
+  "welcomeStep1c": {
+    "message": "Nếu đây là lần đầu bạn vào, Google sẽ hỏi bạn có đồng ý với điều khoản sử dụng không. Đọc rồi đồng ý. Thường thì Google sẽ tự tạo sẵn cho bạn một key.",
+    "description": "Welcome page step 1, click 3. AI Studio creates a default project and key after the Terms of Service are accepted (aistudio.google.com/docs/api-key)."
+  },
+  "welcomeStep1d": {
+    "message": "Nếu trong danh sách đã có key, mở key đó ra và sao chép. Nếu chưa có, bấm nút \"Create API key\" (tạo API key) rồi làm theo hướng dẫn trên trang.",
+    "description": "Welcome page step 1, click 4. \"Create API key\" is the English button label in AI Studio; keep it in English."
+  },
+  "welcomeStep1e": {
+    "message": "Key là một chuỗi chữ và số khá dài. Hãy giữ nó như mật khẩu: đừng đăng lên mạng, đừng gửi cho người khác.",
+    "description": "Welcome page step 1, last line."
+  },
+  "welcomeStep1Note": {
+    "message": "Trang của Google có thể đổi giao diện theo thời gian. Nếu không thấy đúng tên nút như trên, hãy tìm chữ \"API key\" trên trang.",
+    "description": "Welcome page step 1: note that Google's UI may change."
+  },
+  "welcomeStep2Title": {
+    "message": "Bước 2. Dán key và kiểm tra",
+    "description": "Welcome page: step 2 heading."
+  },
+  "welcomeStep2Text": {
+    "message": "Dán key vào ô dưới đây rồi bấm \"$1\". Tiện ích sẽ lưu key và gửi thử một lời gọi rất nhỏ tới Gemini để xem key có dùng được không.",
+    "description": "Welcome page step 2. $1 is the label of the save-and-test button (welcomeKeySaveTest)."
+  },
+  "welcomeKeySaveTest": {
+    "message": "Lưu và kiểm tra key",
+    "description": "Welcome page: button that saves the pasted Gemini key and makes one small test call."
+  },
+  "welcomeKeyOk": {
+    "message": "Key dùng được. Bạn đã sẵn sàng, xem tiếp bước 3 nhé.",
+    "description": "Welcome page: the test call succeeded."
+  },
+  "welcomeOtherProvider": {
+    "message": "Trong Cài đặt, bạn đang chọn một nhà cung cấp khác. Key Gemini lưu ở đây chỉ được dùng khi bạn chọn lại Google Gemini.",
+    "description": "Welcome page: shown when the settings use a provider other than Gemini."
+  },
+  "welcomeStep3Title": {
+    "message": "Bước 3. Cách dùng",
+    "description": "Welcome page: step 3 heading."
+  },
+  "welcomeUse1": {
+    "message": "Mở một video có phụ đề in sẵn trên hình, ví dụ một tập phim trên Douyin.",
+    "description": "Welcome page step 3, line 1."
+  },
+  "welcomeUse2": {
+    "message": "Khoanh vùng phụ đề: trên trang video, nhấn Alt+Shift+R, kéo chuột quanh dòng phụ đề rồi nhấn Enter. Mỗi trang web chỉ cần làm một lần.",
+    "description": "Welcome page step 3, line 2. Alt+Shift+R is the default pick-region shortcut in wxt.config.ts."
+  },
+  "welcomeUse3": {
+    "message": "Bấm biểu tượng của tiện ích trên thanh công cụ của trình duyệt, rồi bấm \"$1\".",
+    "description": "Welcome page step 3, line 3. $1 is the main popup button label (actionScanAndTranslate)."
+  },
+  "welcomeUse4": {
+    "message": "Chờ đến khi tiện ích báo bản dịch đã sẵn sàng, rồi bấm phát để xem. Bản dịch hiện ngay trên dòng phụ đề gốc.",
+    "description": "Welcome page step 3, line 4."
+  },
+  "welcomeDataTitle": {
+    "message": "Dữ liệu của bạn đi đâu",
+    "description": "Welcome page: data section heading."
+  },
+  "welcomeDataText": {
+    "message": "Chữ phụ đề mà tiện ích đọc được được gửi tới nhà cung cấp dịch bạn chọn (mặc định là Google Gemini), kèm các mục thuật ngữ liên quan nếu bạn có lập bảng thuật ngữ. Tiện ích không gửi hình ảnh video (trừ khi bạn bật đọc chữ qua mạng, xem dưới), cũng không gửi địa chỉ trang bạn đang xem.",
+    "description": "Welcome page data point 1: what goes to the translation provider (PRIVACY.md)."
+  },
+  "welcomeDataCloudOcr": {
+    "message": "Nếu bạn bật \"Đọc chữ bằng AI qua mạng\" trong Cài đặt (tắt sẵn, dành cho máy quét chậm), ảnh vùng phụ đề được gửi tới cùng nhà cung cấp đó để đọc chữ thay cho máy bạn. Mỗi ảnh là dải chân màn hình chứa phụ đề, có thể thấy một phần cảnh phim; không có âm thanh và không có cả khung hình.",
+    "description": "Welcome page data point: cloud OCR sends subtitle-band images to the provider (PRIVACY.md)."
+  },
+  "welcomeDataVoice": {
+    "message": "Nếu bạn bật lồng tiếng và giọng đọc là giọng trực tuyến (ví dụ giọng có chữ \"Online\" hoặc \"Natural\" trên Edge, giọng \"Google\" trên Chrome), trình duyệt gửi câu đã dịch tới Microsoft hoặc Google để đọc. Giọng mặc định có thể là giọng trực tuyến. Muốn câu không rời máy, chọn một giọng ghi \"trên máy\" trong mục lồng tiếng.",
+    "description": "Welcome page data point: online dubbing voices send the translated lines to their vendor (PRIVACY.md)."
+  },
+  "welcomeDataSpeechify": {
+    "message": "Nếu bạn lưu key Speechify và chọn một giọng \"Speechify ...\", từng câu đã dịch sắp đọc được gửi tới Speechify bằng key của bạn để lấy tiếng đọc. Không có key thì không gửi gì.",
+    "description": "Welcome page data point: Speechify voices send the translated lines to Speechify (PRIVACY.md)."
+  },
+  "welcomeDataModel": {
+    "message": "Mô hình đọc chữ (khoảng 6 MB) được tải từ Hugging Face một lần, kiểm tra mã băm rồi giữ trên máy. Lượt tải đó không gửi gì về video hay về bạn; Hugging Face chỉ thấy địa chỉ IP như với mọi lượt tải tệp.",
+    "description": "Welcome page data point: the OCR model download (PRIVACY.md)."
+  },
+  "welcomeDataKey": {
+    "message": "API key chỉ được lưu trên máy này, trong trình duyệt. Tiện ích không đồng bộ key sang máy khác và chỉ dùng nó khi gọi nhà cung cấp mà key đó thuộc về.",
+    "description": "Welcome page data point 2 (HANDOFF rule 1)."
+  },
+  "welcomeDataFreeTier": {
+    "message": "Với key miễn phí, Google có thể dùng nội dung bạn gửi lên, ở đây là chữ phụ đề (và ảnh vùng phụ đề nếu bạn bật đọc chữ qua mạng), để cải thiện các sản phẩm của Google. Nếu bạn bật trả phí cho key thì Google không dùng nội dung đó.",
+    "description": "Welcome page data point 3 (SPEC B-10, Gemini pricing page)."
+  },
+  "welcomeDataLink": {
+    "message": "Xem điều khoản về dữ liệu trên trang giá của Google",
+    "description": "Welcome page: link to the Gemini pricing page, which states the data use of each tier."
+  },
+  "welcomeQuotaTitle": {
+    "message": "Gói miễn phí có giới hạn",
+    "description": "Welcome page: free quota heading."
+  },
+  "welcomeQuota": {
+    "message": "Key miễn phí chỉ được gọi một số lần nhất định mỗi ngày. Khi hết lượt, tiện ích sẽ báo cho bạn. Lượt gọi được làm mới mỗi ngày, lúc đó bạn bấm dịch tiếp là được.",
+    "description": "Welcome page: free tier daily limit. Do not put a number here: the limit is not verified (SPEC B-10)."
+  },
+  "welcomeReopen": {
+    "message": "Muốn xem lại trang này, bấm biểu tượng của tiện ích, mở Cài đặt rồi bấm \"$1\".",
+    "description": "Welcome page: how to reopen it. $1 is the popup button label (welcomeOpen)."
+  },
+  "welcomeOpen": {
+    "message": "Hướng dẫn bắt đầu",
+    "description": "Popup settings button that opens the welcome page again."
+  },
+  "dubNoticeVoiceMissing": {
+    "message": "Lồng tiếng: không thấy giọng $1 trên trình duyệt này, tạm đọc bằng giọng $2. Chọn giọng khác trong phần Cài đặt của tiện ích.",
+    "description": "Message on the video overlay, shown once: the voice the user chose is not available. $1 is the chosen voice, $2 the voice reading instead."
+  },
+  "settingsDubVoice": {
+    "message": "Giọng lồng tiếng",
+    "description": "Settings label: the voice that reads the dub (C-06)."
+  },
+  "settingsDubVoiceDefault": {
+    "message": "Mặc định ($1)",
+    "description": "Settings: first entry of the voice list, meaning no choice. $1 is the voice the default gives on this browser."
+  },
+  "settingsDubVoiceDefaultNone": {
+    "message": "Mặc định",
+    "description": "Settings: first entry of the voice list when the browser has no Vietnamese voice."
+  },
+  "settingsDubVoiceMissingOption": {
+    "message": "$1 (không có trên trình duyệt này)",
+    "description": "Settings: the chosen voice, listed although the browser does not have it. $1 is its name."
+  },
+  "settingsDubVoiceMissing": {
+    "message": "Không thấy giọng $1 trên trình duyệt này, đang đọc bằng giọng $2. Khi giọng $1 có lại, lồng tiếng tự dùng lại giọng đó.",
+    "description": "Settings: the chosen voice is missing. $1 is the chosen voice, $2 the one reading instead."
+  },
+  "settingsDubVoiceNone": {
+    "message": "Trình duyệt chưa có giọng đọc tiếng Việt nào.",
+    "description": "Settings: the browser has no Vietnamese voice."
+  },
+  "settingsDubVoiceHint": {
+    "message": "Mặc định là giọng có chữ Natural hoặc Online trong tên (giọng của Edge như HoaiMy, NamMinh), không có thì lấy giọng tiếng Việt đầu tiên. Giọng ghi \"trực tuyến\" gửi câu đã dịch tới hãng làm giọng (Microsoft hoặc Google) để đọc. Muốn câu không rời máy, chọn giọng ghi \"trên máy\".",
+    "description": "Settings hint for the dubbing voice list."
+  },
+  "settingsDubVoiceLocal": {
+    "message": "trên máy",
+    "description": "Settings: tag after a voice that runs on this device (speechSynthesis localService true)."
+  },
+  "settingsDubVoiceOnline": {
+    "message": "trực tuyến",
+    "description": "Settings: tag after a voice that runs on its vendor's servers, so the line read is sent there (localService false)."
+  },
+  "settingsDubVoiceTest": {
+    "message": "Nghe thử",
+    "description": "Settings: button that reads a sample sentence with the selected voice and speed."
+  },
+  "dubVoiceSample": {
+    "message": "Sư huynh, chúng ta phải rời khỏi đây trước khi trời tối.",
+    "description": "Sample sentence read by the preview button: a typical translated drama line."
+  },
+  "commandCaptionStyle": {
+    "message": "Chỉnh vị trí và kiểu chữ của bản dịch trên trang đang mở",
+    "description": "Keyboard shortcut description in chrome://extensions/shortcuts (C-11 caption style)."
+  },
+  "captionStyleButton": {
+    "message": "Chỉnh kiểu chữ",
+    "description": "Popup button: turns on the mode where the user moves and restyles the translated caption on the video."
+  },
+  "captionStyleOn": {
+    "message": "Kéo câu mẫu trên video để đổi chỗ, kéo mép khung để đổi bề rộng. Bảng nhỏ ở góc video chỉnh phần còn lại.",
+    "description": "Popup: the caption style mode is on; how to use it."
+  },
+  "captionStyleOff": {
+    "message": "Đã tắt chế độ chỉnh kiểu chữ.",
+    "description": "Popup: the caption style mode was turned off."
+  },
+  "captionStyleNoVideo": {
+    "message": "Không thấy video nào trên trang này để chỉnh.",
+    "description": "Popup: the caption style mode could not start because the page shows no video."
+  },
+  "captionStyleUnavailable": {
+    "message": "Không chỉnh được kiểu chữ trên trang này.",
+    "description": "Popup: the page could not be reached (a page extensions cannot run on)."
+  },
+  "captionStyleShortcut": {
+    "message": "Phím tắt: $1",
+    "description": "Popup: the keyboard shortcut that turns the caption style mode on and off. $1 is the key combination."
+  },
+  "captionSample": {
+    "message": "Câu mẫu: bản dịch sẽ hiện ở đây, đúng cỡ và màu này",
+    "description": "Sample line shown on the video while the user edits the caption style."
+  },
+  "captionPanelTitle": {
+    "message": "Kiểu chữ bản dịch",
+    "description": "Heading of the small caption style panel drawn over the video."
+  },
+  "captionSize": {
+    "message": "Cỡ chữ",
+    "description": "Caption style panel: font size slider."
+  },
+  "captionFont": {
+    "message": "Phông",
+    "description": "Caption style panel: font family list (fonts already on the computer)."
+  },
+  "captionFontSystem": {
+    "message": "Phông hệ thống",
+    "description": "Caption style font: the operating system's interface font."
+  },
+  "captionFontSans": {
+    "message": "Không chân (Arial)",
+    "description": "Caption style font: a sans-serif font such as Arial."
+  },
+  "captionFontSerif": {
+    "message": "Có chân (Georgia, Times)",
+    "description": "Caption style font: a serif font such as Georgia or Times."
+  },
+  "captionFontRounded": {
+    "message": "Nét tròn",
+    "description": "Caption style font: a rounded font, where the computer has one."
+  },
+  "captionFontMono": {
+    "message": "Đều nét (Menlo, Consolas)",
+    "description": "Caption style font: a monospaced font."
+  },
+  "captionBold": {
+    "message": "Chữ đậm",
+    "description": "Caption style panel: bold checkbox."
+  },
+  "captionColor": {
+    "message": "Màu chữ",
+    "description": "Caption style panel: text colour."
+  },
+  "captionOutline": {
+    "message": "Viền chữ",
+    "description": "Caption style panel: outline colour and thickness (0 = no outline)."
+  },
+  "captionBackground": {
+    "message": "Nền",
+    "description": "Caption style panel: background colour and opacity (0 = no background)."
+  },
+  "captionOutlineColor": {
+    "message": "Màu viền chữ",
+    "description": "Caption style panel: accessible name of the outline colour picker (read by screen readers)."
+  },
+  "captionOutlineWidth": {
+    "message": "Độ dày viền chữ",
+    "description": "Caption style panel: accessible name of the outline thickness slider (read by screen readers)."
+  },
+  "captionBackgroundColor": {
+    "message": "Màu nền",
+    "description": "Caption style panel: accessible name of the background colour picker (read by screen readers)."
+  },
+  "captionBackgroundOpacity": {
+    "message": "Độ đậm của nền",
+    "description": "Caption style panel: accessible name of the background opacity slider (read by screen readers)."
+  },
+  "captionAlign": {
+    "message": "Canh lề",
+    "description": "Caption style panel: text alignment list."
+  },
+  "captionAlignLeft": {
+    "message": "Trái",
+    "description": "Caption style alignment: left."
+  },
+  "captionAlignCenter": {
+    "message": "Giữa",
+    "description": "Caption style alignment: centre."
+  },
+  "captionAlignRight": {
+    "message": "Phải",
+    "description": "Caption style alignment: right."
+  },
+  "captionReset": {
+    "message": "Về mặc định",
+    "description": "Caption style panel: button that goes back to the default style and position."
+  },
+  "captionDone": {
+    "message": "Xong",
+    "description": "Caption style panel: button that leaves the caption style mode."
+  },
+  "captionHardToRead": {
+    "message": "Không có nền lẫn viền: chữ dễ bị chìm khi hình sáng hoặc rối. Nên bật lại một trong hai.",
+    "description": "Caption style panel: warning shown once when the user turns off both the background and the outline."
+  },
+  "phaseReadyIncomplete": {
+    "message": "Đã hiện phần đã dịch, nhưng còn $1 câu chưa dịch nên chưa hiện trên video. Bấm Dịch tiếp để dịch nốt các câu đó. Câu đã dịch có thể sửa tay ngay trên video: bấm vào câu hoặc phím E.",
+    "description": "Shown when the run ended ready but the translation is incomplete. $1 is the number of lines still without a translation."
+  },
+  "phaseReadyIncompleteNoCount": {
+    "message": "Đã hiện bản dịch, nhưng lượt dịch trước chưa xong hẳn. Bấm Dịch tiếp để hoàn tất. Câu đã dịch có thể sửa tay ngay trên video: bấm vào câu hoặc phím E.",
+    "description": "Shown when the run ended ready, the translation is marked incomplete but every line has a text."
+  },
+  "keyOtherServer": {
+    "message": "Key đã lưu được nhập cho một máy chủ khác với máy chủ đang chọn, nên không được gửi đi. Kiểm tra lại địa chỉ máy chủ, hoặc nhập lại key cho máy chủ này.",
+    "description": "Key test or settings: the saved key was entered for another server than the base URL now chosen, so it is not sent."
+  },
+  "keyOtherServerHosts": {
+    "message": "Key đã lưu dành cho $1, còn máy chủ đang chọn là $2. Key sẽ không được gửi tới $2. Kiểm tra lại địa chỉ máy chủ, hoặc nhập lại key cho máy chủ này.",
+    "description": "Settings: the saved key was entered for host $1, but calls would go to host $2."
+  },
+  "keyPlaceholderOtherServer": {
+    "message": "Key đã lưu dành cho máy chủ khác. Dán key cho máy chủ này.",
+    "description": "Placeholder of the key field when the saved key belongs to another server than the one chosen."
+  },
+  "errorKeyOtherServer": {
+    "message": "API key đã lưu được nhập cho máy chủ khác nên chưa được gửi đi. Mở Cài đặt, kiểm tra lại địa chỉ máy chủ hoặc nhập lại key.",
+    "description": "Job error no-key when a key is saved, but for another server than the one the settings point at."
+  },
+  "actionNothingToShow": {
+    "message": "Không có câu dịch để hiện",
+    "description": "Main button, disabled: the saved translation of this video has no line with any text."
+  },
+  "savedNoTranslatedText": {
+    "message": "Bản dịch đã lưu của video này không có câu nào có chữ: mọi câu đều được coi là không phải lời thoại, nên không có gì để hiện. Thường do vùng phụ đề chưa đúng: chọn lại vùng trong Cài đặt rồi bấm Quét lại.",
+    "description": "Popup: the saved episode is fully translated but every line is empty."
+  },
+  "rescanImportedWarning": {
+    "message": "Video này đang dùng $1 câu phụ đề nhập từ tệp. Quét lại sẽ thay chúng bằng chữ quét từ video rồi dịch (tốn lượt gọi API). Phụ đề đã nhập chỉ bị thay khi quét xong.",
+    "description": "Asked before a rescan replaces an episode imported from a subtitle file. $1: lines in it."
+  },
+  "draftPending": {
+    "message": "Bản dịch lại đang dở: $1/$2 câu. Bản dịch cũ vẫn là bản đang dùng trên video. Bấm Dịch tiếp để dịch nốt (tốn lượt gọi API), hoặc Hiện bản dịch cũ để xem bản cũ mà không gọi API.",
+    "description": "Popup: a retranslation was cut short. $1: draft lines translated, $2: lines in the draft."
+  },
+  "draftShowOld": {
+    "message": "Hiện bản dịch cũ",
+    "description": "Button: show the translation in use on the video, leaving the unfinished retranslation as it is."
+  },
+  "draftShowOldHint": {
+    "message": "Hiện bản dịch đang dùng lên video. Không gọi API, bản dịch lại đang dở giữ nguyên.",
+    "description": "Tooltip of the show old translation button."
+  },
+  "draftShowOldShown": {
+    "message": "Đã hiện bản dịch cũ trên video. Bản dịch dở giữ nguyên.",
+    "description": "After the show old translation button: the saved translation is drawn on the video."
+  },
+  "draftShowOldNoVideo": {
+    "message": "Đã gửi bản dịch cũ nhưng chưa thấy video nào trên trang. Bấm phát video; bản dịch sẽ hiện khi video hiện ra.",
+    "description": "After the show old translation button: sent, but no video qualified yet (the overlay waits for one)."
+  },
+  "draftShowOldNoEpisode": {
+    "message": "Không tìm thấy bản dịch đã lưu cho video đang mở ở tab này.",
+    "description": "After the show old translation button: nothing translated is saved for the tab's video."
+  },
+  "draftShowOldFailed": {
+    "message": "Không gửi được bản dịch tới trang này. Tải lại trang rồi thử lại.",
+    "description": "The show old translation button could not reach the tab."
+  },
+  "draftDiscard": {
+    "message": "Bỏ bản dịch lại đang dở",
+    "description": "Button: throw away the unfinished retranslation, keeping the old translation."
+  },
+  "draftDiscardWarning": {
+    "message": "Bỏ bản dịch lại đang dở ($1/$2 câu)? Bản dịch cũ giữ nguyên. Lượt gọi API đã dùng cho nó không lấy lại được.",
+    "description": "Inline confirmation before discarding the unfinished retranslation."
+  },
+  "draftDiscardConfirm": {
+    "message": "Bỏ bản dịch lại đang dở",
+    "description": "Confirms discarding the unfinished retranslation."
+  },
+  "draftDiscardCancel": {
+    "message": "Giữ lại",
+    "description": "Cancels discarding the unfinished retranslation."
+  },
+  "draftDiscarded": {
+    "message": "Đã bỏ bản dịch lại đang dở. Bản dịch cũ giữ nguyên.",
+    "description": "After discarding the unfinished retranslation."
+  },
+  "draftDiscardFailed": {
+    "message": "Không bỏ được bản dịch lại đang dở. Thử lại sau.",
+    "description": "Discarding the unfinished retranslation failed."
+  },
+  "subtitleImportOpenHint": {
+    "message": "Mở trang nhập ở tab mới, chọn tệp .srt hoặc .vtt ở đó. Trang riêng giúp việc nhập không bị mất khi cửa sổ này đóng lúc chọn tệp.",
+    "description": "Popup, subtitle files: the import button opens the import page in a new tab."
+  },
+  "importPageTitle": {
+    "message": "Nhập phụ đề",
+    "description": "Title of the import page."
+  },
+  "importPageTarget": {
+    "message": "Video: $1",
+    "description": "Import page: which video the file is imported for. $1: page title or address."
+  },
+  "importPagePick": {
+    "message": "Chọn tệp phụ đề",
+    "description": "Import page: button that opens the file dialog."
+  },
+  "importPageNoTarget": {
+    "message": "Không rõ video cần nhập. Mở trang video, bấm biểu tượng tiện ích, rồi bấm Nhập phụ đề trong mục Tệp phụ đề.",
+    "description": "Import page opened without a usable video address."
+  },
+  "importPageBusy": {
+    "message": "Đang có lượt quét hoặc dịch chạy. Chờ xong rồi nhập tệp.",
+    "description": "Import page: a run is active, so nothing is imported."
+  },
+  "importPageDone": {
+    "message": "Đã nhập $1 câu. Quay lại tab video, bấm biểu tượng tiện ích rồi bấm Hiện bản dịch.",
+    "description": "Import page: the file was saved. $1: lines imported."
+  },
+  "importPageBack": {
+    "message": "Quay lại video",
+    "description": "Import page: switch to the tab of the video."
+  },
+  "glossaryTitle": {
+    "message": "Bảng thuật ngữ",
+    "description": "Popup: collapsible section where the user sets fixed translations for names and terms."
+  },
+  "glossaryScope": {
+    "message": "Bảng của",
+    "description": "Popup glossary: label of the choice between this site's glossary and the shared one."
+  },
+  "glossaryTextLabel": {
+    "message": "Các mục của bảng thuật ngữ",
+    "description": "Accessible name of the glossary text box."
+  },
+  "glossaryScopeSite": {
+    "message": "Trang này ($1)",
+    "description": "Popup glossary: edit the glossary of the current site. $1: host name."
+  },
+  "glossaryScopeShared": {
+    "message": "Mọi trang (bảng chung)",
+    "description": "Popup glossary: edit the glossary shared by every site."
+  },
+  "glossaryPlaceholder": {
+    "message": "云梦 = Vân Mộng # tên nam chính",
+    "description": "Popup glossary: example shown in the empty text box. Keep the format: source = translation # note."
+  },
+  "glossaryHint": {
+    "message": "Mỗi dòng một mục: chữ gốc = cách dịch, có thể thêm # ghi chú. Bảng của trang được ưu tiên hơn bảng chung. Áp dụng từ lần dịch sau; câu đã sửa tay giữ nguyên.",
+    "description": "Popup glossary: how to write entries and when they apply."
+  },
+  "glossarySave": {
+    "message": "Lưu bảng",
+    "description": "Popup glossary: save button."
+  },
+  "glossaryCount": {
+    "message": "$1 mục.",
+    "description": "Popup glossary: number of saved entries. $1: count."
+  },
+  "glossaryEmpty": {
+    "message": "Bảng trống.",
+    "description": "Popup glossary: nothing saved."
+  },
+  "glossaryUnsaved": {
+    "message": "$1 mục, chưa lưu.",
+    "description": "Popup glossary: the text was changed and is valid but not saved. $1: count."
+  },
+  "glossaryUnsavedEmpty": {
+    "message": "Bảng trống, chưa lưu. Bấm Lưu bảng để xoá bảng đã lưu.",
+    "description": "Popup glossary: the user emptied the text box but did not save yet."
+  },
+  "glossaryHasErrors": {
+    "message": "Có $1 dòng cần sửa trước khi lưu.",
+    "description": "Popup glossary: lines with errors block saving. $1: number of lines (0 means the whole text)."
+  },
+  "glossaryIssueNoSeparator": {
+    "message": "Dòng $1: thiếu dấu = giữa chữ gốc và cách dịch.",
+    "description": "Popup glossary error. $1: line number."
+  },
+  "glossaryIssueEmptySource": {
+    "message": "Dòng $1: thiếu chữ gốc.",
+    "description": "Popup glossary error. $1: line number."
+  },
+  "glossaryIssueEmptyTarget": {
+    "message": "Dòng $1: thiếu cách dịch.",
+    "description": "Popup glossary error. $1: line number."
+  },
+  "glossaryIssueLongSource": {
+    "message": "Dòng $1: chữ gốc dài quá $2 ký tự.",
+    "description": "Popup glossary error. $1: line number, $2: limit."
+  },
+  "glossaryIssueLongTarget": {
+    "message": "Dòng $1: cách dịch dài quá $2 ký tự.",
+    "description": "Popup glossary error. $1: line number, $2: limit."
+  },
+  "glossaryIssueLongNote": {
+    "message": "Dòng $1: ghi chú dài quá $2 ký tự.",
+    "description": "Popup glossary error. $1: line number, $2: limit."
+  },
+  "glossaryIssueHanTarget": {
+    "message": "Dòng $1: cách dịch còn chữ Hán.",
+    "description": "Popup glossary error: the Vietnamese side has Chinese characters. $1: line number."
+  },
+  "glossaryIssueDuplicate": {
+    "message": "Dòng $1: chữ gốc này đã có ở dòng trên; dùng cách dịch của dòng này.",
+    "description": "Popup glossary warning: a repeated source term, the last one wins. $1: line number."
+  },
+  "glossaryIssueTooMany": {
+    "message": "Bảng có hơn $1 mục.",
+    "description": "Popup glossary error: too many entries. $1: limit."
+  },
+  "glossaryIssueTooLong": {
+    "message": "Bảng dài quá $1 ký tự.",
+    "description": "Popup glossary error: the text is too long. $1: limit."
+  },
+  "glossaryIssuesMore": {
+    "message": "Còn $1 chỗ khác cần xem.",
+    "description": "Popup glossary: more problems than listed. $1: how many more."
+  },
+  "glossarySaved": {
+    "message": "Đã lưu $1 mục.",
+    "description": "Popup glossary: saved. $1: count."
+  },
+  "glossaryCleared": {
+    "message": "Đã xoá bảng.",
+    "description": "Popup glossary: an empty glossary was saved, which removes it."
+  },
+  "glossarySaveFailed": {
+    "message": "Không lưu được bảng.",
+    "description": "Popup glossary: saving failed."
+  },
+  "glossaryTooManySites": {
+    "message": "Đã có bảng riêng cho $1 trang, không thêm được trang mới. Hãy dùng bảng chung, hoặc xoá hết các dòng trong bảng của một trang khác rồi lưu.",
+    "description": "Popup glossary: too many sites have their own glossary. $1: limit."
+  },
+  "glossaryCheck": {
+    "message": "Kiểm tra các câu đã dịch",
+    "description": "Popup glossary button: check the saved translation of this video against the glossary, without any API call."
+  },
+  "glossaryCheckHint": {
+    "message": "So bản dịch đã lưu của video này với bảng đang lưu (bảng của trang cùng bảng chung). Không gọi API, không đổi câu nào.",
+    "description": "Popup glossary: what the check button does."
+  },
+  "glossaryCheckNoEpisode": {
+    "message": "Video này chưa có câu nào đã dịch.",
+    "description": "Popup glossary check: nothing translated for this video."
+  },
+  "glossaryCheckImported": {
+    "message": "Phụ đề nhập từ tệp không có chữ gốc, nên không kiểm được.",
+    "description": "Popup glossary check: an imported subtitle file has no source text."
+  },
+  "glossaryCheckEmpty": {
+    "message": "Chưa lưu mục nào dùng được cho trang này.",
+    "description": "Popup glossary check: no saved glossary applies to this site."
+  },
+  "glossaryCheckOk": {
+    "message": "Không câu nào thiếu cách dịch trong bảng ($1 câu có thuật ngữ).",
+    "description": "Popup glossary check: every line uses the renderings. $1: lines that hold a term."
+  },
+  "glossaryCheckMisses": {
+    "message": "$1 câu có chữ gốc trong bảng nhưng bản dịch chưa dùng đúng cách dịch, ví dụ $2. Có thể là lỗi thật, cũng có thể là câu gọi bằng đại từ thay cho tên. Muốn sửa: bấm Dịch lại để dịch lại cả video theo bảng (tốn lượt gọi API, câu đã sửa tay được giữ), hoặc sửa từng câu trên video.",
+    "description": "Popup glossary check: lines that miss a rendering. $1: count, $2: examples like '#12 云梦 → Vân Mộng'."
+  },
+  "offsetLabel": {
+    "message": "Lệch thời gian phụ đề:",
+    "description": "Popup: label before the current timing offset of the episode, e.g. \"+0,3 s (muộn hơn)\"."
+  },
+  "offsetEarlier": {
+    "message": "Sớm hơn",
+    "description": "Popup: label before the buttons that show every line earlier."
+  },
+  "offsetLater": {
+    "message": "Muộn hơn",
+    "description": "Popup: label before the buttons that show every line later."
+  },
+  "offsetEarlierState": {
+    "message": "hiện sớm hơn",
+    "description": "Popup: after a negative offset value, in brackets."
+  },
+  "offsetLaterState": {
+    "message": "hiện muộn hơn",
+    "description": "Popup: after a positive offset value, in brackets."
+  },
+  "offsetEarlierHint": {
+    "message": "Hiện mọi câu sớm hơn $1",
+    "description": "Popup: tooltip of an 'earlier' step button. $1 the step, e.g. 0,1 s."
+  },
+  "offsetLaterHint": {
+    "message": "Hiện mọi câu muộn hơn $1",
+    "description": "Popup: tooltip of a 'later' step button. $1 the step, e.g. 0,1 s."
+  },
+  "offsetReset": {
+    "message": "Đặt lại",
+    "description": "Popup: button that sets the timing offset back to 0."
+  },
+  "offsetFailed": {
+    "message": "Không lưu được độ lệch. Hãy mở lại tiện ích và thử lại.",
+    "description": "Popup: the timing offset could not be saved."
+  },
+  "settingsCloudOcrPrivacy": {
+    "message": "Ảnh gửi đi là dải chân màn hình chứa phụ đề, có thể thấy một phần cảnh phim; không gửi âm thanh hay cả khung hình. Với khóa miễn phí của Gemini, Google có thể dùng dữ liệu gửi lên để cải thiện sản phẩm.",
+    "description": "Privacy note under the cloud OCR checkbox."
+  },
+  "settingsCloudOcrTerms": {
+    "message": "Điều khoản Gemini API",
+    "description": "Link text to the Gemini API terms."
+  },
+  "settingsCloudOcrChecking": {
+    "message": "Đang thử cho model đọc một ảnh mẫu…",
+    "description": "Status while the cloud OCR check runs."
+  },
+  "settingsCloudOcrOk": {
+    "message": "Đã bật. Model đọc ảnh mẫu thành: $1",
+    "description": "Cloud OCR check passed; $1 is what the model read."
+  },
+  "settingsCloudOcrFailed": {
+    "message": "Chưa bật được: model hiện tại không đọc được ảnh mẫu ($1).",
+    "description": "Cloud OCR check failed; $1 is the error or what the model read."
+  },
+  "settingsSpeechifyKey": {
+    "message": "Key Speechify (thử nghiệm, cho các giọng \"Speechify ...\")",
+    "description": "EXPERIMENT: label of the Speechify key field."
+  },
+  "settingsSpeechifyKeySave": {
+    "message": "Lưu key",
+    "description": "EXPERIMENT: save the Speechify key."
+  },
+  "settingsSpeechifyKeySet": {
+    "message": "Đã có key Speechify. Để trống rồi bấm Lưu key để xoá.",
+    "description": "EXPERIMENT: a Speechify key is stored."
+  },
+  "settingsSpeechifyKeyNone": {
+    "message": "Chưa có key Speechify: giọng Speechify sẽ không đọc.",
+    "description": "EXPERIMENT: no Speechify key stored."
+  },
+  "settingsSpeechifyPrivacy": {
+    "message": "Khi chọn giọng Speechify, từng câu đã dịch được gửi tới Speechify bằng key này để đọc thành tiếng.",
+    "description": "Privacy note under the Speechify key field."
+  },
+  "speechifyError": {
+    "message": "Speechify không đọc được: $1",
+    "description": "EXPERIMENT: a Speechify line failed; $1 is the reason (HTTP status and API error, or a network error)."
+  },
+  "speechifyBlocked": {
+    "message": "trình duyệt chặn phát tiếng, bấm vào trang một lần",
+    "description": "EXPERIMENT: reason shown when the browser blocks audio before a user click."
+  },
+  "speechifyRateLimited": {
+    "message": "Speechify đang giới hạn số lần gọi, câu này bỏ qua",
+    "description": "EXPERIMENT: reason shown when Speechify still answers 429 (rate limit) after the retries."
   }
 }

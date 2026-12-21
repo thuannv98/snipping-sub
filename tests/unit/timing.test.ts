@@ -158,6 +158,7 @@ describe('createRunTimer around the job', () => {
   it('times a run that ends in a translation error', async () => {
     const h = timedJob({ translateFails: true });
     await h.store.putRegion(URL_A, { x: 0.1, y: 0.8, w: 0.8, h: 0.1 });
+    await h.store.putKey('gemini', 'k');
     await h.click();
     expect(h.states.at(-1)?.phase).toBe('error');
     expect(h.timings[0]).toMatchObject({ outcome: 'error', scan: 27, translate: 9, total: 36.1 });
@@ -189,6 +190,7 @@ describe('createRunTimer around the job', () => {
     const area = new MemoryStorage();
     const store = createStore(area);
     await store.putRegion(URL_A, { x: 0.1, y: 0.8, w: 0.8, h: 0.1 });
+    await store.putKey('gemini', 'k');
     let clock = 0;
     const lines: RunTiming[] = [];
     const timer = createRunTimer({ now: () => clock, write: (_l, t) => void lines.push(t) });

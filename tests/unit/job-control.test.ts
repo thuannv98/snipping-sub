@@ -103,6 +103,21 @@ describe('control scan mode', () => {
     expect(h.states.at(-1)).toEqual({ phase: 'idle', tabId: TAB, episodeKey: KEY_A, progress: 0 });
   });
 
+  it('saves the logos learned by the scan with the control scan (C-05)', async () => {
+    const h = await setup({
+      scan: async () => ({
+        cues: [...CONTROL_CUES],
+        videoSeconds: 240,
+        scanRate: 1,
+        holes: [],
+        logos: ['抖音原创云梦说'],
+      }),
+    });
+    await h.job.start({ tabId: TAB, url: URL_A, mode: 'control' });
+    await h.job.settled();
+    expect((await h.controls.get(KEY_A))?.logos).toEqual(['抖音原创云梦说']);
+  });
+
   it('defaults and clamps the length', async () => {
     const h = await setup();
     await h.job.start({ tabId: TAB, url: URL_A, mode: 'control' });

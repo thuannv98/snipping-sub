@@ -1,5 +1,5 @@
 import type { CueEdit } from './cue-edit';
-import type { Cue, RegionFrac } from './types';
+import type { CaptionStyle, Cue, RegionFrac } from './types';
 
 /**
  * Messages the service worker sends to the overlay content script (`entrypoints/overlay.content/`) with
@@ -15,7 +15,10 @@ export interface OverlayCuesMsg {
   cues: Cue[];
   /** Subtitle region as fractions of the video box; also used to find the video under it. */
   region: RegionFrac;
-  /** Show each cue this many seconds earlier than its scanned time (`Settings.cueLeadSeconds`). */
+  /**
+   * Show each cue this many seconds earlier than its stored time: `Settings.cueLeadSeconds` minus the episode's timing
+   * offset (`leadWithOffset` in lib/timing-offset.ts), so it may be negative.
+   */
   cueLeadSeconds: number;
   /**
    * The episode these cues belong to (`episodeKey` in lib/store.ts). When the page moves to another video without a
@@ -24,6 +27,8 @@ export interface OverlayCuesMsg {
   episodeKey?: string;
   /** Dubbing options (B-11), so a page that shows cues by itself (auto-show, a video change) dubs as the user chose. */
   dub?: DubOptions;
+  /** Caption style for the site (C-11, `Store.getCaptionStyle`). Absent: the overlay keeps the one it has. */
+  style?: CaptionStyle;
 }
 
 /** Dubbing options (B-11), stored by the service worker (`Store.getDubOptions`). */
@@ -35,8 +40,18 @@ export interface DubOptions {
   /**
    * Base reading speed, a multiple of the voice's normal rate (`MIN_BASE_RATE..MAX_BASE_RATE` in lib/dub.ts).
    * Stored options from before this field read as `DEFAULT_BASE_RATE`; a message without it gets the default too.
+   * Since C-06 this is the fallback for a voice without its own entry in `rates` (see lib/dub-voice.ts).
    */
   rate: number;
+  /** The voice the user chose in the popup, by name (C-06). Absent: the default voice (`defaultVoice`). */
+  voice?: string;
+  /** Base reading speed per voice name (C-06), same range as `rate`. */
+  rates?: Record<string, number>;
+  /**
+   * The chosen voice the user was already told is missing (C-06), so the overlay says it once, not on every page.
+   * Cleared when the user chooses a voice again.
+   */
+  voiceMissingTold?: string;
 }
 
 /** Turn dubbing on or off in the tab, or change its options (B-11). Reply: `DubStatus`. */
@@ -70,7 +85,10 @@ export function isOverlayDubMsg(m: unknown): m is OverlayDubMsg {
     o.dub !== null &&
     typeof o.dub.on === 'boolean' &&
     Number.isFinite(o.dub.duck) &&
-    (o.dub.rate === undefined || Number.isFinite(o.dub.rate))
+    (o.dub.rate === undefined || Number.isFinite(o.dub.rate)) &&
+    (o.dub.voice === undefined || typeof o.dub.voice === 'string') &&
+    (o.dub.rates === undefined || (typeof o.dub.rates === 'object' && o.dub.rates !== null)) &&
+    (o.dub.voiceMissingTold === undefined || typeof o.dub.voiceMissingTold === 'string')
   );
 }
 
@@ -86,12 +104,28 @@ export function isDubDiagMsg(m: unknown): m is DubDiagMsg {
   return o?.to === 'bg' && o.type === 'dub-diag' && typeof o.line === 'string';
 }
 
+/**
+ * Content script -> service worker: the overlay told the user that their chosen voice is missing and which one reads
+ * instead (C-06). The worker stores it as `DubOptions.voiceMissingTold`, so other pages do not tell it again. No reply.
+ */
+export interface DubVoiceToldMsg {
+  to: 'bg';
+  type: 'dub-voice-told';
+  voice: string;
+}
+
+export function isDubVoiceToldMsg(m: unknown): m is DubVoiceToldMsg {
+  const o = m as { to?: unknown; type?: unknown; voice?: unknown } | null;
+  return o?.to === 'bg' && o.type === 'dub-voice-told' && typeof o.voice === 'string' && o.voice !== '';
+}
+
 /** `chrome.storage.local` item holding the latest dubbing diagnostic line, shown with the other diagnostic lines. */
 export const DUB_DIAG_KEY = 'dubDiag';
 
 /**
  * Popup -> service worker: change the dubbing options (B-11) and apply them to tab `tabId`. Turning on injects the
- * overlay script there (the popup's activeTab grant). Reply: `DubSetReply`.
+ * overlay script there (the popup's activeTab grant). Reply: `DubSetReply`. With no option set it re-sends the stored
+ * options: the popup stores the voice and the per-voice speeds itself (C-06), then asks for them to be applied.
  */
 export interface DubSetMsg {
   to: 'bg';
@@ -127,6 +161,139 @@ export interface DubSetReply {
   activation?: boolean;
 }
 
+/**
+ * Turn the caption style mode (C-11) on, off (`on` false) or over (`on` absent) in the tab. Without an overlay, one is
+ * made on the video under `region` (or the most likely video) to show the sample line. Reply: `OverlayStyleReply`.
+ */
+export interface OverlayStyleMsg {
+  type: 'overlay-style';
+  on?: boolean;
+  /** The site's stored style, to start from. */
+  style: CaptionStyle;
+  region?: RegionFrac;
+}
+
+export function isOverlayStyleMsg(m: unknown): m is OverlayStyleMsg {
+  const o = m as { type?: unknown; on?: unknown; style?: unknown } | null;
+  return (
+    o?.type === 'overlay-style' &&
+    (o.on === undefined || typeof o.on === 'boolean') &&
+    typeof o.style === 'object' &&
+    o.style !== null
+  );
+}
+
+/**
+ * Show or hide the translation on the page (the `toggle-overlay` shortcut, lib/commands.ts). Reply:
+ * `OverlayToggleReply`. Only toggles an overlay that has cues; without one the reply says so and the service worker
+ * shows the saved translation instead.
+ */
+export interface OverlayToggleMsg {
+  type: 'overlay-toggle';
+}
+
+export function isOverlayToggleMsg(m: unknown): m is OverlayToggleMsg {
+  return (m as { type?: unknown } | null)?.type === 'overlay-toggle';
+}
+
+/** `visible`: the new state. `no-overlay`: nothing translated is drawn in this tab. */
+export type OverlayToggleReply = { ok: true; visible: boolean } | { ok: false; reason: 'no-overlay' };
+
+/** Whether the style mode is on now, or why it could not start. */
+export type OverlayStyleReply = { ok: true; on: boolean } | { ok: false; reason: 'no-video' };
+
+/**
+ * Content script -> service worker: the user changed the caption style on the page (C-11). The worker stores it for
+ * the origin of the sender's page (from `sender`, not `url`, which it ignores); null goes back to the default. Reply:
+ * the stored `CaptionStyle`.
+ */
+export interface CaptionStylePutMsg {
+  to: 'bg';
+  type: 'caption-style-put';
+  url: string;
+  style: CaptionStyle | null;
+}
+
+export function isCaptionStylePutMsg(m: unknown): m is CaptionStylePutMsg {
+  const o = m as { to?: unknown; type?: unknown; url?: unknown; style?: unknown } | null;
+  return o?.to === 'bg' && o.type === 'caption-style-put' && typeof o.url === 'string' && typeof o.style === 'object';
+}
+
+/**
+ * Popup -> service worker: turn the caption style mode (C-11) on or off in tab `tabId` (over, with `on` absent).
+ * Injects the overlay script there (the popup's activeTab grant). Reply: `CaptionStyleModeReply`.
+ */
+export interface CaptionStyleModeMsg {
+  to: 'bg';
+  type: 'caption-style-mode';
+  tabId: number;
+  on?: boolean;
+}
+
+export function isCaptionStyleModeMsg(m: unknown): m is CaptionStyleModeMsg {
+  const o = m as { to?: unknown; type?: unknown; tabId?: unknown; on?: unknown } | null;
+  return (
+    o?.to === 'bg' &&
+    o.type === 'caption-style-mode' &&
+    typeof o.tabId === 'number' &&
+    (o.on === undefined || typeof o.on === 'boolean')
+  );
+}
+
+/** `on`/`off`: the mode is now on or off. `no-video`: no video on the page. `unavailable`: the tab could not be reached. */
+export interface CaptionStyleModeReply {
+  result: 'on' | 'off' | 'no-video' | 'unavailable';
+}
+
+/**
+ * Popup -> service worker ("Hiện bản dịch cũ", next to an unfinished retranslation draft): show the saved translation
+ * of the video in tab `tabId`. The worker injects the overlay script there (the popup's activeTab grant) and sends it
+ * the episode's live cues, never the draft, the way a finished run does. No API call, no run. Reply:
+ * `OverlayShowSavedReply`.
+ */
+export interface OverlayShowSavedMsg {
+  to: 'bg';
+  type: 'overlay-show-saved';
+  tabId: number;
+}
+
+export function isOverlayShowSavedMsg(m: unknown): m is OverlayShowSavedMsg {
+  const o = m as { to?: unknown; type?: unknown; tabId?: unknown } | null;
+  return o?.to === 'bg' && o.type === 'overlay-show-saved' && typeof o.tabId === 'number';
+}
+
+/**
+ * `shown`: drawn on a video. `no-video`: sent, but no video qualified yet (the overlay keeps the cues and waits for
+ * one). `no-episode`: nothing translated is saved for the tab's video. `unavailable`: the tab could not be reached.
+ */
+export interface OverlayShowSavedReply {
+  result: 'shown' | 'no-video' | 'no-episode' | 'unavailable';
+}
+
+/** What `showSavedOverlay` needs from the service worker. */
+export interface ShowSavedDeps {
+  /** The tab's URL, or undefined when it cannot be read. */
+  tabUrl(tabId: number): Promise<string | undefined>;
+  /** The saved translation for the video at `url` as an overlay message (live cues only), or null. */
+  lookup(url: string): Promise<OverlayCuesMsg | null>;
+  /** Injects the overlay and sends it `msg`: the job's own ready step. Throws when the tab refused. */
+  show(tabId: number, msg: OverlayCuesMsg): Promise<{ pending?: boolean }>;
+}
+
+/** Handles `overlay-show-saved`: the lookup the overlay uses, then the send the job uses. Never throws. */
+export async function showSavedOverlay(tabId: number, deps: ShowSavedDeps): Promise<OverlayShowSavedReply> {
+  const url = await deps.tabUrl(tabId).catch(() => undefined);
+  if (!url) return { result: 'unavailable' };
+  const msg = await deps.lookup(url).catch(() => null);
+  if (!msg) return { result: 'no-episode' };
+  try {
+    const outcome = await deps.show(tabId, msg);
+    return { result: outcome.pending ? 'no-video' : 'shown' };
+  } catch {
+    return { result: 'unavailable' };
+  }
+}
+
 /** Remove the overlay: no element or page listener is left. A later `overlay-cues` creates it again. */
 export interface OverlayRemoveMsg {
   type: 'overlay-remove';
@@ -134,13 +301,43 @@ export interface OverlayRemoveMsg {
 
 export type OverlayMsg = OverlayCuesMsg | OverlayRemoveMsg;
 
-/** What the content script answers. `ok: false` with `reason: 'no-video'` when no visible video was found. */
-export type OverlayReply = { ok: true } | { ok: false; reason: 'no-video' | 'bad-message' };
+/**
+ * What the content script answers.
+ * - `{ ok: true }`: drawn (or kept off the screen on purpose: the page has left the cues' episode).
+ * - `{ ok: true, pending: true, videos }`: no video qualified yet, so the cues are kept and the content script keeps
+ *   trying to draw them on its own, for a bounded time (`NO_VIDEO_WAIT_MS` in lib/overlay-follow.ts). The content
+ *   script owns that wait; the sender does not wait for it. `videos` is the page's video census at that moment
+ *   (`formatVideoCensus` in lib/video-target.ts), for the diagnostic line.
+ * - `ok: false` with `reason: 'no-video'`: the overlay controller itself found no video (lib/overlay.ts). The content
+ *   script turns that into `pending` for cues.
+ */
+export type OverlayReply =
+  | { ok: true; pending?: undefined }
+  | { ok: true; pending: true; videos: string }
+  | { ok: false; reason: 'no-video' | 'bad-message' };
+
+/**
+ * Content script -> service worker: the outcome of a wait for a video (`pending` above): attached after some time, or
+ * given up. The worker stores `line` under `OVERLAY_DIAG_KEY`, shown with the other diagnostic lines. No reply.
+ */
+export interface OverlayDiagMsg {
+  to: 'bg';
+  type: 'overlay-diag';
+  line: string;
+}
+
+export function isOverlayDiagMsg(m: unknown): m is OverlayDiagMsg {
+  const o = m as { to?: unknown; type?: unknown; line?: unknown } | null;
+  return o?.to === 'bg' && o.type === 'overlay-diag' && typeof o.line === 'string';
+}
+
+/** `chrome.storage.local` item holding the latest overlay diagnostic line (a wait for the video, English). */
+export const OVERLAY_DIAG_KEY = 'overlayDiag';
 
 /**
  * Content script -> service worker, when the page URL now names another episode than the one shown (a site that
  * changes video without a reload). Reply: the `OverlayCuesMsg` for that episode, or null when nothing translated is
- * saved for it.
+ * saved for it. The worker looks up the sender's page as the browser reports it, not `url` (kept for older callers).
  */
 export interface OverlayLookupMsg {
   to: 'bg';
@@ -156,6 +353,8 @@ export function isOverlayLookupMsg(m: unknown): m is OverlayLookupMsg {
 /**
  * Content script -> service worker, when the user edited a line on the overlay (B-06). The worker saves it into the
  * episode (`episodeKey`, or the one `url` names) with `edited: true`. Reply: `SaveEditResult` from lib/cue-edit.ts.
+ * `edit.index` (the cue's place in the episode's list) is optional: a message without it is still valid and the cue
+ * is then found by its start, end and source, as before.
  */
 export interface OverlayEditMsg {
   to: 'bg';
@@ -177,7 +376,8 @@ export function isOverlayEditMsg(m: unknown): m is OverlayEditMsg {
     Number.isFinite(e.start) &&
     Number.isFinite(e.end) &&
     typeof e.source === 'string' &&
-    typeof e.text === 'string'
+    typeof e.text === 'string' &&
+    (e.index === undefined || (Number.isInteger(e.index) && e.index >= 0))
   );
 }
 

@@ -8,11 +8,13 @@ import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mountPopup, type PopupDeps } from '../../entrypoints/popup/app';
 import { createAutoshow } from '../../lib/autoshow';
+import { createEditSaver } from '../../lib/cue-edit';
 import type { JobRequest } from '../../lib/job-protocol';
 import { testKey } from '../../lib/key-test';
 import type { Reply } from '../../lib/messages';
 import type { DubOptions, DubSetReply } from '../../lib/overlay-protocol';
-import { createStore, MemoryStorage } from '../../lib/store';
+import { createStore, MemoryStorage, type Store } from '../../lib/store';
+import { dubWriter, workerWriter } from '../support/episode-writer';
 import type { Episode, JobPhase, JobState } from '../../lib/types';
 import { FakePermissions, FakeScripting } from '../support/fake-autoshow';
 
@@ -21,6 +23,8 @@ const TAB = { id: 7, url: 'https://www.douyin.com/video/7412345678901234567' };
 
 type Harness = {
   deps: PopupDeps;
+  /** The service worker's store over the same storage: the only writer of episodes. */
+  worker: Store;
   storage: MemoryStorage;
   sent: JobRequest[];
   emit: (s: JobState) => void;
@@ -34,8 +38,12 @@ function harness(initial: JobState = { phase: 'idle', progress: 0 }, storage = n
   let listener: ((s: JobState) => void) | undefined;
   const permissions = new FakePermissions();
   const scripting = new FakeScripting();
+  const worker = createStore(storage);
+  let jobState = initial;
   const deps: PopupDeps = {
-    store: createStore(storage),
+    store: worker,
+    writeEpisode: workerWriter(worker, () => jobState),
+    writeDub: dubWriter(worker),
     activeTab: async () => TAB,
     sendJob: async (req): Promise<Reply<JobState>> => {
       sent.push(req);
@@ -60,7 +68,11 @@ function harness(initial: JobState = { phase: 'idle', progress: 0 }, storage = n
   };
   document.body.innerHTML = '<div id="app"></div>';
   const root = document.getElementById('app')!;
-  return { deps, storage, sent, emit: (s) => listener?.(s), root, permissions, scripting };
+  const emit = (s: JobState) => {
+    jobState = s;
+    listener?.(s);
+  };
+  return { deps, worker, storage, sent, emit, root, permissions, scripting };
 }
 
 async function mount(h: Harness): Promise<void> {
@@ -68,6 +80,12 @@ async function mount(h: Harness): Promise<void> {
 }
 
 const $ = <T extends HTMLElement>(sel: string) => document.querySelector(sel) as T;
+/** Clicks a saved video's delete button, then confirms in the row (`key`: the first row when undefined). */
+const deleteEpisode = (key?: string) => {
+  const sel = key ? `[data-key="${key}"]` : '';
+  $<HTMLButtonElement>(`#episodes .delete${sel}`).click();
+  $<HTMLButtonElement>(`#episodes .delete-confirm${sel}`).click();
+};
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
 describe('popup main button', () => {
@@ -117,9 +135,13 @@ describe('popup main button', () => {
     const h = harness();
     await mount(h);
     h.emit({ phase: 'error', tabId: TAB.id, progress: 0, error: { code: 'network', message: 'Network error' } });
-    expect($('#error-text').textContent).toBe('errorNetwork');
+    // Nothing is saved for the video: the main button scans and translates, and the error says to press it.
+    expect($('#error-text').textContent).toBe('errorNetwork hintScanAndTranslate');
     expect($('#error-action').hidden).toBe(true);
-    expect(document.body.textContent).not.toContain('Network error');
+    // The developer message stays out of the main area; it is shown only under Diagnostics.
+    expect($('#error').textContent).not.toContain('Network error');
+    expect($('#message').textContent).not.toContain('Network error');
+    expect($('#diag-text').textContent).toContain('Job error (network): Network error');
   });
 
   it('no-region leads straight to picking a region', async () => {
@@ -143,6 +165,117 @@ describe('popup main button', () => {
   });
 });
 
+describe('popup error whose cause was fixed', () => {
+  const err = (code: string): JobState => ({
+    phase: 'error',
+    tabId: TAB.id,
+    progress: 0,
+    error: { code, message: '' },
+  });
+
+  it('no-region: hidden when a region is saved on open, or once one is picked', async () => {
+    const saved = harness(err('no-region'));
+    await saved.worker.putRegion(TAB.url, { x: 0, y: 0.8, w: 1, h: 0.1 });
+    await mount(saved);
+    expect($('#error').hidden).toBe(true);
+    expect($('#main').textContent).toBe('actionScanAndTranslate');
+
+    const h = harness(err('no-region'));
+    await mount(h);
+    expect($('#error').hidden).toBe(false);
+    $<HTMLButtonElement>('#error-action').click();
+    await vi.waitFor(() => expect($('#region-status').textContent).toBe('regionSaved'));
+    expect($('#error').hidden).toBe(true);
+  });
+
+  it('no-key: hidden once a key is saved', async () => {
+    const h = harness(err('no-key'));
+    await mount(h);
+    expect($('#error').hidden).toBe(false);
+    $<HTMLInputElement>('#key').value = SECRET;
+    $<HTMLButtonElement>('#key-save').click();
+    await vi.waitFor(() => expect($('#key-status').textContent).toBe('keySaved'));
+    expect($('#error').hidden).toBe(true);
+  });
+
+  it('bad-key: kept for the key saved before the run, hidden once another key is saved', async () => {
+    const h = harness(err('bad-key'));
+    await h.worker.putKey('gemini', SECRET);
+    await mount(h);
+    expect($('#error-text').textContent).toBe('errorBadKey');
+    $<HTMLInputElement>('#key').value = SECRET + 'x';
+    $<HTMLButtonElement>('#key-save').click();
+    await vi.waitFor(() => expect($('#key-status').textContent).toBe('keySaved'));
+    expect($('#error').hidden).toBe(true);
+    // A new run that fails on this key shows the error again.
+    h.emit({ phase: 'translating', tabId: TAB.id, progress: 0.1 });
+    h.emit(err('bad-key'));
+    expect($('#error').hidden).toBe(false);
+  });
+
+  it('a run on another tab says Stop stops that run', async () => {
+    const h = harness({ phase: 'scanning', tabId: TAB.id + 1, progress: 0.2 });
+    await mount(h);
+    expect($('#main').textContent).toBe('actionStop');
+    expect($('#message').textContent).toContain('phaseOtherTabScanning');
+  });
+});
+
+describe('popup cost hints and settings note', () => {
+  it('shows what each redo button costs as visible text, only for the buttons shown', async () => {
+    const h = harness();
+    await mount(h);
+    expect($('#redo-hints').hidden).toBe(true);
+    await h.worker.putEpisode({
+      key: 'douyin:7412345678901234567',
+      url: TAB.url,
+      site: 'https://www.douyin.com',
+      scannedAt: 1,
+      videoSeconds: 60,
+      scanRate: 8,
+      holes: [],
+      cues: [{ start: 0, end: 1, source: '好', text: 'Được' }],
+      translation: { provider: 'gemini', model: 'm', at: 1, complete: true },
+    });
+    h.emit({ phase: 'idle', progress: 0 });
+    await flush();
+    await flush();
+    expect($('#redo-hints').hidden).toBe(false);
+    expect($('#retranslate-hint').hidden).toBe(false);
+    expect($('#retranslate-hint').textContent).toBe('actionRetranslateHint');
+    expect($('#rescan-hint').textContent).toBe('actionRescanHint');
+  });
+
+  it('names its controls for screen readers', async () => {
+    const h = harness();
+    await h.worker.putEpisode({
+      key: 'youtube:abc',
+      url: 'https://www.youtube.com/watch?v=abc',
+      site: 'https://www.youtube.com',
+      scannedAt: 1,
+      videoSeconds: 60,
+      scanRate: 8,
+      holes: [],
+      cues: [{ start: 0, end: 1, source: '好', text: 'Được' }],
+    });
+    await mount(h);
+    expect($('#message').getAttribute('aria-live')).toBe('polite');
+    expect($('#progress').getAttribute('aria-label')).toBe('progressLabel');
+    expect($('#glossary-text').getAttribute('aria-label')).toBe('glossaryTextLabel');
+    expect($('#episodes .delete').getAttribute('aria-label')).toBe('episodeDeleteLabel');
+    // The model select and the free model field each take the caption, and no <label> holds both.
+    expect($('#model-select').getAttribute('aria-labelledby')).toBe('model-label');
+    expect($('#model-input').getAttribute('aria-labelledby')).toBe('model-label');
+    expect($('#model-select').closest('label')).toBeNull();
+  });
+
+  it('says once that settings save themselves', async () => {
+    const h = harness();
+    await mount(h);
+    expect($('#settings > #settings-note').textContent).toBe('settingsSavedNote');
+  });
+});
+
 describe('popup with a saved episode', () => {
   const saved = (complete: boolean): Episode => ({
     key: 'douyin:7412345678901234567',
@@ -158,7 +291,7 @@ describe('popup with a saved episode', () => {
 
   it('shows the saved translation again from the main button', async () => {
     const h = harness({ phase: 'ready', tabId: TAB.id, episodeKey: 'douyin:7412345678901234567', progress: 1 });
-    await h.deps.store.putEpisode(saved(true));
+    await h.worker.putEpisode(saved(true));
     await mount(h);
     expect($('#main').textContent).toBe('actionShowTranslation');
     expect($<HTMLButtonElement>('#main').disabled).toBe(false);
@@ -167,9 +300,21 @@ describe('popup with a saved episode', () => {
     expect(h.sent.at(-1)).toEqual({ to: 'bg', type: 'job-start', tabId: TAB.id, url: TAB.url });
   });
 
+  it('ready but incomplete: Continue translating, with the count of lines left instead of "ready"', async () => {
+    const h = harness({ phase: 'ready', tabId: TAB.id, episodeKey: 'douyin:7412345678901234567', progress: 1 });
+    const ep = saved(false);
+    ep.cues = [...ep.cues, { start: 1, end: 2, source: '走' }, { start: 2, end: 3, source: '来' }];
+    await h.worker.putEpisode(ep);
+    await mount(h);
+    expect($('#main').textContent).toBe('actionContinueTranslation');
+    expect($('#message').textContent).toBe('phaseReadyIncomplete');
+    // Auto-show is still offered: the translated lines do show.
+    expect($('#autoshow-on').hidden).toBe(false);
+  });
+
   it('sends retranslate and rescan with their mode', async () => {
     const h = harness();
-    await h.deps.store.putEpisode(saved(false));
+    await h.worker.putEpisode(saved(false));
     await mount(h);
     expect($('#main').textContent).toBe('actionContinueTranslation');
     expect($('#redo').hidden).toBe(false);
@@ -186,7 +331,7 @@ describe('popup with a saved episode', () => {
     const h = harness();
     const ep = saved(true);
     ep.cues = [...ep.cues, { start: 2, end: 3, source: '走', text: 'Đi thôi', edited: true }];
-    await h.deps.store.putEpisode(ep);
+    await h.worker.putEpisode(ep);
     await mount(h);
     const before = h.sent.length;
     $<HTMLButtonElement>('#rescan').click();
@@ -205,23 +350,76 @@ describe('popup with a saved episode', () => {
     expect(h.sent.at(-1)).toEqual({ to: 'bg', type: 'job-start', tabId: TAB.id, url: TAB.url, mode: 'rescan' });
   });
 
-  it('goes back to Scan and translate when the saved episode is deleted', async () => {
+  it('goes back to Scan and translate when the tab episode, saved under its legacy key, is deleted', async () => {
     const h = harness();
-    await h.deps.store.putEpisode(saved(true));
+    const url = 'https://tv.example.com/play?vid=1';
+    h.deps.activeTab = async () => ({ id: TAB.id, url });
+    // Saved under the old rule's key (no query), scanned on this very URL.
+    await h.storage.set({
+      'episode:https://tv.example.com/play': { ...saved(true), key: 'https://tv.example.com/play', url },
+    });
     await mount(h);
     expect($('#main').textContent).toBe('actionShowTranslation');
-    $<HTMLButtonElement>('#episodes .delete').click();
+    deleteEpisode();
+    await flush();
+    await flush();
+    expect($('#main').textContent).toBe('actionScanAndTranslate');
+  });
+
+  it('goes back to Scan and translate when the saved episode is deleted', async () => {
+    const h = harness();
+    await h.worker.putEpisode(saved(true));
+    await mount(h);
+    expect($('#main').textContent).toBe('actionShowTranslation');
+    deleteEpisode();
     await flush();
     await flush();
     expect($('#main').textContent).toBe('actionScanAndTranslate');
     expect($('#redo').hidden).toBe(true);
   });
 
+  it('does not delete the episode a run is translating, and says to stop the run first', async () => {
+    const running: JobState = { phase: 'translating', tabId: TAB.id, episodeKey: saved(true).key, progress: 0.4 };
+    const h = harness(running);
+    await h.worker.putEpisode(saved(true));
+    await h.worker.putEpisode({ ...saved(true), key: 'youtube:abc', url: 'https://www.youtube.com/watch?v=abc' });
+    await mount(h);
+    const del = (key: string) => deleteEpisode(key);
+    del(saved(true).key);
+    await flush();
+    await flush();
+    expect($('#episodes-status').textContent).toBe('episodeDeleteBusy');
+    expect(await h.worker.getEpisode(saved(true).key)).toBeDefined();
+    // Another episode goes while the run works.
+    del('youtube:abc');
+    await flush();
+    await flush();
+    expect(await h.worker.getEpisode('youtube:abc')).toBeUndefined();
+    expect($('#episodes-status').textContent).toBe('');
+    // Once the run is over, the delete goes through.
+    h.emit({ phase: 'ready', tabId: TAB.id, episodeKey: saved(true).key, progress: 1 });
+    del(saved(true).key);
+    await flush();
+    await flush();
+    expect(await h.worker.getEpisode(saved(true).key)).toBeUndefined();
+  });
+
+  it('says the delete failed when the service worker does not answer', async () => {
+    const h = harness();
+    await h.worker.putEpisode(saved(true));
+    h.deps.writeEpisode = async () => undefined;
+    await mount(h);
+    deleteEpisode();
+    await flush();
+    expect($('#episodes-status').textContent).toBe('episodeDeleteFailed');
+    expect(await h.worker.getEpisode(saved(true).key)).toBeDefined();
+  });
+
   it('hides the redo buttons when nothing is saved, and while a run is active', async () => {
     const h = harness();
     await mount(h);
     expect($('#redo').hidden).toBe(true);
-    await h.deps.store.putEpisode(saved(true));
+    await h.worker.putEpisode(saved(true));
     h.emit({ phase: 'scanning', tabId: TAB.id, progress: 0.1 });
     expect($('#redo').hidden).toBe(true);
     h.emit({ phase: 'ready', tabId: TAB.id, episodeKey: 'douyin:7412345678901234567', progress: 1 });
@@ -434,6 +632,32 @@ describe('popup settings', () => {
     await vi.waitFor(async () => expect(await h.deps.store.getCastEnabled()).toBe(false));
   });
 
+  it('chooses what OCR reads with, automatic by default; CPU only is stored for the next scan', async () => {
+    const h = harness();
+    await mount(h);
+    const sel = $<HTMLSelectElement>('#ocr-backend');
+    expect(sel.value).toBe('auto');
+    expect($('#ocr-gpu-box').hidden).toBe(true);
+    sel.value = 'wasm';
+    sel.dispatchEvent(new Event('change'));
+    await vi.waitFor(async () => expect(await h.deps.store.getOcrBackend()).toBe('wasm'));
+    sel.value = 'auto';
+    sel.dispatchEvent(new Event('change'));
+    await vi.waitFor(async () => expect(await h.deps.store.getOcrBackend()).toBe('auto'));
+  });
+
+  it('says WebGPU is skipped after it failed on this machine, and lets the user try it again', async () => {
+    const storage = new MemoryStorage();
+    await storage.set({ 'ocr.gpuFailure': { during: 'scan', reason: 'device lost', version: '0.5.0', at: 1 } });
+    const h = harness(undefined, storage);
+    await mount(h);
+    expect($('#ocr-gpu-box').hidden).toBe(false);
+    expect($('#ocr-gpu-status').textContent).toBe('settingsOcrGpuSkipped');
+    $<HTMLButtonElement>('#ocr-gpu-retry').click();
+    await vi.waitFor(async () => expect(await h.deps.store.getGpuFailure()).toBeUndefined());
+    await vi.waitFor(() => expect($('#ocr-gpu-box').hidden).toBe(true));
+  });
+
   it('re-picks the region and shows the shortcut', async () => {
     const h = harness();
     await mount(h);
@@ -459,13 +683,25 @@ describe('popup settings', () => {
       cues: [{ start: 1, end: 2, source: '你好', text: 'Xin chào' }],
       translation: { provider: 'gemini', model: 'm', at: scannedAt, complete: true },
     });
-    await h.deps.store.putEpisode(ep('a', 1));
-    await h.deps.store.putEpisode(ep('b', 2));
+    await h.worker.putEpisode(ep('a', 1));
+    await h.worker.putEpisode(ep('b', 2));
     await mount(h);
     const keys = () => [...document.querySelectorAll('#episodes .ep-key')].map((e) => e.textContent);
-    expect(keys()).toEqual(['b', 'a']);
-    $<HTMLButtonElement>('#episodes button[data-key="b"]').click();
-    await vi.waitFor(() => expect(keys()).toEqual(['a']));
+    // The page address, readable, rather than the raw key.
+    expect(keys()).toEqual(['douyin.com/video/b', 'douyin.com/video/a']);
+    expect($('#episodes .delete[data-key="b"]').getAttribute('aria-label')).toBe('episodeDeleteLabel');
+    // Nothing is deleted on the first click: the row asks, and "keep" puts it back.
+    $<HTMLButtonElement>('#episodes .delete[data-key="b"]').click();
+    await flush();
+    const row = $('#episodes .delete[data-key="b"]').closest('li')!;
+    expect(row.querySelector<HTMLElement>('.delete-ask')!.hidden).toBe(false);
+    expect(await h.deps.store.getEpisode('b')).toBeDefined();
+    row.querySelector<HTMLButtonElement>('.delete-cancel')!.click();
+    await flush();
+    expect(row.querySelector<HTMLElement>('.delete-ask')!.hidden).toBe(true);
+    expect(await h.deps.store.getEpisode('b')).toBeDefined();
+    deleteEpisode('b');
+    await vi.waitFor(() => expect(keys()).toEqual(['douyin.com/video/a']));
     expect(await h.deps.store.getEpisode('b')).toBe(undefined);
   });
 });
@@ -483,12 +719,67 @@ describe('popup diagnostics', () => {
     expect(h.deps.openBench).toHaveBeenCalled();
   });
 
+  it('shows the job error code and message above the stored lines, and copies them (the overlay fix)', async () => {
+    const h = harness({
+      phase: 'error',
+      tabId: TAB.id,
+      progress: 0,
+      error: { code: 'overlay', message: 'Overlay script could not be injected: Frame was removed' },
+    });
+    await mount(h);
+    expect($('#diag-text').textContent).toBe(
+      'Job error (overlay): Overlay script could not be injected: Frame was removed\n' +
+        'stop=end rate=7.9x waits=0 holes=0',
+    );
+    $<HTMLButtonElement>('#diag-copy').click();
+    await vi.waitFor(() => expect(h.deps.copyText).toHaveBeenCalled());
+    expect(h.deps.copyText).toHaveBeenCalledWith(expect.stringMatching(/^Job error \(overlay\): Overlay script/));
+    // The error goes away from Diagnostics once the job leaves it.
+    h.emit({ phase: 'ready', tabId: TAB.id, progress: 1 });
+    expect($('#diag-text').textContent).toBe('stop=end rate=7.9x waits=0 holes=0');
+  });
+
+  it('shows the job error even with no stored line', async () => {
+    const h = harness({ phase: 'error', progress: 0, error: { code: 'internal', message: '' } });
+    h.deps.readDiag = async () => undefined;
+    await mount(h);
+    expect($('#diag-text').textContent).toBe('Job error (internal)');
+    expect($<HTMLButtonElement>('#diag-copy').disabled).toBe(false);
+  });
+
   it('says when there is no scan yet', async () => {
     const h = harness();
     h.deps.readDiag = async () => undefined;
     await mount(h);
     expect($('#diag-text').textContent).toBe('diagEmpty');
     expect($<HTMLButtonElement>('#diag-copy').disabled).toBe(true);
+  });
+
+  it('saves the image OCR read last (C-02)', async () => {
+    const h = harness();
+    const image = { dataUrl: 'data:image/jpeg;base64,AAAA', width: 1280, height: 180, at: 1 };
+    const save = vi.fn();
+    h.deps.cropImage = { read: async () => image, save };
+    await mount(h);
+    expect($<HTMLButtonElement>('#diag-save-crop').hidden).toBe(false);
+    $<HTMLButtonElement>('#diag-save-crop').click();
+    await vi.waitFor(() => expect($('#diag-status').textContent).toBe('diagCropSaved'));
+    expect(save).toHaveBeenCalledWith(image);
+  });
+
+  it('says when there is no crop image to save', async () => {
+    const h = harness();
+    const save = vi.fn();
+    h.deps.cropImage = { read: async () => undefined, save };
+    await mount(h);
+    $<HTMLButtonElement>('#diag-save-crop').click();
+    await vi.waitFor(() => expect($('#diag-status').textContent).toBe('diagCropNone'));
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it('has no crop button without the dependency', async () => {
+    await mount(harness());
+    expect($<HTMLButtonElement>('#diag-save-crop').hidden).toBe(true);
   });
 });
 
@@ -541,7 +832,7 @@ describe('popup auto-show (B-07)', () => {
 
   it('offered when ready; the click asks for this origin only and registers the overlay once', async () => {
     const h = harness();
-    await h.deps.store.putEpisode(translated);
+    await h.worker.putEpisode(translated);
     await mount(h);
     const btn = $<HTMLButtonElement>('#autoshow-on');
     expect(btn.hidden).toBe(false);
@@ -559,7 +850,7 @@ describe('popup auto-show (B-07)', () => {
   it('denied: nothing registered, the offer stays', async () => {
     const h = harness();
     h.permissions.answer = 'deny';
-    await h.deps.store.putEpisode(translated);
+    await h.worker.putEpisode(translated);
     await mount(h);
     $<HTMLButtonElement>('#autoshow-on').click();
     await flush();
@@ -571,7 +862,7 @@ describe('popup auto-show (B-07)', () => {
 
   it('settings list a granted site; removing it drops the registration and the permission', async () => {
     const h = harness();
-    await h.deps.store.putEpisode(translated);
+    await h.worker.putEpisode(translated);
     await h.deps.autoshow.grant(ORIGIN);
     await mount(h);
     expect($('#autoshow-on').hidden).toBe(true);
@@ -676,5 +967,477 @@ describe('popup dubbing toggle (B-11)', () => {
     await flush();
     expect((await h.deps.store.getDubOptions()).rate).toBe(1.35);
     expect(h.deps.setDub).not.toHaveBeenCalled();
+  });
+});
+
+describe('popup welcome page button (C-08)', () => {
+  it('opens the welcome page from the settings', async () => {
+    const h = harness();
+    const openWelcome = vi.fn();
+    h.deps.openWelcome = openWelcome;
+    await mount(h);
+    expect($('#open-welcome').hidden).toBe(false);
+    $<HTMLButtonElement>('#open-welcome').click();
+    expect(openWelcome).toHaveBeenCalledTimes(1);
+  });
+
+  it('hides the button when there is no way to open the page', async () => {
+    const h = harness();
+    await mount(h);
+    expect($('#open-welcome').hidden).toBe(true);
+  });
+});
+
+describe('popup dubbing voice (C-06)', () => {
+  const LINH = { name: 'Linh', lang: 'vi-VN', voiceURI: 'Linh' };
+  const AN = { name: 'Microsoft An - Vietnamese (Vietnam)', lang: 'vi-VN', voiceURI: 'An' };
+  const HOAIMY = { name: 'Microsoft HoaiMy Online (Natural) - Vietnamese (Vietnam)', lang: 'vi-VN', voiceURI: 'HM' };
+  const NAMMINH = { name: 'Microsoft NamMinh Online (Natural) - Vietnamese (Vietnam)', lang: 'vi-VN', voiceURI: 'NM' };
+  const SAMANTHA = { name: 'Samantha', lang: 'en-US', voiceURI: 'Samantha' };
+
+  /** A fake speechSynthesis for the popup: the voice list can load late, like Chrome's. */
+  function fakeSpeech(voices: PopupSpeechVoice[]) {
+    const listeners: Array<() => void> = [];
+    const speech = {
+      voices,
+      spoken: [] as Array<{ text: string; voice?: string; rate: number }>,
+      getVoices: () => speech.voices,
+      onVoicesChanged: (cb: () => void) => void listeners.push(cb),
+      speak: (text: string, voice: PopupSpeechVoice | undefined, rate: number) =>
+        void speech.spoken.push({ text, voice: voice?.name, rate }),
+      load(next: PopupSpeechVoice[]) {
+        speech.voices = next;
+        for (const cb of listeners) cb();
+      },
+    };
+    return speech;
+  }
+  type PopupSpeechVoice = { name: string; lang: string; voiceURI?: string; localService?: boolean };
+
+  const optionLabels = () => [...$<HTMLSelectElement>('#dub-voice').options].map((o) => [o.value, o.textContent]);
+  const choose = async (value: string) => {
+    const sel = $<HTMLSelectElement>('#dub-voice');
+    sel.value = value;
+    sel.dispatchEvent(new Event('change'));
+    await flush();
+    await flush();
+  };
+
+  it('lists the Vietnamese voices with the default first; the choice survives reopening the popup', async () => {
+    const storage = new MemoryStorage();
+    const h = harness(undefined, storage);
+    h.deps.speech = fakeSpeech([SAMANTHA, AN, HOAIMY, NAMMINH]);
+    await mount(h);
+    expect(optionLabels()).toEqual([
+      ['', 'settingsDubVoiceDefault'],
+      [AN.name, `${AN.name} (vi-VN)`],
+      [HOAIMY.name, `${HOAIMY.name} (vi-VN)`],
+      [NAMMINH.name, `${NAMMINH.name} (vi-VN)`],
+    ]);
+    expect($<HTMLSelectElement>('#dub-voice').value).toBe('');
+    await choose(NAMMINH.name);
+    expect((await h.deps.store.getDubOptions()).voice).toBe(NAMMINH.name);
+    expect(h.deps.setDub).not.toHaveBeenCalled(); // dubbing is off: stored only
+
+    const again = harness(undefined, storage);
+    again.deps.speech = fakeSpeech([SAMANTHA, AN, HOAIMY, NAMMINH]);
+    await mount(again);
+    expect($<HTMLSelectElement>('#dub-voice').value).toBe(NAMMINH.name);
+    // Back to the default clears the choice.
+    await choose('');
+    expect(await again.deps.store.getDubOptions()).not.toHaveProperty('voice');
+  });
+
+  it('labels each voice as on-device or online, the default included', async () => {
+    const h = harness();
+    h.deps.speech = fakeSpeech([{ ...AN, localService: true }, { ...HOAIMY, localService: false }, LINH]);
+    await mount(h);
+    expect(optionLabels()).toEqual([
+      ['', 'settingsDubVoiceDefault'],
+      [AN.name, `${AN.name} (vi-VN) · settingsDubVoiceLocal`],
+      [HOAIMY.name, `${HOAIMY.name} (vi-VN) · settingsDubVoiceOnline`],
+      [LINH.name, `${LINH.name} (vi-VN)`],
+    ]);
+  });
+
+  it('fills the list when the voices load late', async () => {
+    const h = harness();
+    const speech = fakeSpeech([]);
+    h.deps.speech = speech;
+    await mount(h);
+    expect($('#dub-voice-status').textContent).toBe('settingsDubVoiceNone');
+    expect($<HTMLButtonElement>('#dub-voice-test').disabled).toBe(true);
+    speech.load([SAMANTHA, LINH]);
+    expect(optionLabels().map(([v]) => v)).toEqual(['', 'Linh']);
+    expect($('#dub-voice-status').textContent).toBe('');
+    expect($<HTMLButtonElement>('#dub-voice-test').disabled).toBe(false);
+  });
+
+  it('keeps a speed per voice: the field shows and stores the speed of the selected voice', async () => {
+    const storage = new MemoryStorage();
+    await createStore(storage).putDubOptions({ rate: 1.4 }); // set before C-06
+    const h = harness(undefined, storage);
+    h.deps.speech = fakeSpeech([AN, HOAIMY]);
+    await mount(h);
+    const rate = $<HTMLInputElement>('#dub-rate');
+    expect(rate.value).toBe('1.4'); // the default voice (HoaiMy) has no speed of its own yet
+    rate.value = '1.1';
+    rate.dispatchEvent(new Event('change'));
+    await flush();
+    await flush();
+    expect(await h.deps.store.getDubOptions()).toMatchObject({ rate: 1.4, rates: { [HOAIMY.name]: 1.1 } });
+    await choose(AN.name);
+    expect(rate.value).toBe('1.4');
+    await choose('');
+    expect(rate.value).toBe('1.1');
+  });
+
+  it('applies a new voice or speed at once where dubbing runs', async () => {
+    const storage = new MemoryStorage();
+    await createStore(storage).putDubOptions({ on: true });
+    const h = harness(undefined, storage);
+    h.deps.speech = fakeSpeech([AN, HOAIMY]);
+    await mount(h);
+    await choose(AN.name);
+    // Stored by the popup; the empty patch has the worker send the stored options on.
+    expect(h.deps.setDub).toHaveBeenLastCalledWith(TAB.id, {});
+    const rate = $<HTMLInputElement>('#dub-rate');
+    rate.value = '1.5';
+    rate.dispatchEvent(new Event('change'));
+    await flush();
+    await flush();
+    expect(h.deps.setDub).toHaveBeenLastCalledWith(TAB.id, {});
+    expect((await h.deps.store.getDubOptions()).rates).toEqual({ [AN.name]: 1.5 });
+  });
+
+  it('says when the chosen voice is missing and which one reads instead, keeping the choice', async () => {
+    const storage = new MemoryStorage();
+    await createStore(storage).putDubOptions({ voice: HOAIMY.name });
+    const h = harness(undefined, storage);
+    h.deps.speech = fakeSpeech([SAMANTHA, LINH]);
+    await mount(h);
+    expect(optionLabels()).toEqual([
+      ['', 'settingsDubVoiceDefault'],
+      ['Linh', 'Linh (vi-VN)'],
+      [HOAIMY.name, 'settingsDubVoiceMissingOption'],
+    ]);
+    expect($<HTMLSelectElement>('#dub-voice').value).toBe(HOAIMY.name);
+    expect($('#dub-voice-status').textContent).toBe('settingsDubVoiceMissing');
+    expect((await h.deps.store.getDubOptions()).voice).toBe(HOAIMY.name);
+  });
+
+  it('reads the sample sentence with the selected voice at its speed', async () => {
+    const storage = new MemoryStorage();
+    await createStore(storage).putDubRate(1.3, NAMMINH.name);
+    const h = harness(undefined, storage);
+    const speech = fakeSpeech([AN, HOAIMY, NAMMINH]);
+    h.deps.speech = speech;
+    await mount(h);
+    $<HTMLButtonElement>('#dub-voice-test').click();
+    await choose(NAMMINH.name);
+    $<HTMLButtonElement>('#dub-voice-test').click();
+    expect(speech.spoken).toEqual([
+      { text: 'dubVoiceSample', voice: HOAIMY.name, rate: 1.65 },
+      { text: 'dubVoiceSample', voice: NAMMINH.name, rate: 1.3 },
+    ]);
+  });
+
+  it('shows no voice list without speechSynthesis', async () => {
+    const h = harness();
+    await mount(h);
+    expect($('#dub-voice-box').hidden).toBe(true);
+  });
+});
+
+describe('popup caption style button (C-11)', () => {
+  it('is hidden without the dependency', async () => {
+    const h = harness();
+    await mount(h);
+    expect($('#caption-style-box').hidden).toBe(true);
+  });
+
+  it('turns the style mode on for the active tab and says what happened', async () => {
+    const h = harness();
+    const captionStyle = vi.fn(async () => ({ result: 'on' as const }));
+    h.deps.captionStyle = captionStyle;
+    await mount(h);
+    expect($('#caption-style-box').hidden).toBe(false);
+    expect($('#caption-style-shortcut').textContent).toBe('captionStyleShortcut');
+    $<HTMLButtonElement>('#caption-style').click();
+    await flush();
+    expect(captionStyle).toHaveBeenCalledWith(TAB.id);
+    expect($('#caption-style-status').textContent).toBe('captionStyleOn');
+    captionStyle.mockResolvedValueOnce({ result: 'no-video' } as never);
+    $<HTMLButtonElement>('#caption-style').click();
+    await flush();
+    expect($('#caption-style-status').textContent).toBe('captionStyleNoVideo');
+  });
+});
+
+describe('popup: a key only goes to the server it was saved for (rule 1)', () => {
+  const GROQ = 'https://api.groq.com/openai/v1';
+  const GROQ_KEY = 'gsk-popup-groq-secret-0123456789';
+  let fetchMock: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    fetchMock = vi.fn(async () => new Response('{"error":"nope"}', { status: 401 }));
+    vi.stubGlobal('fetch', fetchMock);
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  const choose = async (h: Harness, provider: string) => {
+    const sel = $<HTMLSelectElement>('#provider');
+    sel.value = provider;
+    sel.dispatchEvent(new Event('change'));
+    await vi.waitFor(async () => expect((await h.deps.store.getSettings()).provider).toBe(provider));
+    await flush();
+  };
+
+  it('keeps the base URL and model through a round trip to Gemini, and tests the key against Groq', async () => {
+    const h = harness();
+    await h.deps.store.putSettings({ provider: 'openai-compatible', model: 'llama-3.3-70b', baseUrl: GROQ });
+    await h.deps.store.putKey('openai-compatible', GROQ_KEY);
+    await mount(h);
+
+    await choose(h, 'gemini');
+    expect($('#base-url-row').hidden).toBe(true);
+    await choose(h, 'openai-compatible');
+    expect($<HTMLInputElement>('#base-url').value).toBe(GROQ);
+    expect($<HTMLInputElement>('#model-input').value).toBe('llama-3.3-70b');
+    expect($<HTMLInputElement>('#key').placeholder).toBe('keyPlaceholderSaved');
+
+    $<HTMLButtonElement>('#key-test').click();
+    await vi.waitFor(() => expect($('#key-status').textContent).toBe('keyTestBadKey'));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(String(fetchMock.mock.calls[0]![0])).toMatch(/^https:\/\/api\.groq\.com\//);
+  });
+
+  it('refuses to test a key saved for another server, and says so', async () => {
+    const h = harness();
+    await h.deps.store.putSettings({ provider: 'openai-compatible', model: 'llama', baseUrl: GROQ });
+    await h.deps.store.putKey('openai-compatible', GROQ_KEY);
+    await h.deps.store.putSettings({ baseUrl: undefined });
+    await mount(h);
+    expect($<HTMLInputElement>('#key').placeholder).toBe('keyPlaceholderOtherServer');
+    expect($('#key-status').textContent).toBe('keyOtherServerHosts');
+    expect($('#key-clear').hidden).toBe(false);
+
+    $<HTMLButtonElement>('#key-test').click();
+    await vi.waitFor(() => expect($('#key-status').textContent).toBe('keyOtherServer'));
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(h.deps.testKey).not.toHaveBeenCalled();
+    expect(document.documentElement.outerHTML).not.toContain(GROQ_KEY);
+  });
+
+  it('warns once a new base URL leaves the saved key behind, and a key typed then is bound to the new one', async () => {
+    const h = harness();
+    await h.deps.store.putSettings({ provider: 'openai-compatible', model: 'llama', baseUrl: GROQ });
+    await h.deps.store.putKey('openai-compatible', GROQ_KEY);
+    await mount(h);
+    $<HTMLInputElement>('#base-url').value = 'https://llm.example.com/v1';
+    $<HTMLButtonElement>('#base-url-save').click();
+    await vi.waitFor(() => expect($('#key-status').textContent).toBe('keyOtherServerHosts'));
+    expect(h.deps.requestOrigin).toHaveBeenCalledWith('https://llm.example.com/*');
+    expect(await h.deps.store.getKey('openai-compatible')).toBe(undefined);
+
+    $<HTMLInputElement>('#key').value = 'sk-new';
+    $<HTMLButtonElement>('#key-save').click();
+    await vi.waitFor(() => expect($('#key-status').textContent).toBe('keySaved'));
+    expect(await h.deps.store.keyState('openai-compatible')).toMatchObject({
+      status: 'ok',
+      savedFor: 'https://llm.example.com',
+    });
+    expect($<HTMLInputElement>('#key').placeholder).toBe('keyPlaceholderSaved');
+  });
+
+  it('a run that got no key because of the server mismatch says so instead of "no key"', async () => {
+    const h = harness({ phase: 'error', tabId: TAB.id, progress: 0, error: { code: 'no-key', message: '' } });
+    await h.deps.store.putSettings({ provider: 'openai-compatible', model: 'llama', baseUrl: GROQ });
+    await h.deps.store.putKey('openai-compatible', GROQ_KEY);
+    await h.deps.store.putSettings({ baseUrl: 'https://elsewhere.example/v1' });
+    await mount(h);
+    expect($('#error-text').textContent).toBe('errorKeyOtherServer');
+    expect($('#error-action').textContent).toBe('actionOpenSettings');
+  });
+});
+
+describe('popup follow-ups: unfinished retranslation, imported rescan, empty translation', () => {
+  const KEY = 'douyin:7412345678901234567';
+  const live: Episode = {
+    key: KEY,
+    url: TAB.url,
+    site: 'https://www.douyin.com',
+    scannedAt: 1,
+    videoSeconds: 60,
+    scanRate: 8,
+    holes: [],
+    cues: [
+      { start: 0, end: 1, source: '好', text: 'Được' },
+      { start: 1, end: 2, source: '走', text: 'Đi' },
+      { start: 2, end: 3, source: '来', text: 'Lại đây' },
+    ],
+    translation: { provider: 'gemini', model: 'm', at: 1, complete: true },
+  };
+  const withDraft: Episode = {
+    ...live,
+    retranslation: {
+      cues: [
+        { start: 0, end: 1, source: '好', text: 'Ừ' },
+        { start: 1, end: 2, source: '走' },
+        { start: 2, end: 3, source: '来' },
+      ],
+    },
+  };
+
+  it('offers the old translation without a run, and explains the draft', async () => {
+    const h = harness();
+    const showSaved = vi.fn(async () => 'shown' as const);
+    h.deps.showSaved = showSaved;
+    await h.worker.putEpisode(withDraft);
+    await mount(h);
+    expect($('#main').textContent).toBe('actionContinueTranslation');
+    expect($('#draft').hidden).toBe(false);
+    expect($('#draft-text').textContent).toBe('draftPending');
+    expect($('#draft-show-old').hidden).toBe(false);
+    const before = h.sent.length;
+    $<HTMLButtonElement>('#draft-show-old').click();
+    await flush();
+    expect(showSaved).toHaveBeenCalledWith(TAB.id);
+    // No job-start: nothing is translated, no API call.
+    expect(h.sent.slice(before).some((r) => r.type === 'job-start')).toBe(false);
+    expect($('#draft-status').textContent).toBe('draftShowOldShown');
+    // The draft is untouched.
+    expect((await h.deps.store.getEpisode(KEY))?.retranslation).toEqual(withDraft.retranslation);
+  });
+
+  it('says when the old translation could not reach the page, found no video, or nothing saved', async () => {
+    const said = [
+      ['unavailable', 'draftShowOldFailed'],
+      ['no-video', 'draftShowOldNoVideo'],
+      ['no-episode', 'draftShowOldNoEpisode'],
+    ] as const;
+    for (const [result, key] of said) {
+      const h = harness();
+      h.deps.showSaved = vi.fn(async () => result);
+      await h.worker.putEpisode(withDraft);
+      await mount(h);
+      $<HTMLButtonElement>('#draft-show-old').click();
+      await flush();
+      expect($('#draft-status').textContent).toBe(key);
+    }
+  });
+
+  it('shows the draft box only once the job state is known', async () => {
+    const h = harness();
+    let answer: (r: Reply<JobState>) => void = () => {};
+    const send = h.deps.sendJob;
+    h.deps.sendJob = (req) => (req.type === 'job-get' ? new Promise((r) => (answer = r)) : send(req));
+    await h.worker.putEpisode(withDraft);
+    const mounted = mount(h);
+    await flush();
+    await flush();
+    // The reply is still out: a run may be writing the draft.
+    expect($('#draft').hidden).toBe(true);
+    answer({ ok: true, data: { phase: 'translating', tabId: TAB.id, episodeKey: KEY, progress: 0.3 } });
+    await mounted;
+    expect($('#draft').hidden).toBe(true);
+    h.emit({ phase: 'idle', progress: 0 });
+    expect($('#draft').hidden).toBe(false);
+  });
+
+  it('a discard keeps a line edited on the overlay after the popup opened', async () => {
+    const h = harness();
+    await h.worker.putEpisode(withDraft);
+    await mount(h);
+    // The service worker saves an overlay edit while the popup is open.
+    await createEditSaver(h.worker)(KEY, { start: 1, end: 2, source: '走', text: 'Đi thôi', index: 1 });
+    $<HTMLButtonElement>('#draft-discard').click();
+    $<HTMLButtonElement>('#draft-discard-confirm').click();
+    await flush();
+    await flush();
+    const after = await h.deps.store.getEpisode(KEY);
+    expect(after?.retranslation).toBeUndefined();
+    expect(after?.cues[1]).toEqual({ start: 1, end: 2, source: '走', text: 'Đi thôi', edited: true });
+    expect($('#draft-status').textContent).toBe('draftDiscarded');
+  });
+
+  it('has no show button without the dependency, and no draft box without a draft', async () => {
+    const h = harness();
+    await h.worker.putEpisode(withDraft);
+    await mount(h);
+    expect($('#draft').hidden).toBe(false);
+    expect($('#draft-show-old').hidden).toBe(true);
+    const plain = harness();
+    await plain.worker.putEpisode(live);
+    await mount(plain);
+    expect($('#draft').hidden).toBe(true);
+  });
+
+  it('discards the draft after an inline confirmation, keeping the old translation', async () => {
+    const h = harness();
+    await h.worker.putEpisode(withDraft);
+    await mount(h);
+    $<HTMLButtonElement>('#draft-discard').click();
+    expect($('#draft-discard-ask').hidden).toBe(false);
+    expect($('#draft-discard-warning').textContent).toBe('draftDiscardWarning');
+    $<HTMLButtonElement>('#draft-discard-cancel').click();
+    expect($('#draft-discard-ask').hidden).toBe(true);
+    expect((await h.deps.store.getEpisode(KEY))?.retranslation).toBeDefined();
+
+    $<HTMLButtonElement>('#draft-discard').click();
+    $<HTMLButtonElement>('#draft-discard-confirm').click();
+    await flush();
+    await flush();
+    expect(await h.deps.store.getEpisode(KEY)).toEqual(live);
+    expect($('#draft-status').textContent).toBe('draftDiscarded');
+    expect($('#draft').hidden).toBe(true);
+    expect($('#main').textContent).toBe('actionShowTranslation');
+  });
+
+  it('hides the draft box while a run is active', async () => {
+    const h = harness({ phase: 'translating', tabId: TAB.id, episodeKey: KEY, progress: 0.3 });
+    await h.worker.putEpisode(withDraft);
+    await mount(h);
+    expect($('#draft').hidden).toBe(true);
+  });
+
+  it('asks before a rescan replaces an imported episode, even without edits', async () => {
+    const h = harness();
+    await h.worker.putEpisode({
+      ...live,
+      cues: live.cues.map((c) => ({ ...c, source: '' })),
+      translation: { provider: 'import', model: 'srt', at: 1, complete: true },
+    });
+    await mount(h);
+    const before = h.sent.length;
+    $<HTMLButtonElement>('#rescan').click();
+    await flush();
+    expect(h.sent.length).toBe(before);
+    expect($('#rescan-ask').hidden).toBe(false);
+    expect($('#rescan-warning').textContent).toBe('rescanImportedWarning');
+    $<HTMLButtonElement>('#rescan-confirm').click();
+    await flush();
+    expect(h.sent.at(-1)).toEqual({ to: 'bg', type: 'job-start', tabId: TAB.id, url: TAB.url, mode: 'rescan' });
+  });
+
+  it('rescans a scanned episode without edits at once', async () => {
+    const h = harness();
+    await h.worker.putEpisode(live);
+    await mount(h);
+    $<HTMLButtonElement>('#rescan').click();
+    await flush();
+    expect($('#rescan-ask').hidden).toBe(true);
+    expect(h.sent.at(-1)).toEqual({ to: 'bg', type: 'job-start', tabId: TAB.id, url: TAB.url, mode: 'rescan' });
+  });
+
+  it('says a translation with no text has nothing to show, instead of offering Show translation', async () => {
+    const h = harness();
+    await h.worker.putEpisode({ ...live, cues: live.cues.map((c) => ({ ...c, text: '' })) });
+    await mount(h);
+    expect($('#main').textContent).toBe('actionNothingToShow');
+    expect($<HTMLButtonElement>('#main').disabled).toBe(true);
+    expect($('#message').textContent).toBe('savedNoTranslatedText');
+    expect($('#autoshow-on').hidden).toBe(true);
+    expect($('#redo').hidden).toBe(false);
   });
 });

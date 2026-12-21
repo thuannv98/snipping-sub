@@ -100,6 +100,7 @@ export type VtMsg = {
   done: boolean;
   note?: string;
   holes?: Array<[number, number]>;
+  moved?: boolean;
 };
 
 export function messages(page: Page): Promise<VtMsg[]> {
@@ -124,6 +125,7 @@ export function parseNote(note: string) {
   };
   const resets = /page reset the rate on (\d+)\/(\d+) ticks/.exec(note);
   const slow = /slowed down for a thin buffer on (\d+)\/(\d+) ticks/.exec(note);
+  const ocrSlow = /slowed down for the OCR queue on (\d+)\/(\d+) ticks/.exec(note);
   return {
     why: /^stopped because (.*?); requested/.exec(note)?.[1] ?? '',
     requested: num(/requested (\d+)x/),
@@ -131,7 +133,23 @@ export function parseNote(note: string) {
     resets: Number(resets?.[1] ?? NaN),
     ticks: Number(resets?.[2] ?? NaN),
     slowTicks: Number(slow?.[1] ?? NaN),
+    ocrSlowTicks: Number(ocrSlow?.[1] ?? NaN),
+    lowestCap: Number(/OCR queue on \d+\/\d+ ticks \(down to ([\d.]+)x\)/.exec(note)?.[1] ?? NaN),
     framesShown: num(/frames painted by the player: (\d+)/),
     holes: /video spans never painted on screen: (.*)$/.exec(note)?.[1] ?? '',
   };
+}
+
+/**
+ * Opens every shadow root the page makes from now on, for tests that read the overlay's DOM through
+ * `host.shadowRoot`: the overlay's root is closed (lib/overlay.ts). Call it before adding the overlay script. A real
+ * page cannot do this to the extension: the content script runs in its own world, with its own prototypes.
+ */
+export function openShadowRoots(page: Page): Promise<void> {
+  return page.evaluate(() => {
+    const attach = Element.prototype.attachShadow;
+    Element.prototype.attachShadow = function (init: ShadowRootInit) {
+      return attach.call(this, { ...init, mode: 'open' });
+    };
+  });
 }

@@ -8,6 +8,11 @@ export const WATERMARK_SIMILARITY = 0.6;
  * frame; a real watermark sits next to every line of the episode.
  */
 export const STRONG_WATERMARK_NEIGHBOURS = 10;
+/**
+ * A one-character line that is a character of a known logo and stands alone at least this many times in the episode
+ * is a logo fragment (`说` from `抖音原创：云梦说`, translated as "Nói."). Once only, it is kept: it may be a real reply.
+ */
+export const LOGO_FRAGMENT_MIN_REPEATS = 2;
 
 /**
  * Detects watermarks: a text segment that keeps reappearing next to many different subtitle lines.
@@ -113,4 +118,36 @@ export class WatermarkFilter {
   get known(): string[] {
     return [...this.flagged];
   }
+
+  /**
+   * Full text (punctuation removed) of each watermark `isWatermark` trusts: the episode's logos, for
+   * `dropLogoFragments` and for stripping logos out of control lines before comparing (lib/recall.ts).
+   */
+  get logos(): string[] {
+    return [...this.forms].filter(([key]) => this.isStrong(key)).map(([, form]) => form);
+  }
+}
+
+/**
+ * Drops one-character lines that are logo fragments: the character is in one of `logos` and stands alone as a line at
+ * least `LOGO_FRAGMENT_MIN_REPEATS` times in `lines`. `isWatermark` cannot catch them, because one character on its own
+ * is too weak to judge: only the repeat across the episode tells a stray logo fragment from a real one-word reply.
+ * Punctuation around the character is ignored (`说。` counts as `说`). Run on the finished line list of a scan.
+ */
+export function dropLogoFragments<T extends { text: string }>(lines: readonly T[], logos: readonly string[]): T[] {
+  const inLogo = new Set(logos.flatMap((l) => [...WatermarkFilter.strip(l)]));
+  if (!inLogo.size) return [...lines];
+  const single = (text: string): string | null => {
+    const chars = [...WatermarkFilter.strip(text)];
+    return chars.length === 1 && inLogo.has(chars[0]!) ? chars[0]! : null;
+  };
+  const counts = new Map<string, number>();
+  for (const l of lines) {
+    const c = single(l.text);
+    if (c) counts.set(c, (counts.get(c) ?? 0) + 1);
+  }
+  return lines.filter((l) => {
+    const c = single(l.text);
+    return !c || counts.get(c)! < LOGO_FRAGMENT_MIN_REPEATS;
+  });
 }

@@ -21,3 +21,6 @@ jobs:
       - run: npm run lint
       - run: npm test
       - run: npm run build
+      # Load the built extension in headless Chromium: service worker, offscreen document, no CSP errors.
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:ext

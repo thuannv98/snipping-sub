@@ -1,12 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import {
   CADENCE_BACKLOG_LIMIT_SECONDS,
+  CHANGE_BACKLOG_LIMIT_SECONDS,
+  CHANGE_THROTTLE_MARGIN,
   DEFAULT_OCR_MS,
   MAX_SNAP_GAP_SECONDS,
   THUMB_H,
   THUMB_W,
   backlogSeconds,
   largestChangedCluster,
+  medianOcrMs,
   regionChanged,
   snapDecision,
   toGray,
@@ -171,6 +174,86 @@ describe('snapDecision', () => {
   it('snaps on change whatever the gap', () => {
     expect(at(10.05, 10, withLine)).toEqual({ snap: true, reason: 'change' });
   });
+
+  describe('change snaps with a long OCR queue', () => {
+    const long = CHANGE_BACKLOG_LIMIT_SECONDS + 1;
+    const ocrMs = 100;
+    const wallAt = (wallMs: number, backlog: number, lastWallMs: number | null = 0) =>
+      snapDecision({
+        gray: withLine,
+        lastGray: base,
+        w: W,
+        h: H,
+        vt: 10.05,
+        lastVt: 10,
+        backlog,
+        wallMs,
+        lastWallMs,
+        ocrMs,
+      });
+
+    it('puts a change snap off until CHANGE_THROTTLE_MARGIN OCR times have passed since the last snap', () => {
+      expect(wallAt(ocrMs * CHANGE_THROTTLE_MARGIN - 1, long)).toEqual({ snap: false, reason: 'change-throttled' });
+      expect(wallAt(ocrMs * CHANGE_THROTTLE_MARGIN, long)).toEqual({ snap: true, reason: 'change' });
+    });
+
+    it('does not space change snaps while the queue is within the limit', () => {
+      expect(wallAt(1, CHANGE_BACKLOG_LIMIT_SECONDS)).toEqual({ snap: true, reason: 'change' });
+    });
+
+    it('does not throttle without wall times (older callers)', () => {
+      expect(wallAt(1, long, null)).toEqual({ snap: true, reason: 'change' });
+      expect(at(10.05, 10, withLine, long)).toEqual({ snap: true, reason: 'change' });
+    });
+
+    it('keeps the queue bounded when the region changes on every tick and OCR is slower than the snaps (Windows case)', () => {
+      // Playback at 1x (the pace's floor), a tick every 33 ms, a different frame on every tick, OCR at 101 ms a frame:
+      // without the throttle the queue gains about two frames every 100 ms.
+      const frames = [base, withLine];
+      const tickMs = 33;
+      const readMs = 101;
+      let queue = 0;
+      let busyUntil = 0;
+      let lastGray: Uint8Array | null = null;
+      let lastVt: number | null = null;
+      let lastWall: number | null = null;
+      let snaps = 0;
+      let maxQueue = 0;
+      for (let tick = 0; tick < 18_000; tick++) {
+        const now = tick * tickMs;
+        // OCR works off the queue in the background.
+        while (queue > 0 && busyUntil <= now) {
+          queue--;
+          busyUntil = Math.max(busyUntil, now - tickMs) + readMs;
+        }
+        const d = snapDecision({
+          gray: frames[tick % 2]!,
+          lastGray,
+          w: W,
+          h: H,
+          vt: now / 1000,
+          lastVt,
+          backlog: backlogSeconds(queue, [readMs]),
+          wallMs: now,
+          lastWallMs: lastWall,
+          ocrMs: readMs,
+        });
+        if (d.snap) {
+          queue++;
+          snaps++;
+          lastGray = frames[tick % 2]!;
+          lastVt = now / 1000;
+          lastWall = now;
+        }
+        maxQueue = Math.max(maxQueue, queue);
+      }
+      // About ten minutes of video. The queue stays near CHANGE_BACKLOG_LIMIT_SECONDS of work, not hundreds of seconds.
+      expect(CHANGE_BACKLOG_LIMIT_SECONDS).toBe(1);
+      expect(backlogSeconds(maxQueue, [readMs])).toBeLessThan(1.5);
+      // And it still reads as many frames as OCR can: close to one per CHANGE_THROTTLE_MARGIN reads.
+      expect(snaps).toBeGreaterThan(((18_000 * tickMs) / (readMs * CHANGE_THROTTLE_MARGIN)) * 0.95);
+    });
+  });
 });
 
 describe('backlogSeconds', () => {
@@ -181,6 +264,8 @@ describe('backlogSeconds', () => {
 
   it('uses the median of recent OCR times', () => {
     expect(backlogSeconds(50, [30, 28, 200, 29, 31])).toBeCloseTo(1.5);
+    expect(medianOcrMs([30, 28, 200, 29, 31])).toBe(30);
+    expect(medianOcrMs([])).toBe(DEFAULT_OCR_MS);
   });
 });
 

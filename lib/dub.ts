@@ -1,3 +1,4 @@
+import { isAdCue } from './ad-cue';
 import { prepareCues } from './cue-lookup';
 import type { Cue } from './types';
 
@@ -165,20 +166,28 @@ export function calibrate(cal: Calibration, m: SpeechMeasurement): Calibration {
 
 /**
  * The cues dubbing reads: valid times, sorted by start (as `prepareCues`), and only those whose `text` has at least
- * one syllable. Cues without a translation are skipped entirely, so they neither get read nor bound the window of
- * the line before them. All indices in this module refer to the returned array.
+ * one syllable and is not the ad note (lib/ad-cue.ts). Cues without a translation are skipped entirely, so they
+ * neither get read nor bound the window of the line before them. All indices in this module refer to the returned
+ * array.
  */
 export function prepareDubCues(cues: readonly Cue[]): Cue[] {
-  return prepareCues(cues).filter((c) => c.text !== undefined && countSyllables(c.text) > 0);
+  return prepareCues(cues).filter((c) => c.text !== undefined && !isAdCue(c.text) && countSyllables(c.text) > 0);
 }
 
 /**
  * End of the window cue `index` may be read in, on the video clock: the start of the next dub cue. A gap after the
  * line belongs to its window (nobody is speaking there). The last cue gets its own end plus `LAST_CUE_TAIL_S`.
+ *
+ * Overlapping cues (imported files only: scanned ones never overlap) are read one after the other, so the next cue
+ * starting inside this one would leave no window at all. The window then runs to the middle of the time both are on
+ * screen (from this cue's start to the earlier of the two ends), or to the next start if that is later. Provisional.
  */
 export function windowEnd(cues: readonly Cue[], index: number): number {
+  const cue = cues[index]!;
   const next = cues[index + 1];
-  return next ? next.start : cues[index]!.end + LAST_CUE_TAIL_S;
+  if (!next) return cue.end + LAST_CUE_TAIL_S;
+  if (next.start >= cue.end) return next.start;
+  return Math.max(next.start, (cue.start + Math.min(cue.end, next.end)) / 2);
 }
 
 /** Settings and measurements the plan depends on, from the driver. */
@@ -343,7 +352,8 @@ export function createDubState(): DubState {
  * Forget what is being read, after a seek, pause, video change, edit or turning dubbing off. The driver must call
  * speechSynthesis.cancel() itself. Counters are kept; the speed goes back to the base. The next `dubTick` reads the
  * line showing at that moment, even if part of it has already elapsed, as long as it is still on screen
- * (start <= time < end); lines whose end has passed are never read.
+ * (start <= time < end); lines whose end has passed are never read. Of several lines on screen it takes the one that
+ * started last (`resumeFrom`).
  */
 export function dubInterrupt(state: DubState): DubState {
   return { ...state, speaking: null, queued: null, claimed: -1, last: null };
@@ -398,13 +408,32 @@ function lastStartedIndex(cues: readonly Cue[], time: number): number {
 }
 
 /**
+ * Where to look for the line to read after a reset (an interrupt, or dubbing turned on mid-video): the line on screen
+ * that started last, the one the viewer just saw appear, or the first of the lines that appeared with it. A long line
+ * still showing from earlier (a sign lasting minutes in an imported file) is skipped. `latest` from `lastStartedIndex`.
+ */
+function resumeFrom(cues: readonly Cue[], latest: number, time: number): number {
+  let i = latest;
+  while (i >= 0 && !(time < cues[i]!.end)) i--;
+  if (i < 0) return 0;
+  while (i > 0 && cues[i - 1]!.start === cues[i]!.start) i--;
+  return i;
+}
+
+/**
  * Advance the scheduler to the video clock. `cues` must come from `prepareDubCues` and stay the same array between
  * calls (call `dubInterrupt` if it changes). Call it often while the video plays; it is cheap and idempotent when
  * nothing has changed. Do not call it while paused.
  *
- * Only the most recent line to start is considered: if several start between two calls, the earlier ones are skipped.
- * A new line arriving while another is being read is queued if the current one is estimated to end within
- * `FINISH_THRESHOLD_S`, otherwise the current one is cut.
+ * If several lines start between two calls, the first of them still on screen is taken, which for lines that do not
+ * overlap (every scanned episode) is the most recent one or none; the earlier ones are skipped. A new line arriving
+ * while another is being read is queued if the current one is estimated to end within `FINISH_THRESHOLD_S`,
+ * otherwise the current one is cut.
+ *
+ * Overlapping lines (an imported file: two speakers, a sign and a line of dialogue) are read in start order, each
+ * after the one before it ends, never cutting it: a line that starts while the line being read is still on screen is
+ * queued, and the lines after it wait their turn while it is queued. Only an utterance running `MAX_OVERRUN_S` past
+ * its estimate is cut for the queued line.
  */
 export function dubTick(cues: readonly Cue[], state: DubState, clock: DubClock, config: DubConfig = {}): DubStep {
   const { time, playbackRate } = clock;
@@ -436,18 +465,45 @@ export function dubTick(cues: readonly Cue[], state: DubState, clock: DubClock, 
     speak(index);
   };
 
-  // A line that arrived since the last call.
+  // Lines that arrived since the last call: the first of them still on screen. Without overlaps every line before the
+  // latest has ended by the time it starts, so this is the latest or none, as it always was.
   const latest = lastStartedIndex(cues, time);
   if (latest > claimed) {
-    claimed = latest;
-    if (speaking === null) {
-      // Idle (or just after an interrupt): read it only while it is still on screen.
-      if (time < cues[latest]!.end) speak(latest);
-    } else if (remainingWall(speaking, time, playbackRate) < FINISH_THRESHOLD_S) {
-      if (queued === null) stats.waits++;
-      queued = latest; // a line queued earlier and never started is dropped for the newer one
+    let next = -1;
+    for (let i = claimed < 0 ? resumeFrom(cues, latest, time) : claimed + 1; i <= latest; i++) {
+      if (time < cues[i]!.end) {
+        next = i;
+        break;
+      }
+    }
+    // All of them are over (a clock step longer than a line). While a line is read the latest is still handled as
+    // the new line, as it always was; idle, they are skipped.
+    if (next < 0 && speaking !== null) next = latest;
+    if (next < 0) {
+      claimed = latest;
+    } else if (queued !== null && time < cues[queued]!.end) {
+      // An overlapping line queued earlier is still on screen: it goes first (just below when the voice is idle), this
+      // one waits, unclaimed. Never the case without overlaps: a line that started means the queued one has ended.
+    } else if (speaking === null) {
+      // Idle (or just after an interrupt).
+      claimed = next;
+      speak(next);
+    } else if (cues[next]!.start < speaking.end) {
+      // On screen together with the line being read: read it after that one, not over it. With a line queued
+      // already, it waits (unclaimed) for that one to start.
+      if (queued === null) {
+        claimed = next;
+        queued = next;
+        stats.waits++;
+      }
     } else {
-      cutAndSpeak(latest);
+      claimed = next;
+      if (remainingWall(speaking, time, playbackRate) < FINISH_THRESHOLD_S) {
+        if (queued === null) stats.waits++;
+        queued = next; // a line queued earlier and never started is dropped for the newer one
+      } else {
+        cutAndSpeak(next);
+      }
     }
   }
 

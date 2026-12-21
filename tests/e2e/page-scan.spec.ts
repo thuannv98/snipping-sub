@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { pagePin, pageScan, pageScanStop } from '../../lib/page-scan';
+import { pagePin, pageScan, pageScanCap, pageScanStop, pageScanUnmark } from '../../lib/page-scan';
 import { captureMessages, inject, parseNote, startServer, waitDone, type MockServer } from './helpers';
 
 // Centre of the subtitle region as a fraction of the viewport, as the background computes it from the selection.
@@ -82,6 +82,33 @@ test.describe('page that resets the playback rate', () => {
     expect((await videoState(page, 'v')).paused).toBe(true);
   });
 
+  test('the scan mark goes on before the scan starts, stays through it, and comes off on every end', async ({
+    page,
+  }) => {
+    await openStubbornPage(page, server, 5);
+    const marks = () =>
+      page.evaluate(() => [...document.querySelectorAll('video[data-hardsub-scan]')].map((v) => v.id).join(','));
+    // Before the capture: the chosen video only, and nothing else about it changes.
+    await inject(page, pageScan, 8, 4, FX, FY, false, null, true);
+    expect(await marks()).toBe('v');
+    expect((await videoState(page, 'v')).paused).toBe(true);
+    // The scan never started (capture refused, say): the mark comes off.
+    expect(await inject(page, pageScanUnmark)).toBe('unmarked 1');
+    expect(await marks()).toBe('');
+    // Marked, then started: still exactly one marked video, and unmark leaves a running scan's mark alone.
+    await inject(page, pageScan, 8, 4, FX, FY, false, null, true);
+    await page.evaluate(() => document.getElementById('decoy')!.setAttribute('data-hardsub-scan', 'pending'));
+    await inject(page, pageScan, 4, 30, FX, FY, true);
+    expect(await marks()).toBe('v');
+    expect(await inject(page, pageScanUnmark)).toBe('scan running');
+    expect(await marks()).toBe('v');
+    await inject(page, pageScanStop);
+    await waitDone(page);
+    expect(await marks()).toBe('');
+    expect(await inject(page, pageScanUnmark)).toBe('unmarked 0');
+    expectRestored(await videoState(page, 'v'), 5, true);
+  });
+
   test('without the pin it only reaches 1x, and the video is restored afterwards', async ({ page }) => {
     await openStubbornPage(page, server, 5);
     await inject(page, pageScan, 8, 4, FX, FY, true);
@@ -126,6 +153,41 @@ test.describe('page that resets the playback rate', () => {
     const done = await waitDone(page);
     expect(parseNote(done.note!).why).toBe('the user pressed stop');
     expectRestored(await videoState(page, 'v'), 5, false);
+  });
+});
+
+test.describe('OCR queue cap (C-04)', () => {
+  let server: MockServer;
+  test.beforeAll(async () => {
+    server = await startServer(SINGLE_PAGE);
+  });
+  test.afterAll(async () => {
+    await server.close();
+  });
+
+  test('a cap from the driver lowers the rate, lifting it brings the rate back, and the note says so', async ({
+    page,
+  }) => {
+    await page.goto(server.url);
+    await page.waitForFunction(() => (document.getElementById('v') as HTMLVideoElement).readyState >= 2);
+    await captureMessages(page);
+    expect(await inject(page, pageScanCap, 2)).toBe('no scan running');
+    await inject(page, pageScan, 8, 24, FX, FY, true);
+    await page.waitForFunction(() => ((window as any).msgs as { t: number }[]).some((m) => m.t > 1));
+    expect(await inject(page, pageScanCap, 2)).toBe('capped');
+    await page.waitForFunction(() => (document.getElementById('v') as HTMLVideoElement).playbackRate === 2);
+    // Below the 1x floor is clamped to 1x.
+    expect(await inject(page, pageScanCap, 0.25)).toBe('capped');
+    await page.waitForFunction(() => (document.getElementById('v') as HTMLVideoElement).playbackRate === 1);
+    expect(await inject(page, pageScanCap, 8)).toBe('capped');
+    await page.waitForFunction(() => (document.getElementById('v') as HTMLVideoElement).playbackRate === 8);
+    const done = await waitDone(page, 60_000);
+    const n = parseNote(done.note!);
+    console.log('ocr cap:', done.note);
+    expect(n.ocrSlowTicks).toBeGreaterThan(0);
+    expect(n.lowestCap).toBe(1);
+    expect(n.holes).toBe('none');
+    expectRestored(await videoState(page, 'v'), 0, true);
   });
 });
 
@@ -184,6 +246,8 @@ test.describe('job scan (A-05)', () => {
     expect(probe.box).toMatchObject({ left: 0, top: 0, width: 640, isTop: true, currentTime: 30 });
     expect(probe.box!.duration).toBeCloseTo(40, 0);
     expect(probe.box!.viewWidth).toBe(await page.evaluate(() => innerWidth));
+    // The page's devicePixelRatio goes to the scan's diagnostic line (C-02).
+    expect(probe.box!.dpr).toBe(await page.evaluate(() => devicePixelRatio));
     await inject(page, pageScan, 8, 1e7, 0.5, 0.5, true, region);
     const done = await waitDone(page);
     expect(parseNote(done.note!).why).toMatch(/the requested seconds were scanned|the video ended/);
@@ -193,6 +257,51 @@ test.describe('job scan (A-05)', () => {
     const s = await videoState(page, 'v');
     expect(s.t).toBeCloseTo(30, 1);
     expect(s.rate).toBe(1.5);
+    expect(s.paused).toBe(true);
+  });
+});
+
+test.describe('clock jumping back at the same address', () => {
+  let server: MockServer;
+  test.beforeAll(async () => {
+    server = await startServer(SINGLE_PAGE);
+  });
+  test.afterAll(async () => {
+    await server.close();
+  });
+
+  test('a new source at the same address (mid-roll ad, rebuilt MediaSource) ends the scan and seeks back', async ({
+    page,
+  }) => {
+    await page.goto(server.url);
+    await page.waitForFunction(() => (document.getElementById('v') as HTMLVideoElement).readyState >= 2);
+    await captureMessages(page);
+    await page.evaluate(() => {
+      (document.getElementById('v') as HTMLVideoElement).currentTime = 10;
+    });
+    await page.waitForFunction(
+      () => Math.abs((document.getElementById('v') as HTMLVideoElement).currentTime - 10) < 0.05,
+    );
+    await inject(page, pageScan, 4, 1e7, FX, FY, true);
+    await page.waitForFunction(() => ((window as any).msgs as { t: number }[]).some((m) => m.t > 13));
+    // The player swaps in another source at the same page address and plays it from the start.
+    await page.evaluate(() => {
+      const v = document.getElementById('v') as HTMLVideoElement;
+      v.src = '/v.mp4?ad';
+      v.currentTime = 0;
+      void v.play().catch(() => {});
+    });
+    const done = await waitDone(page);
+    console.log('jump back at the same address:', done.note);
+    expect(done.moved).toBeUndefined();
+    expect(parseNote(done.note!).why).toMatch(/^the video clock jumped back/);
+    // Rule 7: the user is put back where they were, not left at the ad's clock.
+    await page.waitForFunction(
+      () => Math.abs((document.getElementById('v') as HTMLVideoElement).currentTime - 10) < 0.1,
+    );
+    const s = await videoState(page, 'v');
+    expect(s.marked).toBe(false);
+    expect(s.ownRateProp).toBe(false);
     expect(s.paused).toBe(true);
   });
 });

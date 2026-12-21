@@ -130,6 +130,7 @@ Mọi dữ liệu nằm trên máy người dùng. Thứ duy nhất rời khỏi
 | Vùng phụ đề | Trang web | Douyin và YouTube mỗi nơi một vùng |
 | Câu thoại đã quét kèm mốc thời gian | Địa chỉ video | Giữ lại để dịch lại mà không phải quét lại |
 | Bản dịch | Địa chỉ video, mô hình | Mở lại video là dùng ngay |
+| Bảng thuật ngữ | Trang web, cộng một bảng chung | Người dùng tự nhập; mục nào có chữ gốc trong lô thì gửi kèm lô đó tới nhà cung cấp dịch |
 | Cài đặt | Máy này | Nhà cung cấp, mô hình, tốc độ quét (mặc định 8x), ngôn ngữ nguồn và đích |
 
 Giữ tối đa 50 video, xoá cái quét lâu nhất. Con số tạm, tác giả chưa chốt.
@@ -288,6 +289,7 @@ Xem ngày 18/12/2026. Các trang của Google không ghi ngày cập nhật. Tra
 - Mô hình mặc định `gemini-3.1-flash-lite` có ngày ngừng sớm nhất là 07/05/2027, mô hình thay thế là `gemini-3.5-flash-lite`. Bản 3.5 chưa có ngày ngừng. [Nguồn](https://aistudio.google.com/docs/deprecations)
 - Claude Haiku 5.5 ngừng không sớm hơn 07/10/2027. Claude API không có bậc miễn phí, nạp tối thiểu 5 USD. [Nguồn](https://platform.claude.com/docs/en/about-claude/pricing)
 - Bậc miễn phí của Gemini: dữ liệu gửi lên được Google dùng để cải thiện sản phẩm. Bậc trả tiền thì không. [Nguồn](https://aistudio.google.com/docs/pricing)
+- Lấy API key (dùng cho trang chào C-08): trang key là `aistudio.google.com/apikey`; AI Studio tự tạo project và key mặc định sau khi người dùng đồng ý điều khoản, trừ người đã dùng Google Cloud. Từ tháng 5/2026 key mới là loại "auth key". **Chưa xác minh** trên trang thật: các bước bấm, và key mới tạo có chạy với lệnh gọi của tool không. Xem ngày 19/12/2026. [Nguồn](https://aistudio.google.com/docs/api-key)
 
 **Hạn mức bậc miễn phí của Gemini**
 

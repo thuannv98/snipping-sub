@@ -1,3 +1,4 @@
+import type { Store } from './store';
 import type { JobState, RegionFrac } from './types';
 
 /**
@@ -80,4 +81,50 @@ export function shouldResetAfterRegionPick(
     state.error?.code === 'no-region' &&
     state.tabId === tabId
   );
+}
+
+/**
+ * Region reads and writes of the picker content script, applied by the service worker. Content scripts never touch
+ * chrome.storage (rule 1: storage.local holds the API key and is locked to trusted contexts at start-up), so the picker
+ * asks the worker for the one thing it needs, the region of its own page's site.
+ *
+ *   content script -> SW   chrome.runtime.sendMessage(RegionStoreMsg)   reply: RegionGetReply | RegionPutReply
+ *
+ * The messages carry no URL: the worker takes the page from `sender` (`MessageSender.url` of the top frame, else
+ * `sender.tab.url`), so a page cannot read or write another site's region through them.
+ */
+export type RegionStoreMsg = { to: 'bg' } & ({ type: 'region-get' } | { type: 'region-put'; region: RegionFrac });
+
+/** Reply to `region-get`: the saved region for the sender's site, null when none (or the page is unknown). */
+export interface RegionGetReply {
+  region: RegionFrac | null;
+}
+
+/** Reply to `region-put`. `ok: false` when the region is invalid, the page unknown, or the write failed. */
+export interface RegionPutReply {
+  ok: boolean;
+}
+
+export function isRegionStoreMsg(m: unknown): m is RegionStoreMsg {
+  const o = m as { to?: unknown; type?: unknown } | null;
+  return o?.to === 'bg' && (o.type === 'region-get' || o.type === 'region-put');
+}
+
+/** Applies a RegionStoreMsg for the page at `pageUrl` (from the sender, never the message). Never throws. */
+export async function applyRegionStoreMsg(
+  store: Pick<Store, 'getRegion' | 'putRegion'>,
+  pageUrl: string | undefined,
+  msg: RegionStoreMsg,
+): Promise<RegionGetReply | RegionPutReply> {
+  if (msg.type === 'region-get') {
+    if (!pageUrl) return { region: null };
+    return { region: (await store.getRegion(pageUrl).catch(() => undefined)) ?? null };
+  }
+  if (!pageUrl) return { ok: false };
+  try {
+    await store.putRegion(pageUrl, msg.region);
+    return { ok: true };
+  } catch {
+    return { ok: false };
+  }
 }

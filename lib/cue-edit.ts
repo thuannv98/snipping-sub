@@ -1,8 +1,12 @@
 // A translated line edited by hand on the overlay (B-06). Pure helpers shared by the overlay, the episode follower,
 // the service worker (which saves the edit) and the job (which must not overwrite it).
 //
-// A cue is named by its scanned `start` and `source`, never by its index: the overlay sorts and filters the list it
-// shows, so its indices need not match the stored episode's.
+// A cue is named by its `index` in the episode's stored cue list (the list the overlay was sent, in that order), with
+// its `start`, `end` and `source` as a check. The overlay sorts and filters the list it shows, so it keeps each cue's
+// stored index itself. An edit without `index` (a content script from before it existed), or whose index no longer
+// names a cue with those times and source (the episode was scanned again or replaced meanwhile), falls back to the
+// search by start and source. That search cannot tell apart two cues with the same start, end and source (an
+// imported file has source '' everywhere): it takes the first one.
 
 import type { Store } from './store';
 import type { Cue } from './types';
@@ -13,10 +17,26 @@ export interface CueEdit {
   end: number;
   source: string;
   text: string;
+  /**
+   * Index of the cue in the stored episode's `cues` (the order of `OverlayCuesMsg.cues`). Optional, for messages from
+   * before it existed; when present and its cue matches start, end and source, it decides.
+   */
+  index?: number;
 }
 
-/** Index of the cue `edit` names, or -1. Prefers an exact `end` match when two cues share start and source. */
-export function findEditedCue(cues: readonly Cue[], edit: Pick<CueEdit, 'start' | 'end' | 'source'>): number {
+/**
+ * Index of the cue `edit` names, or -1. `edit.index` first, if that cue has the same start, end and source; else the
+ * search, which prefers an exact `end` match when two cues share start and source.
+ */
+export function findEditedCue(
+  cues: readonly Cue[],
+  edit: Pick<CueEdit, 'start' | 'end' | 'source'> & { index?: number },
+): number {
+  const k = edit.index;
+  if (typeof k === 'number' && Number.isInteger(k) && k >= 0 && k < cues.length) {
+    const c = cues[k]!;
+    if (c.start === edit.start && c.end === edit.end && c.source === edit.source) return k;
+  }
   let found = -1;
   for (let i = 0; i < cues.length; i++) {
     const c = cues[i]!;
@@ -60,21 +80,19 @@ export function editedCount(cues: readonly Cue[] | undefined): number {
 export type SaveEditResult = { ok: true } | { ok: false; reason: 'no-episode' | 'no-cue' };
 
 /**
- * Saves edits into the stored episodes, one at a time so two quick edits cannot overwrite each other (each is a read,
- * a change and a write). Used by the service worker.
+ * Saves edits into the stored episodes. Each edit is one `updateEpisode` of the store, the queue the job's saves go
+ * through too, so neither two quick edits nor an edit and a translation batch can overwrite each other. Used by the
+ * service worker.
  */
-export function createEditSaver(store: Pick<Store, 'getEpisode' | 'putEpisode'>) {
-  let queue: Promise<unknown> = Promise.resolve();
-  return function save(episodeKey: string, edit: CueEdit): Promise<SaveEditResult> {
-    const run = queue.then(async (): Promise<SaveEditResult> => {
-      const episode = await store.getEpisode(episodeKey);
-      if (!episode) return { ok: false, reason: 'no-episode' };
+export function createEditSaver(store: Pick<Store, 'updateEpisode'>) {
+  return async function save(episodeKey: string, edit: CueEdit): Promise<SaveEditResult> {
+    let result: SaveEditResult = { ok: true };
+    await store.updateEpisode(episodeKey, (episode) => {
+      if (!episode) return void (result = { ok: false, reason: 'no-episode' });
       const cues = applyCueEdit(episode.cues, edit);
-      if (!cues) return { ok: false, reason: 'no-cue' };
-      await store.putEpisode({ ...episode, cues });
-      return { ok: true };
+      if (!cues) return void (result = { ok: false, reason: 'no-cue' });
+      return { ...episode, cues };
     });
-    queue = run.catch(() => {});
-    return run;
+    return result;
   };
 }

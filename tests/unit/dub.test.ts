@@ -1,3 +1,4 @@
+import { AD_CUE_TEXT } from '../../lib/ad-cue';
 import { describe, expect, it } from 'vitest';
 import {
   CALIBRATION_WEIGHT,
@@ -55,6 +56,11 @@ describe('prepareDubCues', () => {
   it('drops cues without text or with nothing to read, and sorts by start', () => {
     const out = prepareDubCues([cue(5, 6, 'năm'), cue(1, 2), cue(2, 3, ' … '), cue(3, 4, 'ba')]);
     expect(out.map((c) => c.start)).toEqual([3, 5]);
+  });
+
+  it('does not read the ad note', () => {
+    const out = prepareDubCues([cue(1, 2, AD_CUE_TEXT), cue(3, 4, 'ba')]);
+    expect(out.map((c) => c.start)).toEqual([3]);
   });
 });
 
@@ -147,12 +153,13 @@ describe('dubTick', () => {
     });
 
     it('decides on either side of the threshold, measured in wall time', () => {
-      // Line 0 is being read at catch-up 1 and is estimated to end at 2; line 1 arrives at a chosen time.
+      // Line 0 is being read at catch-up 1 and is estimated to end at 2; line 1 arrives at a chosen time, right as
+      // line 0 leaves the screen (lines that overlap are never cut, see the overlap cases below).
       const decide = (arriveAt: number, playbackRate: number) => {
-        const cues = prepareDubCues([cue(0, 1, words(9)), cue(arriveAt, arriveAt + 2, 'sau')]);
+        const cues = prepareDubCues([cue(0, arriveAt, words(9)), cue(arriveAt, arriveAt + 2, 'sau')]);
         const s: DubState = {
           ...createDubState(),
-          speaking: { index: 0, end: 1, startedAt: 0, estimate: 2, speed: 1 },
+          speaking: { index: 0, end: arriveAt, startedAt: 0, estimate: 2, speed: 1 },
           claimed: 0,
         };
         return dubTick(cues, s, clock(arriveAt, playbackRate), BASE1).commands.map((c) => c.type);
@@ -448,5 +455,156 @@ describe('early ends', () => {
     let t = dubTick(cues, createDubState(), { time: 0, playbackRate: 1 }).state;
     t = dubSpeechEnded(t, 0);
     expect(t.stats.early).toBe(0);
+  });
+});
+
+const clock = (time: number, playbackRate = 1) => ({ time, playbackRate });
+
+describe('overlapping lines (imported files)', () => {
+  it('reads two lines that start together one after the other, in start order, without cutting', () => {
+    const cues = prepareDubCues([cue(0, 4, 'người thứ nhất nói'), cue(0, 4, 'người thứ hai đáp')]);
+    const first = dubTick(cues, createDubState(), clock(0.05), BASE1);
+    expect(speaks(first.commands).map((c) => c.index)).toEqual([0]);
+    // Line 1 is on screen with line 0: queued behind it, not cut in.
+    const waiting = dubTick(cues, first.state, clock(0.1), BASE1);
+    expect(waiting.commands).toEqual([]);
+    expect(waiting.state.queued).toBe(1);
+    const ended = dubSpeechEnded(waiting.state, 0, 1.2);
+    const second = dubTick(cues, ended, clock(1.2), BASE1);
+    expect(speaks(second.commands).map((c) => c.index)).toEqual([1]);
+    expect(second.state.stats.cuts).toBe(0);
+    expect(second.state.stats.spoken).toBe(2);
+  });
+
+  it('a line starting inside a long one waits for it, even when far from its end', () => {
+    // A sign for 10 s, dialogue from 2 s: the sign is read first, the dialogue right after.
+    const cues = prepareDubCues([cue(0, 10, words(20)), cue(2, 5, 'xin chào')]);
+    let st = dubTick(cues, createDubState(), clock(0), BASE1).state;
+    const at2 = dubTick(cues, st, clock(2), BASE1);
+    expect(at2.commands).toEqual([]);
+    expect(at2.state.queued).toBe(1);
+    st = dubSpeechEnded(at2.state, 0, 3);
+    const after = dubTick(cues, st, clock(3), BASE1);
+    expect(speaks(after.commands).map((c) => c.index)).toEqual([1]);
+    expect(after.state.stats.cuts).toBe(0);
+  });
+
+  it('three lines at once: each waits its turn; lines that ended meanwhile are skipped', () => {
+    const cues = prepareDubCues([cue(0, 3, 'một hai'), cue(0, 3, 'ba bốn'), cue(0, 1, 'năm sáu')]);
+    let st = dubTick(cues, createDubState(), clock(0), BASE1).state;
+    st = dubTick(cues, st, clock(0.1), BASE1).state;
+    expect(st.queued).toBe(1);
+    // Line 2 waits unclaimed while line 1 is queued.
+    expect(dubTick(cues, st, clock(0.2), BASE1).state.claimed).toBe(1);
+    st = dubSpeechEnded(st, 0, 0.6);
+    let step = dubTick(cues, st, clock(0.6), BASE1);
+    expect(speaks(step.commands).map((c) => c.index)).toEqual([1]);
+    step = dubTick(cues, step.state, clock(0.7), BASE1);
+    expect(step.state.queued).toBe(2);
+    // Line 2 left the screen at 1 while line 1 was read; it was queued already, so it is still read.
+    st = dubSpeechEnded(step.state, 1, 1.4);
+    step = dubTick(cues, st, clock(1.4), BASE1);
+    expect(speaks(step.commands).map((c) => c.index)).toEqual([2]);
+    expect(step.state.stats.cuts).toBe(0);
+  });
+
+  it('after a seek into overlapping lines, reads the line that appeared last, not a long one from earlier', () => {
+    // A sign on screen for minutes must not be read in place of the line the viewer just saw appear.
+    const cues = prepareDubCues([cue(0, 300, 'biển hiệu'), cue(5, 6, 'qua rồi'), cue(9, 12, 'đang nói')]);
+    let st = dubTick(cues, createDubState(), clock(1), BASE1).state;
+    st = dubInterrupt(st);
+    const step = dubTick(cues, st, clock(10), BASE1);
+    expect(speaks(step.commands).map((c) => c.index)).toEqual([2]);
+    const next = dubTick(cues, step.state, clock(10.1), BASE1);
+    expect(next.commands).toEqual([]);
+    expect(next.state.queued).toBeNull();
+    // Lines that appeared together are still read in start order, the first of them first.
+    const together = prepareDubCues([cue(0, 300, 'biển'), cue(9, 12, 'một'), cue(9, 12, 'hai')]);
+    const both = dubTick(together, createDubState(), clock(10), BASE1);
+    expect(speaks(both.commands).map((c) => c.index)).toEqual([1]);
+    expect(dubTick(together, both.state, clock(10.1), BASE1).state.queued).toBe(2);
+  });
+
+  it('gives an overlapped line the middle of the shared time as its window', () => {
+    const cues = prepareDubCues([cue(0, 4, 'một'), cue(0, 4, 'hai'), cue(6, 8, 'ba')]);
+    expect(planUtterance(cues, 0, 0, 1, BASE1).window).toBeCloseTo(2);
+    expect(planUtterance(cues, 1, 2, 1, BASE1).window).toBeCloseTo(4); // to the next start
+    const nested = prepareDubCues([cue(0, 10, 'biển'), cue(2, 4, 'nói')]);
+    expect(planUtterance(nested, 0, 0, 1, BASE1).window).toBeCloseTo(2);
+  });
+});
+
+/**
+ * The scheduler as it was before overlapping lines were handled (only the most recent line to start counted), kept
+ * here to check that lines that do not overlap, as in every scanned episode, are scheduled exactly as before.
+ */
+function legacyTick(cues: readonly Cue[], state: DubState, time: number, rate: number): DubCommand[] {
+  const commands: DubCommand[] = [];
+  let lo = 0;
+  let hi = cues.length - 1;
+  let latest = -1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (cues[mid]!.start <= time) {
+      latest = mid;
+      lo = mid + 1;
+    } else hi = mid - 1;
+  }
+  const sp = state.speaking;
+  const remaining = (s: NonNullable<typeof sp>) => (s.startedAt + s.estimate / s.speed - time) / rate;
+  let speaking = sp !== null;
+  let queued = state.queued;
+  const speak = (i: number) => {
+    commands.push({ type: 'speak', index: i, text: '', rate: 0, sped: false });
+    speaking = true;
+  };
+  if (latest > state.claimed) {
+    if (!sp) {
+      if (time < cues[latest]!.end) speak(latest);
+    } else if (remaining(sp) < FINISH_THRESHOLD_S) queued = latest;
+    else {
+      commands.push({ type: 'cancel' });
+      queued = null;
+      speak(latest);
+    }
+  }
+  if (!speaking && queued !== null) {
+    speak(queued);
+  } else if (sp && commands.length === 0 && queued !== null && remaining(sp) < -MAX_OVERRUN_S) {
+    commands.push({ type: 'cancel' });
+    speak(queued);
+  }
+  return commands;
+}
+
+describe('lines that do not overlap (scanned episodes)', () => {
+  it('are scheduled exactly as before, on random episodes, clocks and utterance ends', () => {
+    let seed = 7;
+    const rnd = () => (seed = (seed * 1103515245 + 12345) % 2 ** 31) / 2 ** 31;
+    for (let run = 0; run < 40; run++) {
+      const list: Cue[] = [];
+      let t = rnd() * 2;
+      for (let i = 0; i < 30; i++) {
+        const start = t;
+        t += 0.3 + rnd() * 3;
+        list.push(cue(start, t, words(1 + Math.floor(rnd() * 14))));
+        // Back to back about half the time (as the scan closes one line when the next opens), else a gap.
+        if (rnd() < 0.5) t += rnd() * 2;
+      }
+      const cues = prepareDubCues(list);
+      let state = createDubState();
+      let time = 0;
+      const rate = rnd() < 0.3 ? 2 : 1;
+      while (time < t + 2) {
+        // Mostly frame-sized steps, sometimes a long one (a busy main thread) that jumps over whole lines.
+        time += rnd() < 0.1 ? 0.5 + rnd() * 3 : 0.02 + rnd() * 0.4;
+        if (state.speaking && rnd() < 0.3) state = dubSpeechEnded(state, state.speaking.index, time);
+        const want = legacyTick(cues, state, time, rate).map((c) => (c.type === 'speak' ? `speak ${c.index}` : c.type));
+        const step = dubTick(cues, state, { time, playbackRate: rate }, BASE1);
+        const got = step.commands.map((c) => (c.type === 'speak' ? `speak ${c.index}` : c.type));
+        expect(got, `run ${run} at ${time.toFixed(2)}`).toEqual(want);
+        state = step.state;
+      }
+    }
   });
 });
