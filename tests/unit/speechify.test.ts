@@ -120,6 +120,75 @@ describe('Speechify synth (experiment)', () => {
   });
 });
 
+describe('Speechify synth pacing (experiment)', () => {
+  it('runs at most two calls at once, and the line to read now goes before prefetched ones', async () => {
+    const order: string[] = [];
+    const pending: (() => void)[] = [];
+    const fetchAudio = vi.fn(
+      (text: string) =>
+        new Promise<SpeechifyTtsReply>((resolve) => {
+          order.push(text);
+          pending.push(() => resolve(ok));
+        }),
+    );
+    const synth = createSpeechifySynth({ base: undefined, fetchAudio, player: fakePlayer().player });
+    synth.prefetch(['a', 'b', 'c', 'd'], 'lam');
+    await flush();
+    expect(order).toEqual(['a', 'b']);
+    synth.speak(utterance('now', 'speechify:lam'));
+    pending.shift()!();
+    await flush();
+    expect(order).toEqual(['a', 'b', 'now']);
+  });
+
+  it('tries a 429 again after Retry-After and plays the line', async () => {
+    vi.useFakeTimers();
+    try {
+      let calls = 0;
+      const fetchAudio = vi.fn(async (): Promise<SpeechifyTtsReply> => {
+        calls++;
+        return calls === 1 ? { ok: false, error: 'HTTP 429 rate', status: 429, retryAfterMs: 500 } : ok;
+      });
+      const p = fakePlayer();
+      const synth = createSpeechifySynth({ base: undefined, fetchAudio, player: p.player });
+      const u = utterance('Ba', 'speechify:lam');
+      synth.speak(u);
+      await vi.advanceTimersByTimeAsync(499);
+      expect(calls).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(calls).toBe(2);
+      expect(u.events).toEqual(['start']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('gives up after the retries and says it was rate limited', async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchAudio = vi.fn(async (): Promise<SpeechifyTtsReply> => ({ ok: false, error: 'HTTP 429', status: 429 }));
+      const onError = vi.fn();
+      const synth = createSpeechifySynth({ base: undefined, fetchAudio, player: fakePlayer().player, onError });
+      const u = utterance('Bốn', 'speechify:lam');
+      synth.speak(u);
+      await vi.advanceTimersByTimeAsync(1000 + 2000 + 4000);
+      expect(fetchAudio).toHaveBeenCalledTimes(4);
+      expect(onError).toHaveBeenCalledWith('rate-limited');
+      expect(u.events).toEqual(['error:speechify']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not try a 401 again', async () => {
+    const fetchAudio = vi.fn(async (): Promise<SpeechifyTtsReply> => ({ ok: false, error: 'HTTP 401', status: 401 }));
+    const synth = createSpeechifySynth({ base: undefined, fetchAudio, player: fakePlayer().player });
+    synth.speak(utterance('Năm', 'speechify:lam'));
+    await flush();
+    expect(fetchAudio).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('Speechify synth with the page utterance rules (experiment)', () => {
   /** Like Chrome: a real utterance's `voice` only takes the browser's own voices. */
   function strictUtterance(browserVoices: DubUtterance['voice'][]) {
@@ -201,7 +270,7 @@ describe('Speechify request (experiment)', () => {
     const fetchFn = async () =>
       new Response(JSON.stringify({ error: { code: 'unauthorized', message: 'Unauthorized' } }), { status: 401 });
     const r = await fetchSpeechify('sk_bad', 'Câu', 'lam', fetchFn as unknown as typeof fetch);
-    expect(r).toEqual({ ok: false, error: 'HTTP 401 unauthorized: Unauthorized' });
+    expect(r).toEqual({ ok: false, error: 'HTTP 401 unauthorized: Unauthorized', status: 401 });
   });
 
   it('accepts only known voices and short lines in the message', () => {

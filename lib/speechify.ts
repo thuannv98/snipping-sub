@@ -50,7 +50,10 @@ export interface SpeechifyTtsMsg {
   voice: string;
 }
 
-export type SpeechifyTtsReply = { ok: true; data: string; mime: string } | { ok: false; error: string };
+export type SpeechifyTtsReply =
+  | { ok: true; data: string; mime: string }
+  /** `status` is the HTTP status when there was one; `retryAfterMs` comes from a 429's Retry-After. */
+  | { ok: false; error: string; status?: number; retryAfterMs?: number };
 
 export function isSpeechifyTtsMsg(m: unknown): m is SpeechifyTtsMsg {
   const x = m as Partial<SpeechifyTtsMsg> | null;
@@ -100,7 +103,10 @@ export async function fetchSpeechify(
     } catch {
       // not JSON
     }
-    return { ok: false, error: `HTTP ${res.status} ${detail}` };
+    const out: SpeechifyTtsReply = { ok: false, error: `HTTP ${res.status} ${detail}`, status: res.status };
+    const after = Number(res.headers.get('retry-after'));
+    if (res.status === 429 && after > 0) out.retryAfterMs = Math.min(after, 30) * 1000;
+    return out;
   }
   try {
     const json = JSON.parse(raw) as { audio_data?: string };
@@ -227,7 +233,10 @@ export interface SpeechifySynthDeps {
   fetchAudio(text: string, voice: string): Promise<SpeechifyTtsReply>;
   player: ClipPlayer;
   log?(line: string): void;
-  /** A line could not be read with Speechify: why, `not-allowed` when the browser blocked the sound. */
+  /**
+   * A line could not be read with Speechify: why; `not-allowed` when the browser blocked the sound, `rate-limited`
+   * when Speechify still answered 429 after the retries.
+   */
   onError?(reason: string): void;
 }
 
@@ -237,6 +246,11 @@ export interface SpeechifySynth extends DubSynth {
 }
 
 const CACHE_MAX = 300;
+/** Speechify calls running at once. */
+const MAX_IN_FLIGHT = 2;
+/** Tries after a 429 or 5xx, the first after RETRY_MS, then doubling (unless Retry-After says otherwise). */
+const RETRIES = 3;
+const RETRY_MS = 1000;
 
 export function createSpeechifySynth(deps: SpeechifySynthDeps): SpeechifySynth {
   const { base, player } = deps;
@@ -245,15 +259,57 @@ export function createSpeechifySynth(deps: SpeechifySynthDeps): SpeechifySynth {
   let token = 0;
   let current: DubUtterance | null = null;
 
-  function get(text: string, voice: string): Promise<Blob> {
+  // Speechify answers 429 to bursts (the prefetch asks for several lines at once): at most MAX_IN_FLIGHT calls run,
+  // the line to read now goes before prefetched ones, and a 429 or 5xx is tried again after a pause.
+  let inFlight = 0;
+  const waiting: { urgent: boolean; run: () => void }[] = [];
+
+  function slot(urgent: boolean): Promise<void> {
+    if (inFlight < MAX_IN_FLIGHT) {
+      inFlight++;
+      return Promise.resolve();
+    }
+    return new Promise((run) => {
+      const entry = { urgent, run };
+      if (urgent) waiting.splice(waiting.findIndex((w) => !w.urgent) >>> 0, 0, entry);
+      else waiting.push(entry);
+    });
+  }
+
+  function release(): void {
+    const next = waiting.shift();
+    if (next) next.run();
+    else inFlight--;
+  }
+
+  async function fetchWithRetry(text: string, voice: string, urgent: boolean): Promise<Blob> {
+    for (let attempt = 0; ; attempt++) {
+      await slot(urgent);
+      let r: SpeechifyTtsReply;
+      try {
+        r = await deps.fetchAudio(text, voice);
+      } finally {
+        release();
+      }
+      if (r.ok) return base64ToBlob(r.data, r.mime);
+      const retriable = r.status === 429 || (r.status !== undefined && r.status >= 500);
+      if (!retriable || attempt >= RETRIES) {
+        throw Object.assign(new Error(r.error), { name: r.status === 429 ? 'RateLimited' : 'Error' });
+      }
+      const wait = r.retryAfterMs ?? RETRY_MS * 2 ** attempt;
+      deps.log?.(`speechify: ${r.status}, trying again in ${wait} ms: ${text.slice(0, 40)}`);
+      await new Promise((res) => setTimeout(res, wait));
+    }
+  }
+
+  function get(text: string, voice: string, urgent = false): Promise<Blob> {
     const k = `${voice}\n${text}`;
     let p = cache.get(k);
     if (!p) {
       const started = performance.now();
-      p = deps.fetchAudio(text, voice).then((r) => {
-        if (!r.ok) throw new Error(r.error);
+      p = fetchWithRetry(text, voice, urgent).then((blob) => {
         deps.log?.(`speechify: fetched in ${Math.round(performance.now() - started)} ms: ${text.slice(0, 40)}`);
-        return base64ToBlob(r.data, r.mime);
+        return blob;
       });
       // A failed fetch is not kept: the next try may work (key added, network back).
       p.catch(() => cache.delete(k));
@@ -305,7 +361,7 @@ export function createSpeechifySynth(deps: SpeechifySynthDeps): SpeechifySynth {
       const mine = ++token;
       current = u;
       const waitStart = performance.now();
-      get(u.text, voice)
+      get(u.text, voice, true)
         .then(async (blob) => {
           if (mine !== token) return;
           const waited = performance.now() - waitStart;
@@ -321,7 +377,9 @@ export function createSpeechifySynth(deps: SpeechifySynthDeps): SpeechifySynth {
           if (mine !== token) return;
           current = null;
           deps.log?.(`speechify: ${e.name}: ${e.message}`);
-          deps.onError?.(e.name === 'NotAllowedError' ? 'not-allowed' : e.message);
+          deps.onError?.(
+            e.name === 'NotAllowedError' ? 'not-allowed' : e.name === 'RateLimited' ? 'rate-limited' : e.message,
+          );
           u.onerror?.({ error: e.name === 'NotAllowedError' ? 'not-allowed' : 'speechify' });
         });
     },

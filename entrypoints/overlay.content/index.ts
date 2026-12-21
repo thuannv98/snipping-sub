@@ -155,7 +155,14 @@ export default defineContentScript({
         if (now - lastSpeechifyError < 10_000) return;
         lastSpeechifyError = now;
         controller.overlay?.notice(
-          t('speechifyError', reason === 'not-allowed' ? t('speechifyBlocked') : reason),
+          t(
+            'speechifyError',
+            reason === 'not-allowed'
+              ? t('speechifyBlocked')
+              : reason === 'rate-limited'
+                ? t('speechifyRateLimited')
+                : reason,
+          ),
           8000,
         );
       },

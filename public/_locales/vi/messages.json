@@ -1482,5 +1482,9 @@
   "speechifyBlocked": {
     "message": "trình duyệt chặn phát tiếng, bấm vào trang một lần",
     "description": "EXPERIMENT: reason shown when the browser blocks audio before a user click."
+  },
+  "speechifyRateLimited": {
+    "message": "Speechify đang giới hạn số lần gọi, câu này bỏ qua",
+    "description": "EXPERIMENT: reason shown when Speechify still answers 429 (rate limit) after the retries."
   }
 }
