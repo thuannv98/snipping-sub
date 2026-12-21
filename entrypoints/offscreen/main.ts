@@ -544,6 +544,12 @@ type Shot = { blob: Promise<Blob>; vt: number; cadence?: boolean };
 const SCAN_TICK_MS = 33;
 /** OCR times kept to estimate the queue backlog (the median of the latest ones). */
 const RECENT_OCR = 20;
+/**
+ * How long after the latest change snap put off the region still counts as changing faster than OCR reads. Longer than
+ * the gaps between put-off stretches (the queue drains under CHANGE_BACKLOG_LIMIT_SECONDS for a moment), so the pace
+ * does not swing between its two rules.
+ */
+const OUTPACE_MEMORY_MS = 3_000;
 let scanTimer: ReturnType<typeof setInterval> | null = null;
 /** Each scan's OCR loop reads only while its scan is the current one (lib/messages.ts). */
 const generations = new ScanGenerations();
@@ -574,6 +580,8 @@ const scan = {
   changeThrottledTicks: 0,
   changeThrottled: 0,
   changeThrottling: false,
+  /** Wall clock (performance.now) of the latest change snap put off, for the pace (`changesOutpaceOcr`). */
+  lastThrottledWall: null as number | null,
   /** OCR queue length when playback ended, and its estimated wall seconds of work. */
   queueAtEnd: 0,
   backlogAtEnd: 0,
@@ -647,6 +655,7 @@ function scanTick(): void {
     scan.cadenceSkipping = d.reason === 'cadence-skipped';
     if (d.reason === 'change-throttled') {
       scan.changeThrottledTicks++;
+      scan.lastThrottledWall = performance.now();
       if (!scan.changeThrottling) scan.changeThrottled++;
     }
     scan.changeThrottling = d.reason === 'change-throttled';
@@ -885,6 +894,7 @@ async function scanStart(streamId: string, s: Settings): Promise<Reply> {
     changeThrottledTicks: 0,
     changeThrottled: 0,
     changeThrottling: false,
+    lastThrottledWall: null,
     queueAtEnd: 0,
     backlogAtEnd: 0,
     pendingTicks: 0,
@@ -1030,6 +1040,8 @@ function scanState(): ScanState {
     backlog: backlogSeconds(scan.queue.length, scan.ocrMs.slice(-RECENT_OCR)),
     ocrMs: recentOcrMs(),
     framesPerVideoSecond: scan.clock && videoSpan >= 1 ? scan.frames / videoSpan : undefined,
+    changesOutpaceOcr:
+      scan.lastThrottledWall !== null && performance.now() - scan.lastThrottledWall < OUTPACE_MEMORY_MS,
   };
 }
 

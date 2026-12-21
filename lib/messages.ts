@@ -179,6 +179,8 @@ export type ScanState = {
   ocrMs?: number;
   /** Frames snapped per video second so far; absent until the video has moved a second (C-04). */
   framesPerVideoSecond?: number;
+  /** Change snaps were put off for a long queue in the last few seconds: the region changes faster than OCR reads. */
+  changesOutpaceOcr?: boolean;
 };
 
 /**

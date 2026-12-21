@@ -23,6 +23,15 @@ const HOLD_SHARE = 0.9;
 /** Share used once the backlog is past the limit, so the queue drains instead of just not growing. */
 const DRAIN_SHARE = 0.5;
 
+/**
+ * Video seconds allowed between two snaps while the region changes faster than OCR reads (the same gap as the snap
+ * cadence, MAX_SNAP_GAP_SECONDS in lib/snap-trigger.ts). Change snaps are then spaced by the OCR time on the wall
+ * clock (CHANGE_THROTTLE_MARGIN of it), so the rate decides how much video passes between two snaps.
+ */
+export const DENSE_GAP_SECONDS = 0.5;
+/** Spacing of throttled change snaps in OCR times: CHANGE_THROTTLE_MARGIN in lib/snap-trigger.ts. */
+export const THROTTLE_SPACING = 1.25;
+
 /** `chrome.storage.local` flag: the user was told once that this machine scans slowly (OCR on WASM, C-04). */
 export const SLOW_MACHINE_NOTICE_KEY = 'slowMachineNoticed';
 
@@ -37,6 +46,11 @@ export interface PaceInput {
   ocrMs: number | undefined;
   /** Frames snapped per video second so far, undefined until the video has moved enough to tell. */
   framesPerVideoSecond: number | undefined;
+  /**
+   * The region changed faster than OCR reads lately (change snaps were put off, lib/snap-trigger.ts). The queue is
+   * then bounded by the snap spacing, not by the rate, and the rate is set from the OCR speed (`denseCap`).
+   */
+  changesOutpaceOcr?: boolean;
 }
 
 /** `slow`: lowered for the queue. `raise`: the queue is short again. `hold`: unchanged. */
@@ -49,6 +63,8 @@ export interface PaceDecision {
   projected: number;
   /** Rate OCR keeps up with (video seconds per wall second), when it can be estimated. */
   sustainable?: number;
+  /** With `changesOutpaceOcr`: the highest rate that still snaps every DENSE_GAP_SECONDS of video. */
+  denseCap?: number;
 }
 
 const finitePositive = (v: number | undefined): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0;
@@ -66,6 +82,22 @@ function toStep(v: number, top: number): number {
  * is half full, drains below that past the limit, and raises it a step at a time once the queue is short.
  */
 export function decidePace(input: PaceInput): PaceDecision {
+  const queued = decideForQueue(input);
+  if (!input.changesOutpaceOcr || !finitePositive(input.ocrMs)) return queued;
+  // Snaps come every THROTTLE_SPACING OCR times of wall clock however fast the video plays, so the queue stays short
+  // and the queue rules above would pin the rate to 1x for nothing. Play as fast as still snaps every DENSE_GAP_SECONDS
+  // of video. A queue past the limit anyway (OCR slowed down) still slows the rate.
+  const top = finitePositive(input.requestedRate) ? input.requestedRate : MIN_SCAN_RATE;
+  const cap = toStep(finitePositive(input.cap) ? input.cap : top, top);
+  const denseCap = (DENSE_GAP_SECONDS * 1000) / (THROTTLE_SPACING * input.ocrMs);
+  let next = toStep(denseCap, top);
+  if (queued.reason === 'slow' && Number.isFinite(input.backlog) && input.backlog >= QUEUE_LIMIT_SECONDS)
+    next = Math.min(next, queued.cap);
+  const reason: PaceReason = next < cap ? 'slow' : next > cap ? 'raise' : 'hold';
+  return { ...queued, cap: next, reason, denseCap };
+}
+
+function decideForQueue(input: PaceInput): PaceDecision {
   const top = finitePositive(input.requestedRate) ? input.requestedRate : MIN_SCAN_RATE;
   const cap = toStep(finitePositive(input.cap) ? input.cap : top, top);
   const backlog = Number.isFinite(input.backlog) && input.backlog > 0 ? input.backlog : 0;
